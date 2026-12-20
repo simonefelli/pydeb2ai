@@ -244,3 +244,9 @@
   * Extended `_PROGRESS_RE` to match `mkdwarfs`'s `====... NN%` progress lines and stripped ANSI escape sequences in `_run_appimagetool()` before writing to stdout.
   * Updated `_filter_appimagetool_debug_lines()` to strip ANSI sequences and collapse repeated `mkdwarfs` TUI frames in debug logs while preserving milestone lines.
 * **Recipe polish:** Added `hunspell-en-us` to `verified_yml/trixy_on_trixy/Sigil.yml` to avoid the startup `en_US` dictionary warning.
+
+---
+
+## v1.0.23 (2026-12-20)
+* **Real-time `mkdwarfs` progress bar & cleaner DwarFS debug logs (`src/pydeb2ai/packager.py`):** Fixed `_PROGRESS_RE` to match spaced `=   = NN% |` `mkdwarfs` progress lines (previously it only matched the filled `100%` bar), and filtered `mkdwarfs` per-tick `dirs,`, `scanning:`, `writing:`, `waiting for block compression`, and per-file speed lines from successful debug logs.
+* **Example recipe (`examples/example.yml`):** Added a commented `runtime: uruntime` section documenting `appimagetool` vs `uruntime` (DwarFS).

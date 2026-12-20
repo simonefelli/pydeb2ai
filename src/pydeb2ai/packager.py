@@ -30,7 +30,7 @@ _GLIBC_RE = re.compile(rb"GLIBC_(2\.[0-9]+(?:\.[0-9]+)?)")
 _HOST_GLIBC_RE = re.compile(r"\b(2\.[0-9]+(?:\.[0-9]+)?)\b")
 _SO_RE = re.compile(r"\.so(?:\.|$)")
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^]*)")
-_PROGRESS_RE = re.compile(r"(?:\[=+[-\\|/]\s*\]\s*\d+/\d+\s+\d+%|\b\d+%\s*\[|creating filesystem|\[#[+-= ]*\]\s*\d+%|={4,}\s*\d+%\s*[-\\|/]?)" )
+_PROGRESS_RE = re.compile(r"(?:\[=+[-\\|/]\s*\]\s*\d+/\d+\s+\d+%|\b\d+%\s*\[|creating filesystem|\[#[+-= ]*\]\s*\d+%|^=+[= ]*=?\s*\d+%\s*[-\\|/]?$)")
 
 
 def extract_version_from_deb_name(deb_name: str) -> str:
@@ -187,8 +187,24 @@ def _filter_appimagetool_debug_lines(raw_output: str) -> List[str]:
             continue
         # Filter noisy mkdwarfs full-screen TUI box frames while keeping milestone lines
         if (
-            line.startswith(("---", "dirs,", "original size:", "scanned:", "saved by deduplication:", "filesystem:", "compressed filesystem:", "[scanning]", "[compressing]"))
-            or re.match(r"^=+\s*\d+%\s*[-\\|/]?$", line)
+            line.startswith(
+                (
+                    "---",
+                    "original size:",
+                    "scanned:",
+                    "saved by deduplication:",
+                    "filesystem:",
+                    "compressed filesystem:",
+                    "[scanning]",
+                    "[compressing]",
+                    "scanning:",
+                    "writing:",
+                    "waiting for block compression",
+                )
+            )
+            or re.match(r"^\d+\s+dirs,", line)
+            or re.match(r"^=+[= ]*=?\s*\d+%\s*[-\\|/]?$", line)
+            or re.search(r"=+\s*=\d+(?:\.\d+)?\s*(?:B|KiB|MiB|GiB)/s$", line)
         ):
             continue
         if re.match(r"^[IWE]\s+\d{2}:\d{2}:\d{2}\.\d+\s+", line):

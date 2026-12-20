@@ -3,5 +3,5 @@
 Derived from AppImageCommunity/pkg2appimage (v16 parity baseline).
 """
 
-__version__ = "1.0.22"
+__version__ = "1.0.23"
 __app_name__ = "pydeb2ai"

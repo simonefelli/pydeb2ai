@@ -373,7 +373,10 @@ class TestAppDir(unittest.TestCase):
     def test_dwarfs_progress_and_ansi_log_filtering(self):
         from pydeb2ai.packager import _PROGRESS_RE, _filter_appimagetool_debug_lines
 
-        self.assertIsNotNone(_PROGRESS_RE.search("============================================= 84% /"))
+        self.assertIsNotNone(_PROGRESS_RE.search("=                                             =  0% -"))
+        self.assertIsNotNone(_PROGRESS_RE.search("====                                          =  2% |"))
+        self.assertIsNotNone(_PROGRESS_RE.search("============================================= = 98% |"))
+        self.assertIsNotNone(_PROGRESS_RE.search("=============================================100% /"))
         raw = (
             "\x1b[1;36m----------------------------------------\x1b[K\n"
             "\x1b[AI 22:34:52.397583 scanning \"/tmp/sigil.AppDir\"\x1b[K\n"

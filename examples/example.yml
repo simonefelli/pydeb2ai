@@ -1,5 +1,5 @@
 # =============================================================================
-# pydeb2ai Example Recipe (v1.0.22)
+# pydeb2ai Example Recipe (v1.0.23)
 # =============================================================================
 # This file is a complete, commented reference showing every supported key in a
 # pydeb2ai YAML recipe. It is valid YAML and passes `pydeb2ai --dry-run`.
@@ -29,6 +29,12 @@ bundle_libc: true
 # - Directory path (trailing `/` or existing dir): keeps default versioned name.
 # - Overridden by CLI `-o` / `--output PATH`.
 # output: ./out/ExampleApp.AppImage
+
+# [Optional] Packaging runtime backend (`appimagetool` or `uruntime`).
+# - `appimagetool` (default): SquashFS + AppImage/type2-runtime (native fuse3).
+# - `uruntime`: DwarFS compression via VHSgunzo/uruntime + automatic FUSE-less fallback.
+# - Overridden by CLI `--runtime` or `--dwarfs`.
+# runtime: uruntime
 
 # [Optional] Declarative environment variables exported in the generated POSIX
 # `/bin/sh` AppRun. `$HERE` expands at runtime to the mounted AppDir root.
