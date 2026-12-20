@@ -1,0 +1,465 @@
+"""Zero-dependency YAML recipe parser and schema validator for pydeb2ai.
+
+Supports:
+  - Standard nested YAML mappings and lists with exact line-number tracking
+  - Inline '#' comment stripping on non-script keys (preserving URL fragments)
+  - Multiline YAML block scalars (|, |-, |+, >, >-, >+) for scripts and values
+  - 100% compatibility with legacy pkg2appimage raw bash lines in script: blocks
+    (which may contain ': ', '#', or unescaped quotes without YAML quoting)
+  - Optional top-level 'env:' mapping for declarative AppRun environment vars
+  - Strict schema validation catching mistakes like unindented 'exclude:'
+"""
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+
+log = logging.getLogger("pydeb2ai.recipe")
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+
+class RecipeError(Exception):
+    """Raised when a recipe YAML file is malformed or fails schema validation."""
+
+
+SCRIPT_SECTIONS = {
+    ("script",),
+    ("post_script",),
+    ("ingredients", "script"),
+    ("ingredients", "post_script"),
+}
+
+VALID_TOP_KEYS = {
+    "app",
+    "lowerapp",
+    "union",
+    "binpatch",
+    "bundle_libc",
+    "enable_di",
+    "updateinformation",
+    "output",
+    "ingredients",
+    "env",
+    "script",
+    "post_script",
+    "include_debs",
+    "include_libs",
+}
+
+VALID_INGREDIENTS_KEYS = {
+    "dist",
+    "sources",
+    "ppas",
+    "packages",
+    "package",
+    "debs",
+    "ghreleases",
+    "exclude",
+    "include_debs",
+    "include_libs",
+    "pretend",
+    "script",
+    "post_script",
+}
+
+_BLOCK_SCALAR_RE = re.compile(r"^([|>])([-+])?(\d+)?$")
+_KEY_VAL_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(?:\s+(.*)|\s*)$")
+
+
+def _strip_inline_comment(val: str) -> str:
+    """Strip YAML inline comments (' # ...') outside quotes while preserving URL#frag."""
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(val)
+    while i < n:
+        ch = val[i]
+        if ch == "\\" and in_double and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if i == 0 or val[i - 1] in (" ", "\t"):
+                return val[:i].rstrip()
+        i += 1
+    return val.rstrip()
+
+
+def _unquote(val: str) -> str:
+    """Unquote a YAML single- or double-quoted scalar if fully wrapped."""
+    val = val.strip()
+    if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+        inner = val[1:-1]
+        inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+        return inner
+    if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
+        return val[1:-1].replace("''", "'")
+    return val
+
+
+def _parse_bool(val: Any) -> bool:
+    """Coerce a YAML scalar (bool, int, or string) into a Python boolean."""
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return False
+    return str(val).strip().lower() in ("true", "yes", "1", "on")
+
+
+def _parse_block_scalar(
+    lines: List[str], start_idx: int, parent_indent: int, style: str, chomp: str
+) -> Tuple[str, int]:
+    """Read a YAML literal (|) or folded (>) block scalar starting at start_idx."""
+    collected: List[Tuple[int, str]] = []
+    block_indent: Optional[int] = None
+    idx = start_idx
+
+    while idx < len(lines):
+        raw = lines[idx].rstrip("\r\n")
+        stripped = raw.lstrip(" ")
+        if stripped == "":
+            collected.append((-1, ""))
+            idx += 1
+            continue
+        indent = len(raw) - len(stripped)
+        if block_indent is None:
+            if indent <= parent_indent:
+                break
+            block_indent = indent
+        elif indent < block_indent:
+            break
+        collected.append((indent, raw[block_indent:]))
+        idx += 1
+
+    trailing_blanks = 0
+    while collected and collected[-1][0] == -1:
+        collected.pop()
+        trailing_blanks += 1
+
+    text_lines = [content for _, content in collected]
+    if style == "|":
+        result = "\n".join(text_lines)
+    else:
+        out_parts: List[str] = []
+        for i, line in enumerate(text_lines):
+            if i == 0:
+                out_parts.append(line)
+            elif line == "" or text_lines[i - 1] == "" or line.startswith(" "):
+                out_parts.append("\n" + line)
+            else:
+                out_parts.append(" " + line)
+        result = "".join(out_parts)
+
+    if chomp == "+":
+        result += "\n" * (trailing_blanks + (1 if text_lines else 0))
+    elif chomp == "":
+        if result:
+            result += "\n"
+    return result, idx
+
+
+def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...], int]]:
+    """Parse a recipe YAML document into (data_dict, line_number_map)."""
+    lines = text.splitlines()
+    for lineno, raw in enumerate(lines, 1):
+        if raw.startswith("\t"):
+            raise RecipeError(f"Line {lineno}: Tabs are not allowed for YAML indentation.")
+
+    line_map: Dict[Tuple[str, ...], int] = {}
+
+    def parse_block(
+        idx: int, min_indent: int, path: Tuple[str, ...]
+    ) -> Tuple[Any, int]:
+        """Recursively parse an indented YAML mapping or sequence block."""
+        while idx < len(lines):
+            raw = lines[idx]
+            stripped = raw.strip()
+            if stripped == "" or stripped.startswith("#"):
+                idx += 1
+                continue
+            break
+
+        if idx >= len(lines):
+            return None, idx
+
+        first_raw = lines[idx]
+        first_stripped = first_raw.lstrip(" ")
+        base_indent = len(first_raw) - len(first_stripped)
+        if base_indent < min_indent:
+            return None, idx
+
+        is_seq = first_stripped == "-" or first_stripped.startswith("- ")
+        in_script = path in SCRIPT_SECTIONS
+
+        if is_seq:
+            items: List[str] = []
+            while idx < len(lines):
+                raw = lines[idx]
+                stripped = raw.strip()
+                if stripped == "" or stripped.startswith("#"):
+                    idx += 1
+                    continue
+                indent = len(raw) - len(raw.lstrip(" "))
+                if indent < base_indent:
+                    break
+                if indent > base_indent:
+                    raise RecipeError(
+                        f"Line {idx + 1}: Unexpected indentation inside list under '{'.'.join(path)}'."
+                    )
+                cur = raw[indent:]
+                if not (cur == "-" or cur.startswith("- ")):
+                    break
+
+                after_dash = cur[1:].lstrip(" ") if len(cur) > 1 else ""
+                m_blk = _BLOCK_SCALAR_RE.match(after_dash)
+                if m_blk:
+                    style, chomp = m_blk.group(1), m_blk.group(2) or ""
+                    val, idx = _parse_block_scalar(lines, idx + 1, indent, style, chomp)
+                    items.append(val)
+                    continue
+
+                if in_script:
+                    if after_dash != "":
+                        items.append(after_dash)
+                else:
+                    cleaned = _strip_inline_comment(after_dash)
+                    cleaned = _unquote(cleaned)
+                    if cleaned != "":
+                        items.append(cleaned)
+                idx += 1
+            return items, idx
+
+        mapping: Dict[str, Any] = {}
+        while idx < len(lines):
+            raw = lines[idx]
+            stripped = raw.strip()
+            if stripped == "" or stripped.startswith("#"):
+                idx += 1
+                continue
+            indent = len(raw) - len(raw.lstrip(" "))
+            if indent < base_indent:
+                break
+            if indent > base_indent:
+                raise RecipeError(
+                    f"Line {idx + 1}: Unexpected indentation (expected {base_indent} spaces, got {indent})."
+                )
+            cur = raw[indent:]
+            if cur.startswith("- ") or cur == "-":
+                break
+
+            m_kv = _KEY_VAL_RE.match(cur)
+            if not m_kv:
+                raise RecipeError(f"Line {idx + 1}: Invalid YAML mapping line: {cur!r}")
+
+            key = m_kv.group(1)
+            raw_val = m_kv.group(2) if m_kv.group(2) is not None else ""
+            key_path = path + (key,)
+            line_map[key_path] = idx + 1
+
+            val_no_comment = _strip_inline_comment(raw_val)
+            m_blk = _BLOCK_SCALAR_RE.match(val_no_comment)
+            if m_blk:
+                style, chomp = m_blk.group(1), m_blk.group(2) or ""
+                blk_val, idx = _parse_block_scalar(lines, idx + 1, indent, style, chomp)
+                mapping[key] = blk_val
+                continue
+
+            if val_no_comment == "":
+                next_idx = idx + 1
+                while next_idx < len(lines):
+                    ns = lines[next_idx].strip()
+                    if ns == "" or ns.startswith("#"):
+                        next_idx += 1
+                        continue
+                    break
+                if next_idx < len(lines):
+                    next_indent = len(lines[next_idx]) - len(lines[next_idx].lstrip(" "))
+                    next_cur = lines[next_idx][next_indent:]
+                    is_nested_seq = next_cur == "-" or next_cur.startswith("- ")
+                    if next_indent > indent or (next_indent == indent and is_nested_seq):
+                        nested_val, idx = parse_block(next_idx, next_indent, key_path)
+                        mapping[key] = nested_val
+                        continue
+                mapping[key] = None
+                idx += 1
+            else:
+                if key_path in SCRIPT_SECTIONS:
+                    mapping[key] = raw_val
+                elif path == ("env",):
+                    mapping[key] = _unquote(_strip_inline_comment(raw_val))
+                else:
+                    mapping[key] = _unquote(val_no_comment)
+                idx += 1
+
+        return mapping, idx
+
+    parsed, _ = parse_block(0, 0, ())
+    if not isinstance(parsed, dict):
+        raise RecipeError("Recipe root must be a YAML mapping (e.g. 'app: myapp').")
+    return parsed, line_map
+
+
+def _as_list(val: Any) -> List[str]:
+    """Normalize a YAML list or scalar into a list of non-empty strings."""
+    if val is None:
+        return []
+    if isinstance(val, list):
+        return [str(x) for x in val if x is not None and str(x) != ""]
+    if isinstance(val, str):
+        return [val] if val != "" else []
+    return [str(val)]
+
+
+def _as_script_lines(val: Any) -> List[str]:
+    """Normalize `script:` / `post_script:` entries into raw bash command blocks."""
+    if val is None:
+        return []
+    if isinstance(val, list):
+        items = [str(x) for x in val if x is not None]
+    elif isinstance(val, str):
+        items = [val] if val.strip() else []
+    else:
+        items = [str(val)]
+    for item in items:
+        s = item.strip()
+        if "\n" not in s and len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+            log.warning(
+                "Script line appears wrapped in outer %s quotes: %s "
+                "(single-line script entries are executed as raw bash and should not be YAML-quoted)",
+                s[0],
+                s,
+            )
+    return items
+
+
+@dataclass
+class Ingredients:
+    """Parsed `ingredients:` section defining sources, packages, debs, and filters."""
+    dist: str = ""
+    sources: List[str] = field(default_factory=list)
+    ppas: List[str] = field(default_factory=list)
+    packages: List[str] = field(default_factory=list)
+    package: str = ""
+    debs: List[str] = field(default_factory=list)
+    ghreleases: List[str] = field(default_factory=list)
+    exclude: List[str] = field(default_factory=list)
+    include_debs: List[str] = field(default_factory=list)
+    include_libs: List[str] = field(default_factory=list)
+    pretend: List[str] = field(default_factory=list)
+    script: List[str] = field(default_factory=list)
+    post_script: List[str] = field(default_factory=list)
+
+
+@dataclass
+class Recipe:
+    """Validated top-level representation of a pydeb2ai YAML recipe."""
+    app: str
+    lowerapp: str
+    union: bool = False
+    binpatch: bool = False
+    bundle_libc: bool = False
+    enable_di: bool = False
+    updateinformation: str = ""
+    output: str = ""
+    ingredients: Ingredients = field(default_factory=Ingredients)
+    env: Dict[str, str] = field(default_factory=dict)
+    script: List[str] = field(default_factory=list)
+    post_script: List[str] = field(default_factory=list)
+    include_debs: List[str] = field(default_factory=list)
+    include_libs: List[str] = field(default_factory=list)
+    raw_text: str = ""
+    source_path: Optional[Path] = None
+
+    @property
+    def all_include_debs(self) -> List[str]:
+        """Return merged top-level and `ingredients.include_debs` package overrides."""
+        return list(dict.fromkeys(self.ingredients.include_debs + self.include_debs))
+
+    @property
+    def all_include_libs(self) -> List[str]:
+        """Return merged top-level and `ingredients.include_libs` library overrides."""
+        return list(dict.fromkeys(self.ingredients.include_libs + self.include_libs))
+
+
+def load_recipe_text(
+    text: str, source_path: Optional[Path] = None, allow_unknown_keys: bool = False
+) -> Recipe:
+    """Parse and validate a recipe YAML string into a typed Recipe object."""
+    data, line_map = parse_yaml_document(text)
+
+    if not allow_unknown_keys:
+        for key in data:
+            if key not in VALID_TOP_KEYS:
+                lineno = line_map.get((key,), "?")
+                hint = ""
+                if key in VALID_INGREDIENTS_KEYS:
+                    hint = f" (did you mean to indent '{key}:' under 'ingredients:'?)"
+                raise RecipeError(f"Line {lineno}: Unknown top-level key '{key}'{hint}")
+
+    app = str(data.get("app") or "").strip()
+    if not app:
+        raise RecipeError("Missing required top-level key 'app:'.")
+
+    lowerapp = str(data.get("lowerapp") or app.lower()).strip()
+
+    ing_raw = data.get("ingredients") or {}
+    if not isinstance(ing_raw, dict):
+        lineno = line_map.get(("ingredients",), "?")
+        raise RecipeError(f"Line {lineno}: 'ingredients' must be a mapping.")
+
+    if not allow_unknown_keys:
+        for key in ing_raw:
+            if key not in VALID_INGREDIENTS_KEYS:
+                lineno = line_map.get(("ingredients", key), "?")
+                raise RecipeError(f"Line {lineno}: Unknown key '{key}' under 'ingredients:'.")
+
+    env_raw = data.get("env") or {}
+    if not isinstance(env_raw, dict):
+        lineno = line_map.get(("env",), "?")
+        raise RecipeError(f"Line {lineno}: 'env' must be a key: value mapping.")
+    env = {str(k): str(v) for k, v in env_raw.items() if v is not None}
+
+    ingredients = Ingredients(
+        dist=str(ing_raw.get("dist") or "").strip(),
+        sources=_as_list(ing_raw.get("sources")),
+        ppas=_as_list(ing_raw.get("ppas")),
+        packages=_as_list(ing_raw.get("packages")),
+        package=str(ing_raw.get("package") or "").strip(),
+        debs=_as_list(ing_raw.get("debs")),
+        ghreleases=_as_list(ing_raw.get("ghreleases")),
+        exclude=_as_list(ing_raw.get("exclude")),
+        include_debs=_as_list(ing_raw.get("include_debs")),
+        include_libs=_as_list(ing_raw.get("include_libs")),
+        pretend=_as_list(ing_raw.get("pretend")),
+        script=_as_script_lines(ing_raw.get("script")),
+        post_script=_as_script_lines(ing_raw.get("post_script")),
+    )
+
+    return Recipe(
+        app=app,
+        lowerapp=lowerapp,
+        union=_parse_bool(data.get("union")),
+        binpatch=_parse_bool(data.get("binpatch")),
+        bundle_libc=_parse_bool(data.get("bundle_libc")),
+        enable_di=_parse_bool(data.get("enable_di")),
+        updateinformation=str(data.get("updateinformation") or "").strip(),
+        output=str(data.get("output") or "").strip(),
+        ingredients=ingredients,
+        env=env,
+        script=_as_script_lines(data.get("script")),
+        post_script=_as_script_lines(data.get("post_script")),
+        include_debs=_as_list(data.get("include_debs")),
+        include_libs=_as_list(data.get("include_libs")),
+        raw_text=text,
+        source_path=source_path,
+    )
+
+
+def load_recipe_file(path: Path, allow_unknown_keys: bool = False) -> Recipe:
+    """Read, parse, and validate a YAML recipe file from disk."""
+    text = path.read_text(encoding="utf-8", errors="surrogateescape")
+    return load_recipe_text(text, source_path=path.resolve(), allow_unknown_keys=allow_unknown_keys)

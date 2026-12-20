@@ -1,0 +1,27 @@
+# Requires local weasis_4.8.1-1_amd64.deb in the working directory
+# (or update the path under ingredients.debs)
+app: weasis
+binpatch: true
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  debs:
+    - ./weasis_4.8.1-1_amd64.deb
+
+script:
+  - mkdir -p usr/bin usr/lib usr/share
+  - cp opt/weasis/lib/weasis-Weasis.desktop weasis.desktop
+  - cp opt/weasis/lib/Weasis.png Weasis.png
+  - rm -rf opt/weasis/lib/runtime/legal/java.desktop
+  - sed -i -e 's|/opt/weasis/bin/||g' weasis.desktop
+  - sed -i -e 's|/opt/weasis/lib/Weasis.png|Weasis|g' weasis.desktop
+  - sed -i -e 's|/opt/weasis/lib/||g' weasis.desktop
+  - cp -r opt/weasis/share/* usr/share/
+  - cp -r opt/weasis/bin/* usr/bin/
+  - cp -r opt/weasis/lib/* usr/lib/
+  - rm -rf opt/

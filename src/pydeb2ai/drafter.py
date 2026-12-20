@@ -1,0 +1,618 @@
+"""Automatic YAML recipe drafter for pydeb2ai.
+
+Queries Debian APT Packages indexes (using pydeb2ai.apt) for a target package,
+inspects its transitive dependency tree, and emits a ready-to-test YAML recipe
+applying verified heuristics for cross-release (bundle_libc), Qt5/Qt6/WebEngine,
+GTK2/GTK3/GTK4, Python 3, and Mesa/GnuPG bloat pruning.
+"""
+
+from collections import deque
+from dataclasses import dataclass, field
+import logging
+from pathlib import Path
+import re
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+
+import tempfile
+from .appdir import extract_deb
+from .apt import AptIndex, PackageEntry, deb_arch_from_system, download_file
+from .recipe import load_recipe_text
+
+log = logging.getLogger("pydeb2ai.drafter")
+
+DEBIAN_SUITE_RANK: Dict[str, int] = {
+    "buster": 10,
+    "bullseye": 11,
+    "bookworm": 12,
+    "trixie": 13,
+    "forky": 14,
+    "duke": 15,
+    "testing": 14,
+    "sid": 99,
+    "unstable": 99,
+    "experimental": 100,
+}
+
+UBUNTU_SUITE_RANK: Dict[str, int] = {
+    "focal": 2004,
+    "jammy": 2204,
+    "noble": 2404,
+    "oracular": 2410,
+    "plucky": 2504,
+    "questing": 2510,
+    "resolute": 2604,
+    "stonking": 2610,
+}
+
+_ROLLING_OR_TESTING_SUITES = {"forky", "duke", "testing", "sid", "unstable", "experimental"}
+
+_ARCH_MULTIARCH_TRIPLET: Dict[str, str] = {
+    "amd64": "x86_64-linux-gnu",
+    "arm64": "aarch64-linux-gnu",
+    "i386": "i386-linux-gnu",
+    "armhf": "arm-linux-gnueabihf",
+}
+
+_MESA_EXCLUDES = (
+    "mesa-libgallium",
+    "libegl-mesa0",
+    "libglx-mesa0",
+)
+
+_GNUPG_EXCLUDES = (
+    "gnupg",
+    "gnupg-l10n",
+    "gpg",
+    "gpg-agent",
+    "gpgconf",
+    "gpgsm",
+    "dirmngr",
+    "pinentry-curses",
+)
+
+
+@dataclass
+class DraftResult:
+    """Structured result returned by draft_recipe_from_index()."""
+
+    app: str
+    requested_package: str
+    resolved_package: str
+    version: str
+    dist: str
+    host_dist: str
+    bundle_libc: bool
+    detected_toolkits: List[str] = field(default_factory=list)
+    notes: List[str] = field(default_factory=list)
+    yaml_text: str = ""
+
+
+def detect_host_dist(os_release_path: Path = Path("/etc/os-release")) -> str:
+    """Detect the host Debian suite codename from /etc/os-release (default: 'trixie')."""
+    if os_release_path.is_file():
+        text = os_release_path.read_text(encoding="utf-8", errors="replace")
+        for line in text.splitlines():
+            if line.startswith("VERSION_CODENAME="):
+                codename = line.split("=", 1)[1].strip().strip('"').strip("'").lower()
+                if codename:
+                    return codename
+    return "trixie"
+
+
+def needs_bundle_libc(dist: str, host_dist: str) -> bool:
+    """Return True when target `dist` is newer than or from a different distro than `host_dist`."""
+    d = dist.strip().lower()
+    h = host_dist.strip().lower()
+    if not d or not h or d == h:
+        return False
+    rd = DEBIAN_SUITE_RANK.get(d)
+    rh = DEBIAN_SUITE_RANK.get(h)
+    if rd is not None and rh is not None:
+        return rd > rh
+    ud = UBUNTU_SUITE_RANK.get(d)
+    uh = UBUNTU_SUITE_RANK.get(h)
+    if ud is not None and uh is not None:
+        return ud > uh
+    return True
+
+
+def default_sources_for_dist(
+    dist: str,
+    extra_sources: Optional[Sequence[str]] = None,
+    deb_arch: str = "amd64",
+) -> List[str]:
+    """Return standard Debian or Ubuntu APT deb lines for `dist`, plus any extra user sources."""
+    d = dist.strip().lower()
+    if d in UBUNTU_SUITE_RANK:
+        if deb_arch in ("amd64", "i386"):
+            sources = [
+                f"deb http://archive.ubuntu.com/ubuntu {d} main restricted universe multiverse",
+                f"deb http://archive.ubuntu.com/ubuntu {d}-updates main restricted universe multiverse",
+                f"deb http://security.ubuntu.com/ubuntu {d}-security main restricted universe multiverse",
+            ]
+        else:
+            sources = [
+                f"deb http://ports.ubuntu.com/ubuntu-ports {d} main restricted universe multiverse",
+                f"deb http://ports.ubuntu.com/ubuntu-ports {d}-updates main restricted universe multiverse",
+                f"deb http://ports.ubuntu.com/ubuntu-ports {d}-security main restricted universe multiverse",
+            ]
+    elif d in _ROLLING_OR_TESTING_SUITES:
+        sources = [
+            f"deb https://deb.debian.org/debian {d} main contrib non-free non-free-firmware",
+        ]
+    else:
+        sources = [
+            f"deb https://deb.debian.org/debian {d} main contrib non-free non-free-firmware",
+            f"deb https://security.debian.org/debian-security {d}-security main contrib non-free non-free-firmware",
+            f"deb https://deb.debian.org/debian {d}-updates main contrib non-free non-free-firmware",
+            f"deb https://deb.debian.org/debian {d}-backports main contrib non-free non-free-firmware",
+        ]
+    if extra_sources:
+        for src in extra_sources:
+            s = src.strip()
+            if s and s not in sources:
+                sources.append(s)
+    return sources
+
+
+def _detect_transitional_target(index: AptIndex, entry: PackageEntry) -> Optional[PackageEntry]:
+    """If `entry` is a single-dep transitional wrapper (e.g. hardinfo -> hardinfo2), return target."""
+    if len(entry.depends) != 1 or len(entry.depends[0]) != 1:
+        return None
+    dep_name = entry.depends[0][0]
+    if dep_name == entry.name:
+        return None
+    # Typical Debian transitional patterns: foo -> foo2, foo -> foo-gtk, etc.
+    if dep_name.startswith(entry.name) or entry.name.startswith(dep_name):
+        target, _ = index.select_best(dep_name)
+        if target is not None and len(target.depends) > 1:
+            return target
+    return None
+
+
+def _collect_transitive_deps(index: AptIndex, root_entry: PackageEntry) -> Set[str]:
+    """BFS over AptIndex to collect all reachable package names (unfiltered)."""
+    visited: Set[str] = {root_entry.name}
+    queue: deque[PackageEntry] = deque([root_entry])
+
+    while queue:
+        cur = queue.popleft()
+        for alt_group in cur.depends:
+            chosen: Optional[PackageEntry] = None
+            for alt in alt_group:
+                if alt in visited:
+                    chosen = None
+                    break
+                cand, _ = index.select_best(alt)
+                if cand is not None:
+                    chosen = cand
+                    break
+            if chosen is not None and chosen.name not in visited:
+                visited.add(chosen.name)
+                queue.append(chosen)
+    return visited
+
+
+def _dedupe(items: Sequence[str]) -> List[str]:
+    return list(dict.fromkeys(items))
+
+
+def _load_list_entries(path: Optional[Path]) -> Optional[Set[str]]:
+    if path is None or not path.is_file():
+        return None
+    out: Set[str] = set()
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        item = raw.split("#", 1)[0].strip()
+        if item:
+            out.add(item)
+    return out
+
+
+
+_HARDCODED_USR_RE = re.compile(rb"/usr/(?:share|lib)/[A-Za-z0-9._+-]+")
+
+
+@dataclass
+class DebInspection:
+    """Results from inspecting an extracted root .deb package."""
+
+    hardcoded_usr_paths: List[str] = field(default_factory=list)
+    desktop_icons: List[str] = field(default_factory=list)
+
+
+def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
+    """Scan extracted root .deb for hardcoded /usr/share or /usr/lib paths in ELF binaries/modules."""
+    matched_paths: List[str] = []
+    desktop_icons: List[str] = []
+
+    candidates: List[Path] = []
+    usr_bin = root_dir / "usr/bin"
+    if usr_bin.is_dir():
+        for p in sorted(usr_bin.iterdir()):
+            if p.is_file() and not p.is_symlink():
+                candidates.append(p)
+
+    usr_lib = root_dir / "usr/lib"
+    if usr_lib.is_dir():
+        for p in sorted(usr_lib.rglob("*.so*")):
+            if not p.is_file() or p.is_symlink():
+                continue
+            rel_parts = p.relative_to(root_dir).parts
+            if pkg_name in rel_parts:
+                candidates.append(p)
+
+    for cand in candidates:
+        try:
+            data = cand.read_bytes()
+        except OSError:
+            continue
+        if not data.startswith(b"\x7fELF"):
+            continue
+        if _HARDCODED_USR_RE.search(data):
+            matched_paths.append(cand.relative_to(root_dir).as_posix())
+
+    apps_dir = root_dir / "usr/share/applications"
+    if apps_dir.is_dir():
+        for desk in sorted(apps_dir.rglob("*.desktop")):
+            if not desk.is_file():
+                continue
+            for line in desk.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("Icon="):
+                    icon = line.split("=", 1)[1].strip()
+                    if icon and icon not in desktop_icons:
+                        desktop_icons.append(icon)
+
+    return DebInspection(hardcoded_usr_paths=matched_paths, desktop_icons=desktop_icons)
+
+
+def inspect_root_deb_entry(entry: PackageEntry) -> Optional[DebInspection]:
+    """Download `entry` into a temporary directory, extract it, and inspect its ELF/desktop files."""
+    if not entry.filename:
+        return None
+    with tempfile.TemporaryDirectory(prefix="pydeb2ai_draft_") as td:
+        td_path = Path(td)
+        if entry.filename.startswith(("http://", "https://", "ftp://")):
+            deb_path = td_path / Path(entry.filename).name
+            log.info("Inspecting root .deb: %s", entry.filename)
+            download_file(entry.filename, deb_path)
+        else:
+            deb_path = Path(entry.filename)
+            if not deb_path.is_file():
+                return None
+            log.info("Inspecting local root .deb: %s", deb_path.name)
+        extract_dir = td_path / "extracted"
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        extract_deb(deb_path, extract_dir)
+        return inspect_extracted_deb(extract_dir, entry.name)
+
+
+def _collapse_relocation_targets(paths: Sequence[str]) -> List[str]:
+    """Collapse multiple .so files in the same directory into a clean `dir/*.so` glob."""
+    by_dir: Dict[str, List[str]] = {}
+    others: List[str] = []
+    for p in paths:
+        pp = Path(p)
+        if pp.suffix == ".so":
+            by_dir.setdefault(pp.parent.as_posix(), []).append(p)
+        else:
+            others.append(p)
+    out = list(others)
+    for d, items in sorted(by_dir.items()):
+        if len(items) > 1:
+            out.append(f"{d}/*.so")
+        else:
+            out.extend(items)
+    return out
+
+
+def draft_recipe_from_index(
+    index: AptIndex,
+    package_name: str,
+    dist: str,
+    host_dist: str,
+    sources: Sequence[str],
+    deb_arch: str = "amd64",
+    excludedeblist_path: Optional[Path] = None,
+    excludelist_path: Optional[Path] = None,
+    inspection: Optional[DebInspection] = None,
+) -> DraftResult:
+    """Analyze `package_name` in `index` and generate a validated starter YAML recipe."""
+    req_pkg = package_name.strip().lower()
+    entry, is_virtual = index.select_best(req_pkg)
+    if entry is None:
+        raise RuntimeError(
+            f"Package '{package_name}' not found in '{dist}' ({deb_arch}) APT index."
+        )
+
+    notes: List[str] = []
+    if is_virtual:
+        notes.append(f"Virtual package '{package_name}' resolved to '{entry.name}'.")
+
+    transitional = _detect_transitional_target(index, entry)
+    if transitional is not None:
+        notes.append(
+            f"Transitional package '{entry.name}' ({entry.version}) points to "
+            f"'{transitional.name}' ({transitional.version})."
+        )
+        entry = transitional
+
+    target_pkg = entry.name
+    bundle_libc = needs_bundle_libc(dist, host_dist)
+    triplet = _ARCH_MULTIARCH_TRIPLET.get(deb_arch, "x86_64-linux-gnu")
+
+    deps = _collect_transitive_deps(index, entry)
+
+    # Detect toolkits and runtimes from the transitive dependency graph
+    has_qt6 = any(p.startswith(("libqt6core6", "libqt6gui6", "libqt6widgets6")) for p in deps)
+    has_qt6_svg = any(p.startswith("libqt6svg6") for p in deps)
+    has_qt6_webengine = any(p.startswith("libqt6webenginecore") for p in deps)
+    has_qt5 = any(p.startswith(("libqt5core5", "libqt5gui5", "libqt5widgets5")) for p in deps)
+    has_qt5_svg = any(p.startswith("libqt5svg5") for p in deps)
+    has_gtk4 = any(p.startswith("libgtk-4-") for p in deps)
+    has_gtk3 = any(p.startswith("libgtk-3-") for p in deps)
+    has_gtk2 = any(p.startswith("libgtk2.0-") for p in deps)
+    has_python3 = any(p in ("python3", "python3-minimal") or p.startswith("libpython3.") for p in deps)
+    has_cpp = "libstdc++6" in deps
+    has_pipewire = any(p.startswith("libpipewire-0.3-") for p in deps)
+    gst_plugin_pkgs = sorted(p for p in deps if p.startswith("gstreamer1.0-plugins-"))
+    has_gstreamer = bool(gst_plugin_pkgs) or any(p.startswith("libgstreamer1.0-") for p in deps)
+    has_gui = has_qt6 or has_qt5 or has_gtk4 or has_gtk3 or has_gtk2
+
+    detected: List[str] = []
+    if has_qt6:
+        detected.append("Qt6")
+    if has_qt6_webengine:
+        detected.append("QtWebEngine")
+    if has_qt5:
+        detected.append("Qt5")
+    if has_gtk4:
+        detected.append("GTK4")
+    if has_gtk3:
+        detected.append("GTK3")
+    if has_gtk2:
+        detected.append("GTK2")
+    if has_python3:
+        detected.append("Python3")
+    if has_cpp:
+        detected.append("C++")
+    if has_pipewire:
+        detected.append("PipeWire")
+    if has_gstreamer:
+        detected.append("GStreamer")
+
+    packages: List[str] = [target_pkg]
+    env: Dict[str, str] = {}
+    include_debs: List[str] = []
+    include_libs: List[str] = []
+    exclude: List[str] = []
+
+    def _in_index(pkg: str) -> bool:
+        e, _ = index.select_best(pkg)
+        return e is not None
+
+    # Toolkit-specific packages & environment variables
+    if has_qt6:
+        env["QT_PLUGIN_PATH"] = f"$HERE/usr/lib/{triplet}/qt6/plugins"
+        if (has_qt6_svg or _in_index("qt6-svg-plugins")) and _in_index("qt6-svg-plugins"):
+            packages.append("qt6-svg-plugins")
+        if has_qt6_webengine:
+            env["QTWEBENGINEPROCESS_PATH"] = "$HERE/usr/lib/qt6/libexec/QtWebEngineProcess"
+            env["QTWEBENGINE_RESOURCES_PATH"] = "$HERE/usr/share/qt6/resources/"
+            env["QTWEBENGINE_LOCALES_PATH"] = "$HERE/usr/share/qt6/translations/qtwebengine_locales/"
+            env["QTWEBENGINE_DISABLE_SANDBOX"] = "1"
+    elif has_qt5:
+        env["QT_PLUGIN_PATH"] = f"$HERE/usr/lib/{triplet}/qt5/plugins"
+        if has_qt5_svg and _in_index("libqt5svg5"):
+            packages.append("libqt5svg5")
+
+    if has_gtk4:
+        if _in_index("libgtk-4-common"):
+            packages.append("libgtk-4-common")
+        if _in_index("glib-networking"):
+            packages.append("glib-networking")
+            if bundle_libc:
+                include_debs.append("glib-networking")
+
+    if (has_gtk3 or has_gtk4) and _in_index("librsvg2-common"):
+        packages.append("librsvg2-common")
+
+    if has_gtk2 and _in_index("gtk2-engines-pixbuf"):
+        packages.append("gtk2-engines-pixbuf")
+        if not bundle_libc:
+            include_debs.extend(["gtk2-engines-pixbuf", "libcairo2"])
+
+    if has_python3 and bundle_libc:
+        for py_pkg in ("python3", "python3-minimal"):
+            if _in_index(py_pkg):
+                packages.append(py_pkg)
+        include_debs.extend(["python3", "python3-minimal", "libpython3-stdlib"])
+
+    if gst_plugin_pkgs:
+        packages.extend(gst_plugin_pkgs)
+        include_debs.extend(gst_plugin_pkgs)
+        env["GST_PLUGIN_SYSTEM_PATH_1_0"] = f"$HERE/usr/lib/{triplet}/gstreamer-1.0"
+        env["GST_PLUGIN_SCANNER_1_0"] = (
+            f"$HERE/usr/lib/{triplet}/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
+        )
+        env["GST_REGISTRY_1_0"] = f"/tmp/{target_pkg}-gst-registry.bin"
+
+    # Cross-release ABI overrides
+    if bundle_libc:
+        if has_cpp:
+            include_debs.append("libstdc++6")
+            include_libs.extend(["libstdc++.so.6", "libgcc_s.so.1", "libharfbuzz.so.0"])
+        if has_gtk3 or has_gtk4:
+            include_debs.extend([
+                "libpango-1.0-0",
+                "libpangocairo-1.0-0",
+                "libpangoft2-1.0-0",
+                "libfontconfig1",
+            ])
+            include_libs.extend([
+                "libharfbuzz.so.0",
+                "libpango-1.0.so.0",
+                "libpangocairo-1.0.so.0",
+                "libpangoft2-1.0.so.0",
+                "libfontconfig.so.1",
+            ])
+        if has_gtk4:
+            include_libs.append("libwayland-client.so.0")
+
+    # Prune bloat packages if present in tree (or standard GUI Mesa exclusions)
+    if has_gui or any(p in deps for p in _MESA_EXCLUDES):
+        exclude.extend(_MESA_EXCLUDES)
+    if any(p in deps for p in _GNUPG_EXCLUDES):
+        exclude.extend(_GNUPG_EXCLUDES)
+    if "procps" in deps:
+        exclude.append("procps")
+    if "systemd" in deps:
+        exclude.append("systemd")
+    if "dbus-user-session" in deps:
+        exclude.append("dbus-user-session")
+    if "pkexec" in deps:
+        exclude.append("pkexec")
+        notes.append(
+            "Uses pkexec (excluded); launch the AppImage with 'sudo -E' if root privileges are required."
+        )
+    if "polkitd" in deps:
+        exclude.append("polkitd")
+
+    packages = _dedupe(packages)
+    include_debs = _dedupe(include_debs)
+    include_libs = _dedupe(include_libs)
+    exclude = _dedupe(exclude)
+
+    # Filter out no-op include_debs / include_libs when filter lists are supplied
+    excl_debs = _load_list_entries(excludedeblist_path)
+    if excl_debs is not None:
+        include_debs = [p for p in include_debs if p in excl_debs]
+    excl_libs = _load_list_entries(excludelist_path)
+    if excl_libs is not None:
+        include_libs = [lib for lib in include_libs if lib in excl_libs]
+
+    # Render clean, commented YAML
+    mode_label = f"cross-release ({dist} on {host_dist})" if bundle_libc else f"native ({dist})"
+    lines: List[str] = [
+        f"# Draft recipe generated by pydeb2ai --draft",
+        f"# Package  : {target_pkg} ({entry.version})",
+        f"# Mode     : {mode_label}",
+        f"# Toolkits : {', '.join(detected) if detected else 'CLI / generic'}",
+    ]
+    for note in notes:
+        lines.append(f"# Note     : {note}")
+    lines.append("")
+    needs_binpatch = bool(inspection and inspection.hardcoded_usr_paths and not bundle_libc)
+    if inspection and inspection.hardcoded_usr_paths:
+        log.debug("Detected hardcoded /usr paths in: %s", ", ".join(inspection.hardcoded_usr_paths))
+    if inspection and inspection.desktop_icons:
+        log.debug("Detected .desktop Icon= entries: %s", ", ".join(inspection.desktop_icons))
+
+    lines.append(f"app: {target_pkg}")
+    if bundle_libc:
+        lines.append("bundle_libc: true")
+    if needs_binpatch:
+        lines.append("binpatch: true")
+
+    if env:
+        lines.append("")
+        lines.append("env:")
+        for k, v in env.items():
+            lines.append(f'  {k}: "{v}"')
+
+    lines.append("")
+    lines.append("ingredients:")
+    lines.append(f"  dist: {dist}")
+    lines.append("  sources:")
+    for src in sources:
+        lines.append(f"    - {src}")
+    lines.append("  packages:")
+    for pkg in packages:
+        lines.append(f"    - {pkg}")
+
+    if include_debs:
+        lines.append("  include_debs:")
+        for pkg in include_debs:
+            lines.append(f"    - {pkg}")
+
+    if include_libs:
+        lines.append("  include_libs:")
+        for lib in include_libs:
+            lines.append(f"    - {lib}")
+
+    if exclude:
+        lines.append("  exclude:")
+        for pkg in exclude:
+            lines.append(f"    - {pkg}")
+
+    lines.append("")
+    lines.append("script:")
+    lines.append("  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug")
+    if bundle_libc and inspection and inspection.hardcoded_usr_paths:
+        targets = _collapse_relocation_targets(inspection.hardcoded_usr_paths)
+        lines.append("  # Relocate hardcoded /usr paths in app binaries/modules (without touching bundled libc)")
+        lines.append(f"  - sed -i 's|/usr|././|g' {' '.join(targets)}")
+        lines.append("  - sed -i '/^EXEC_LINE=/i cd \"$HERE/usr\"' ./AppRun")
+    lines.append("")
+
+    yaml_text = "\n".join(lines)
+    # Self-validate with pydeb2ai's strict schema validator
+    load_recipe_text(yaml_text)
+
+    return DraftResult(
+        app=target_pkg,
+        requested_package=package_name,
+        resolved_package=target_pkg,
+        version=entry.version,
+        dist=dist,
+        host_dist=host_dist,
+        bundle_libc=bundle_libc,
+        detected_toolkits=detected,
+        notes=notes,
+        yaml_text=yaml_text,
+    )
+
+
+def draft_recipe(
+    package_name: str,
+    dist: Optional[str] = None,
+    host_dist: Optional[str] = None,
+    system_arch: str = "x86_64",
+    extra_sources: Optional[Sequence[str]] = None,
+    data_dir: Optional[Path] = None,
+    inspect_deb: bool = True,
+) -> DraftResult:
+    """Fetch APT indexes for `dist` and draft a starter YAML recipe for `package_name`."""
+    resolved_host = (host_dist or detect_host_dist()).strip().lower()
+    resolved_dist = (dist or resolved_host).strip().lower()
+    deb_arch = deb_arch_from_system(system_arch)
+    sources = default_sources_for_dist(resolved_dist, extra_sources=extra_sources, deb_arch=deb_arch)
+
+    index = AptIndex()
+    index.update_from_sources(sources, deb_arch=deb_arch)
+
+    inspection: Optional[DebInspection] = None
+    if inspect_deb:
+        entry, _ = index.select_best(package_name.strip().lower())
+        if entry is not None:
+            trans = _detect_transitional_target(index, entry)
+            if trans is not None:
+                entry = trans
+            try:
+                inspection = inspect_root_deb_entry(entry)
+            except Exception as exc:
+                log.warning("Root .deb inspection skipped (%s)", exc)
+
+    excl_debs = (data_dir / "excludedeblist") if data_dir else None
+    excl_libs = (data_dir / "excludelist") if data_dir else None
+
+    return draft_recipe_from_index(
+        index=index,
+        package_name=package_name,
+        dist=resolved_dist,
+        host_dist=resolved_host,
+        sources=sources,
+        deb_arch=deb_arch,
+        excludedeblist_path=excl_debs,
+        excludelist_path=excl_libs,
+        inspection=inspection,
+    )

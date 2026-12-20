@@ -1,0 +1,34 @@
+app: mupdf
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - mupdf
+    - mupdf-tools
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+
+script:
+  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
+  - sed -i 's|/usr/lib/mupdf|${APPDIR}/usr/lib/mupdf|g' usr/bin/mupdf
+  - |
+    sed -i '2i\
+    case "$(basename "${ARGV0:-}")" in mutool) exec "${APPDIR}/usr/bin/mutool" "$@" ;; esac\
+    if [ "${1:-}" = "mutool" ]; then shift; exec "${APPDIR}/usr/bin/mutool" "$@"; fi' usr/bin/mupdf
+  - cp usr/share/icons/hicolor/48x48/apps/mupdf.png . || true

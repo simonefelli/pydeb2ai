@@ -1,0 +1,57 @@
+app: xsane
+
+env:
+  SANE_CONFIG_DIR: "$HERE/etc/sane.d:/etc/sane.d"
+  TESSDATA_PREFIX: "$HERE/usr/share/tesseract-ocr/5/tessdata"
+  LD_LIBRARY_PATH: "$LD_LIBRARY_PATH:$HERE/usr/lib/x86_64-linux-gnu/sane:/usr/lib/x86_64-linux-gnu/sane"
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+  packages:
+    - xsane
+    - xsane-common
+    # SANE backends (libsane1 standard backends are pulled automatically by xsane)
+    - sane-airscan           # Driverless eSCL / WSD network & USB scanners
+    - libsane-hpaio          # HP multi-function scanners (remove if not using HP)
+    # Tesseract OCR + language packs
+    - tesseract-ocr
+    - tesseract-ocr-eng
+    - tesseract-ocr-ita      # Add/remove language packs as needed (e.g., -fra, -deu)
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+
+script:
+  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
+  - sed -i 's|/usr|././|g' usr/bin/xsane
+  - sed -i '/^EXEC_LINE=/i cd "$HERE/usr"' ./AppRun
+  - |
+    cat <<'EOF' > usr/bin/xsane-tesseract
+    #!/bin/sh
+    IN=""; OUT=""; LANG_ARG="-l ita+eng"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -i) IN="$2"; shift 2 ;;
+        -o) OUT="$2"; shift 2 ;;
+        -l) LANG_ARG="-l $2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    exec tesseract "$IN" stdout $LANG_ARG > "$OUT"
+    EOF
+    chmod +x usr/bin/xsane-tesseract
+    ln -sf xsane-tesseract usr/bin/gocr

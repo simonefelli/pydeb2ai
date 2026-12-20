@@ -1,0 +1,347 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from pydeb2ai.apt import AptIndex, parse_packages_text
+from pydeb2ai.cli import build_parser
+from pydeb2ai.drafter import (
+    default_sources_for_dist,
+    detect_host_dist,
+    draft_recipe_from_index,
+    needs_bundle_libc,
+)
+from pydeb2ai.recipe import load_recipe_text
+
+
+FORKY_SAMPLE_INDEX = """Package: hardinfo
+Version: 2.3.1-1
+Filename: pool/main/h/hardinfo2/hardinfo_2.3.1-1_all.deb
+Depends: hardinfo2
+
+Package: hardinfo2
+Version: 2.3.1-1
+Filename: pool/main/h/hardinfo2/hardinfo2_2.3.1-1_amd64.deb
+Depends: libgtk-3-0t64, libstdc++6, mesa-libgallium, gnupg, procps
+
+Package: libgtk-3-0t64
+Version: 3.24.49-1
+Filename: pool/main/g/gtk+3.0/libgtk-3-0t64_3.24.49-1_amd64.deb
+Depends: libpango-1.0-0, libfontconfig1
+
+Package: librsvg2-common
+Version: 2.60.0-1
+Filename: pool/main/l/librsvg/librsvg2-common_2.60.0-1_amd64.deb
+
+Package: libstdc++6
+Version: 16.2.0-8
+Filename: pool/main/g/gcc-16/libstdc++6_16.2.0-8_amd64.deb
+
+Package: mesa-libgallium
+Version: 25.0.0-1
+Filename: pool/main/m/mesa/mesa-libgallium_25.0.0-1_amd64.deb
+
+Package: gnupg
+Version: 2.4.7-1
+Filename: pool/main/g/gnupg2/gnupg_2.4.7-1_all.deb
+
+Package: procps
+Version: 2:4.0.4-7
+Filename: pool/main/p/procps/procps_4.0.4-7_amd64.deb
+
+Package: myqtapp
+Version: 1.2.3-1
+Filename: pool/main/m/myqtapp/myqtapp_1.2.3-1_amd64.deb
+Depends: libqt6widgets6, libqt6webenginecore6, libstdc++6
+
+Package: libqt6widgets6
+Version: 6.11.2-1
+Filename: pool/main/q/qt6-base/libqt6widgets6_6.11.2-1_amd64.deb
+
+Package: libqt6webenginecore6
+Version: 6.11.2-1
+Filename: pool/main/q/qt6-webengine/libqt6webenginecore6_6.11.2-1_amd64.deb
+
+Package: qt6-svg-plugins
+Version: 6.11.2-1
+Filename: pool/main/q/qt6-svg/qt6-svg-plugins_6.11.2-1_amd64.deb
+"""
+
+
+class TestDrafter(unittest.TestCase):
+    def test_suite_ranking_and_sources(self):
+        self.assertTrue(needs_bundle_libc("forky", "trixie"))
+        self.assertFalse(needs_bundle_libc("trixie", "trixie"))
+        self.assertFalse(needs_bundle_libc("bookworm", "trixie"))
+        self.assertTrue(needs_bundle_libc("sid", "trixie"))
+
+        forky_srcs = default_sources_for_dist("forky")
+        self.assertEqual(len(forky_srcs), 1)
+        self.assertIn(" forky ", forky_srcs[0])
+
+        trixie_srcs = default_sources_for_dist("trixie")
+        self.assertEqual(len(trixie_srcs), 4)
+        self.assertTrue(any("trixie-security" in s for s in trixie_srcs))
+
+    def test_detect_host_dist_from_os_release(self):
+        with tempfile.TemporaryDirectory() as td:
+            osr = Path(td) / "os-release"
+            osr.write_text('PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nVERSION_CODENAME=trixie\n', encoding="utf-8")
+            self.assertEqual(detect_host_dist(osr), "trixie")
+
+    def test_draft_transitional_gtk3_cross_release(self):
+        idx = AptIndex()
+        idx.add_entries(parse_packages_text(FORKY_SAMPLE_INDEX, base_url="https://deb.debian.org/debian"))
+        repo_root = Path(__file__).resolve().parent.parent
+
+        result = draft_recipe_from_index(
+            index=idx,
+            package_name="hardinfo",
+            dist="forky",
+            host_dist="trixie",
+            sources=default_sources_for_dist("forky"),
+            excludedeblist_path=repo_root / "data/excludedeblist",
+            excludelist_path=repo_root / "data/excludelist",
+        )
+        self.assertEqual(result.resolved_package, "hardinfo2")
+        self.assertTrue(result.bundle_libc)
+        self.assertIn("GTK3", result.detected_toolkits)
+        self.assertIn("C++", result.detected_toolkits)
+        self.assertTrue(any("Transitional package" in n for n in result.notes))
+
+        # Must parse cleanly through pydeb2ai's strict schema validator
+        parsed = load_recipe_text(result.yaml_text)
+        self.assertEqual(parsed.app, "hardinfo2")
+        self.assertTrue(parsed.bundle_libc)
+        self.assertIn("hardinfo2", parsed.ingredients.packages)
+        self.assertIn("librsvg2-common", parsed.ingredients.packages)
+        self.assertIn("libstdc++6", parsed.ingredients.include_debs)
+        self.assertIn("libstdc++.so.6", parsed.ingredients.include_libs)
+        self.assertIn("mesa-libgallium", parsed.ingredients.exclude)
+        self.assertIn("gnupg", parsed.ingredients.exclude)
+        self.assertIn("procps", parsed.ingredients.exclude)
+
+    def test_draft_qt6_webengine_and_native_mode(self):
+        idx = AptIndex()
+        idx.add_entries(parse_packages_text(FORKY_SAMPLE_INDEX, base_url="https://deb.debian.org/debian"))
+
+        res_cross = draft_recipe_from_index(
+            index=idx,
+            package_name="myqtapp",
+            dist="forky",
+            host_dist="trixie",
+            sources=default_sources_for_dist("forky"),
+        )
+        parsed = load_recipe_text(res_cross.yaml_text)
+        self.assertTrue(parsed.bundle_libc)
+        self.assertIn("QT_PLUGIN_PATH", parsed.env)
+        self.assertIn("QTWEBENGINEPROCESS_PATH", parsed.env)
+        self.assertIn("qt6-svg-plugins", parsed.ingredients.packages)
+
+        res_native = draft_recipe_from_index(
+            index=idx,
+            package_name="myqtapp",
+            dist="trixie",
+            host_dist="trixie",
+            sources=default_sources_for_dist("trixie"),
+        )
+        parsed_native = load_recipe_text(res_native.yaml_text)
+        self.assertFalse(parsed_native.bundle_libc)
+        self.assertEqual(parsed_native.ingredients.include_debs, [])
+        self.assertEqual(parsed_native.ingredients.include_libs, [])
+
+    def test_cli_draft_flags_parse(self):
+        args = build_parser().parse_args([
+            "--draft", "hardinfo",
+            "--dist", "forky",
+            "--host", "trixie",
+            "-o", "Hardinfo.yml",
+        ])
+        self.assertEqual(args.draft, "hardinfo")
+        self.assertEqual(args.dist, "forky")
+        self.assertEqual(args.host, "trixie")
+        self.assertEqual(args.output, "Hardinfo.yml")
+
+
+
+    def test_inspect_extracted_deb_and_relocation_generation(self):
+        from pydeb2ai.drafter import inspect_extracted_deb
+        idx = AptIndex()
+        idx.add_entries(parse_packages_text(FORKY_SAMPLE_INDEX, base_url="https://deb.debian.org/debian"))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "usr/bin").mkdir(parents=True)
+            (root / "usr/bin/hardinfo2").write_bytes(b"\x7fELF...\x00/usr/share/hardinfo2/pixmaps\x00")
+            mod_dir = root / "usr/lib/x86_64-linux-gnu/hardinfo2/modules"
+            mod_dir.mkdir(parents=True)
+            (mod_dir / "computer.so").write_bytes(b"\x7fELF...\x00/usr/lib/x86_64-linux-gnu/hardinfo2\x00")
+            (mod_dir / "devices.so").write_bytes(b"\x7fELF...\x00/usr/share/hardinfo2\x00")
+            (root / "usr/share/applications").mkdir(parents=True)
+            (root / "usr/share/applications/hardinfo2.desktop").write_text("[Desktop Entry]\nIcon=hardinfo2\n", encoding="utf-8")
+
+            insp = inspect_extracted_deb(root, "hardinfo2")
+            self.assertEqual(len(insp.hardcoded_usr_paths), 3)
+            self.assertEqual(insp.desktop_icons, ["hardinfo2"])
+
+            # Cross-release: emits selective sed + cd "$HERE/usr"
+            res_cross = draft_recipe_from_index(
+                index=idx,
+                package_name="hardinfo",
+                dist="forky",
+                host_dist="trixie",
+                sources=default_sources_for_dist("forky"),
+                inspection=insp,
+            )
+            parsed_cross = load_recipe_text(res_cross.yaml_text)
+            self.assertFalse(parsed_cross.binpatch)
+            self.assertTrue(any("usr/bin/hardinfo2 usr/lib/x86_64-linux-gnu/hardinfo2/modules/*.so" in s for s in parsed_cross.script))
+            self.assertTrue(any('cd "$HERE/usr"' in s for s in parsed_cross.script))
+
+            # Native: sets binpatch: true
+            res_native = draft_recipe_from_index(
+                index=idx,
+                package_name="hardinfo",
+                dist="trixie",
+                host_dist="trixie",
+                sources=default_sources_for_dist("trixie"),
+                inspection=insp,
+            )
+            parsed_native = load_recipe_text(res_native.yaml_text)
+            self.assertTrue(parsed_native.binpatch)
+
+
+
+    def test_draft_excludes_pkexec_and_polkitd_with_sudo_note(self):
+        admin_index = """Package: grub-customizer
+Version: 5.2.5-1
+Filename: pool/main/g/grub-customizer/grub-customizer_5.2.5-1_amd64.deb
+Depends: libgtk-3-0t64, pkexec
+
+Package: libgtk-3-0t64
+Version: 3.24.49-3
+Filename: pool/main/g/gtk+3.0/libgtk-3-0t64_3.24.49-3_amd64.deb
+
+Package: pkexec
+Version: 126-2
+Filename: pool/main/p/policykit-1/pkexec_126-2_amd64.deb
+Depends: polkitd
+
+Package: polkitd
+Version: 126-2
+Filename: pool/main/p/policykit-1/polkitd_126-2_amd64.deb
+"""
+        idx = AptIndex()
+        idx.add_entries(parse_packages_text(admin_index, base_url="https://deb.debian.org/debian"))
+
+        result = draft_recipe_from_index(
+            index=idx,
+            package_name="grub-customizer",
+            dist="trixie",
+            host_dist="trixie",
+            sources=default_sources_for_dist("trixie"),
+        )
+        parsed = load_recipe_text(result.yaml_text)
+        self.assertIn("pkexec", parsed.ingredients.exclude)
+        self.assertIn("polkitd", parsed.ingredients.exclude)
+        self.assertTrue(any("sudo -E" in n for n in result.notes))
+        self.assertIn("sudo -E", result.yaml_text)
+
+
+
+    def test_draft_gstreamer_plugins_emits_include_debs_and_env(self):
+        from pydeb2ai.apt import AptIndex, PackageEntry
+        from pydeb2ai.drafter import draft_recipe_from_index
+
+        idx = AptIndex()
+        idx.add_entries([
+            PackageEntry(
+                name="brasero",
+                version="3.12.3-4",
+                filename="pool/main/b/brasero/brasero_3.12.3-4_amd64.deb",
+                depends=[["gstreamer1.0-plugins-base"], ["gstreamer1.0-plugins-good"]],
+            ),
+            PackageEntry(
+                name="gstreamer1.0-plugins-base",
+                version="1.26.2-1",
+                filename="pool/main/g/gst-plugins-base1.0/gstreamer1.0-plugins-base_1.26.2-1_amd64.deb",
+            ),
+            PackageEntry(
+                name="gstreamer1.0-plugins-good",
+                version="1.26.2-1",
+                filename="pool/main/g/gst-plugins-good1.0/gstreamer1.0-plugins-good_1.26.2-1_amd64.deb",
+            ),
+        ])
+        res = draft_recipe_from_index(
+            index=idx,
+            package_name="brasero",
+            dist="trixie",
+            host_dist="trixie",
+            sources=["deb https://deb.debian.org/debian trixie main"],
+        )
+        self.assertIn("GStreamer", res.detected_toolkits)
+        self.assertIn('GST_PLUGIN_SYSTEM_PATH_1_0: "$HERE/usr/lib/x86_64-linux-gnu/gstreamer-1.0"', res.yaml_text)
+        self.assertIn('GST_REGISTRY_1_0: "/tmp/brasero-gst-registry.bin"', res.yaml_text)
+        self.assertIn("include_debs:", res.yaml_text)
+        self.assertIn("    - gstreamer1.0-plugins-good", res.yaml_text)
+
+
+
+    def test_draft_cross_release_gtk4_includes_wayland_client(self):
+        from pydeb2ai.apt import AptIndex, PackageEntry
+        from pydeb2ai.drafter import draft_recipe_from_index
+
+        idx = AptIndex()
+        idx.add_entries([
+            PackageEntry(
+                name="geeqie",
+                version="1:3.1-1",
+                filename="pool/universe/g/geeqie/geeqie_3.1-1_amd64.deb",
+                depends=[["libgtk-4-1"], ["libstdc++6"]],
+            ),
+            PackageEntry(
+                name="libgtk-4-1",
+                version="4.24.1+ds-1",
+                filename="pool/main/g/gtk4/libgtk-4-1_4.24.1+ds-1_amd64.deb",
+            ),
+            PackageEntry(
+                name="libstdc++6",
+                version="16.2.0-3ubuntu1",
+                filename="pool/main/g/gcc-16/libstdc++6_16.2.0-3ubuntu1_amd64.deb",
+            ),
+        ])
+        res = draft_recipe_from_index(
+            index=idx,
+            package_name="geeqie",
+            dist="forky",
+            host_dist="trixie",
+            sources=["deb https://deb.debian.org/debian forky main"],
+        )
+        self.assertTrue(res.bundle_libc)
+        self.assertIn("GTK4", res.detected_toolkits)
+        self.assertIn("    - libwayland-client.so.0", res.yaml_text)
+
+
+
+    def test_ubuntu_suite_ranking_and_sources(self):
+        from pydeb2ai.drafter import default_sources_for_dist, needs_bundle_libc
+
+        # Cross-distro Ubuntu on Debian always enables bundle_libc
+        self.assertTrue(needs_bundle_libc("stonking", "trixie"))
+        self.assertTrue(needs_bundle_libc("noble", "trixie"))
+        # Same Ubuntu suite or older Ubuntu on newer Ubuntu
+        self.assertFalse(needs_bundle_libc("stonking", "stonking"))
+        self.assertFalse(needs_bundle_libc("noble", "stonking"))
+        self.assertTrue(needs_bundle_libc("stonking", "noble"))
+
+        amd64_srcs = default_sources_for_dist("stonking", deb_arch="amd64")
+        self.assertEqual(len(amd64_srcs), 3)
+        self.assertIn("http://archive.ubuntu.com/ubuntu stonking main restricted universe multiverse", amd64_srcs[0])
+        self.assertIn("http://security.ubuntu.com/ubuntu stonking-security", amd64_srcs[2])
+
+        arm64_srcs = default_sources_for_dist("stonking", deb_arch="arm64")
+        self.assertEqual(len(arm64_srcs), 3)
+        self.assertTrue(all("http://ports.ubuntu.com/ubuntu-ports" in s for s in arm64_srcs))
+
+
+if __name__ == "__main__":
+    unittest.main()

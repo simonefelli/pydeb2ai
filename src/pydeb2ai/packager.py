@@ -1,0 +1,340 @@
+"""Version/glibc detection and Type 2 AppImage packaging via appimagetool."""
+
+import errno
+import logging
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from typing import Dict, List, Optional, Sequence, Tuple
+
+try:
+    import fcntl
+    import pty
+    import struct
+    import termios
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
+    pty = None  # type: ignore[assignment]
+    struct = None  # type: ignore[assignment]
+    termios = None  # type: ignore[assignment]
+
+from .apt import download_file
+from .debver import version_sort_key
+
+log = logging.getLogger("pydeb2ai.packager")
+
+_GLIBC_RE = re.compile(rb"GLIBC_(2\.[0-9]+(?:\.[0-9]+)?)")
+_HOST_GLIBC_RE = re.compile(r"\b(2\.[0-9]+(?:\.[0-9]+)?)\b")
+_SO_RE = re.compile(r"\.so(?:\.|$)")
+_PROGRESS_RE = re.compile(r"\[=+[-\\|/]\s*\]\s*\d+/\d+\s+\d+%")
+
+
+def extract_version_from_deb_name(deb_name: str) -> str:
+    """Extract clean AppImage version string from a .deb filename."""
+    parts = deb_name.split("_")
+    ver = parts[1] if len(parts) >= 2 else deb_name
+    ver = ver.split("~", 1)[0]
+    ver = ver.split("-", 1)[0]
+    ver = re.sub(r"^[0-9]+%3a", "", ver)
+    ver = ver.replace(".dfsg", "").replace("+dfsg", "")
+    return ver
+
+
+def detect_version(work_dir: Path, lowerapp: str, active_debs: Sequence[str]) -> str:
+    """Determine application version from VERSION file, active_debs, or cached .debs."""
+    ver_file = work_dir / "VERSION"
+    if ver_file.is_file():
+        return ver_file.read_text(encoding="utf-8", errors="replace").strip()
+
+    chosen: Optional[str] = None
+    prefix = f"{lowerapp}_"
+    for deb in active_debs:
+        if deb.startswith(prefix):
+            chosen = deb
+
+    if not chosen:
+        matches = [p.name for p in work_dir.glob(f"{prefix}*.deb") if p.is_file()]
+        if matches:
+            chosen = max(matches, key=lambda n: version_sort_key(extract_version_from_deb_name(n)))
+
+    if not chosen:
+        log.warning("Version could not be determined from .deb; defaulting to '0.0'")
+        return "0.0"
+
+    ver = extract_version_from_deb_name(chosen)
+    log.info("Detected version: %s (from %s)", ver, chosen)
+    return ver
+
+
+def detect_glibc_needed(appdir: Path) -> str:
+    """Scan ELF libraries and executables in AppDir for highest required GLIBC_2.x symbol."""
+    versions = set()
+    for p in appdir.rglob("*"):
+        if not p.is_file() or p.is_symlink():
+            continue
+        is_so = bool(_SO_RE.search(p.name))
+        is_exec = bool(p.stat().st_mode & 0o111)
+        if not (is_so or is_exec):
+            continue
+        try:
+            with open(p, "rb") as f:
+                head = f.read(4)
+                if head != b"\x7fELF":
+                    continue
+                data = head + f.read()
+        except OSError:
+            continue
+        for m in _GLIBC_RE.finditer(data):
+            versions.add(m.group(1).decode("ascii"))
+
+    if not versions:
+        return ""
+    return max(versions, key=version_sort_key)
+
+
+def parse_host_glibc_version(ldd_first_line: str) -> str:
+    """Extract numeric glibc version (e.g. '2.41') from `ldd --version` output."""
+    if not ldd_first_line:
+        return ""
+    matches = _HOST_GLIBC_RE.findall(ldd_first_line)
+    return matches[-1] if matches else ""
+
+
+def warn_if_glibc_mismatch(
+    glibc_needed: str,
+    host_glibc: str,
+    bundle_libc: bool,
+) -> bool:
+    """Emit a build-time warning if AppDir needs a newer glibc than host without bundle_libc."""
+    if bundle_libc or not glibc_needed:
+        return False
+    host_ver = parse_host_glibc_version(host_glibc)
+    if not host_ver:
+        return False
+    if version_sort_key(glibc_needed) > version_sort_key(host_ver):
+        log.warning(
+            "AppDir requires GLIBC_%s, which is newer than host glibc %s. "
+            "Add 'bundle_libc: true' to your recipe (or pass --bundle-libc) so the AppImage can run on this host.",
+            glibc_needed,
+            host_ver,
+        )
+        return True
+    return False
+
+
+def ensure_appimagetool(work_dir: Path, system_arch: str, cache_dir: Path) -> Path:
+    """Return path to executable appimagetool (PATH -> work_dir -> cache_dir -> download)."""
+    in_path = shutil.which("appimagetool")
+    if in_path:
+        return Path(in_path)
+
+    local_tool = work_dir / "appimagetool"
+    if local_tool.is_file() and os.access(local_tool, os.X_OK):
+        return local_tool.resolve()
+
+    cached_tool = cache_dir / f"appimagetool-{system_arch}.AppImage"
+    if cached_tool.is_file() and os.access(cached_tool, os.X_OK):
+        log.debug("Using cached appimagetool: %s", cached_tool)
+        return cached_tool.resolve()
+
+    url = f"https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-{system_arch}.AppImage"
+    log.info("Downloading appimagetool (%s)...", url)
+    download_file(url, cached_tool)
+    os.chmod(cached_tool, 0o755)
+    return cached_tool.resolve()
+
+
+def _in_docker() -> bool:
+    """Return True when running inside a Docker/container environment without FUSE."""
+    cg = Path("/proc/1/cgroup")
+    if cg.is_file():
+        try:
+            return "docker" in cg.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+    return False
+
+
+def _human_size(num_bytes: int) -> str:
+    """Format a byte count as a compact human-readable size (e.g. 94.4M)."""
+    val = float(num_bytes)
+    for unit in ("B", "K", "M", "G"):
+        if val < 1024.0 or unit == "G":
+            return f"{val:.1f}{unit}" if unit != "B" else f"{int(val)}B"
+        val /= 1024.0
+    return f"{num_bytes}B"
+
+
+def _filter_appimagetool_debug_lines(raw_output: str) -> List[str]:
+    """Collapse \r progress overwrites and drop verbose curl TLS/HTTP trace lines on success."""
+    cleaned: List[str] = []
+    for raw_line in raw_output.replace("\r\n", "\n").split("\n"):
+        line = raw_line.rsplit("\r", 1)[-1].rstrip()
+        if not line:
+            continue
+        if line.startswith(("* ", "> ", "< ", "libcurl's default CA", "Using CA bundle file")):
+            continue
+        cleaned.append(line)
+    return cleaned
+
+
+def _run_appimagetool(
+    cmd: Sequence[str],
+    cwd: Path,
+    env: Dict[str, str],
+) -> Tuple[int, str]:
+    """Run appimagetool, streaming live mksquashfs progress bars on TTY while capturing full output."""
+    if pty is None or not sys.stdout.isatty():
+        res = subprocess.run(
+            list(cmd),
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        combined = "\n".join(s.strip() for s in (res.stdout, res.stderr) if s and s.strip())
+        return res.returncode, combined
+
+    master_fd, slave_fd = pty.openpty()
+    try:
+        term_size = shutil.get_terminal_size(fallback=(80, 24))
+        winsize = struct.pack("HHHH", term_size.lines, term_size.columns, 0, 0)
+        fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsize)
+    except OSError:
+        pass
+    chunks: List[bytes] = []
+    saw_progress = False
+    pending = ""
+    try:
+        proc = subprocess.Popen(
+            list(cmd),
+            cwd=str(cwd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            close_fds=True,
+        )
+        os.close(slave_fd)
+        slave_fd = -1
+
+        while True:
+            try:
+                data = os.read(master_fd, 4096)
+            except OSError as exc:
+                if exc.errno == errno.EIO:
+                    break
+                raise
+            if not data:
+                break
+            chunks.append(data)
+            text = pending + data.decode("utf-8", errors="replace")
+            parts = re.split(r"[\r\n]", text)
+            pending = parts[-1]
+            for seg in parts[:-1]:
+                if _PROGRESS_RE.search(seg):
+                    sys.stdout.write(f"\r{seg.strip()}")
+                    sys.stdout.flush()
+                    saw_progress = True
+            if _PROGRESS_RE.search(pending):
+                sys.stdout.write(f"\r{pending.strip()}")
+                sys.stdout.flush()
+                saw_progress = True
+
+        rc = proc.wait()
+    finally:
+        if slave_fd >= 0:
+            os.close(slave_fd)
+        os.close(master_fd)
+        if saw_progress:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+
+    raw_output = b"".join(chunks).decode("utf-8", errors="replace")
+    return rc, raw_output
+
+
+def resolve_output_target(
+    output_override: Optional[str],
+    default_out_dir: Path,
+    start_dir: Path,
+) -> Tuple[Path, Optional[Path]]:
+    """Resolve output override into (out_dir, explicit_file_path)."""
+    if not output_override or not output_override.strip():
+        return default_out_dir, None
+    raw = output_override.strip()
+    is_dir_hint = raw.endswith("/") or (os.sep != "/" and raw.endswith(os.sep))
+    p = Path(raw).expanduser()
+    resolved = p if p.is_absolute() else (start_dir / p)
+    if is_dir_hint or resolved.is_dir():
+        return resolved, None
+    return resolved.parent, resolved
+
+
+def build_type2_appimage(
+    appdir: Path,
+    work_dir: Path,
+    out_dir: Path,
+    version: str,
+    system_arch: str,
+    cache_dir: Path,
+    updateinformation: str = "",
+    output_file: Optional[Path] = None,
+    bundle_libc: bool = False,
+    host_glibc: str = "",
+) -> List[Path]:
+    """Package appdir into a Type 2 AppImage and move artifacts to out_dir."""
+    tool = ensure_appimagetool(work_dir, system_arch, cache_dir)
+    env = os.environ.copy()
+    if _in_docker() or not Path("/dev/fuse").exists():
+        env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+
+    glibc_ver = detect_glibc_needed(appdir)
+    warn_if_glibc_mismatch(glibc_ver, host_glibc, bundle_libc)
+
+    if "NO_GLIBC_VERSION" in env:
+        version_expanded = version
+    else:
+        version_expanded = f"{version}.glibc{glibc_ver}" if glibc_ver else version
+
+    env["VERSION"] = version_expanded
+    env["OWD"] = str(work_dir)
+    log.info("Packaging AppImage (VERSION=%s)...", version_expanded)
+
+    cmd = [str(tool)]
+    if updateinformation:
+        cmd.extend(["-u", updateinformation])
+    cmd.extend(["-n", "-v", str(appdir)])
+
+    rc, raw_output = _run_appimagetool(cmd, cwd=work_dir, env=env)
+    if rc != 0:
+        if raw_output.strip():
+            for line in raw_output.replace("\r\n", "\n").splitlines():
+                if line.strip():
+                    log.error("[appimagetool] %s", line.rstrip())
+        raise RuntimeError(f"appimagetool failed with exit code {rc}")
+    if raw_output.strip():
+        for line in _filter_appimagetool_debug_lines(raw_output):
+            log.debug("[appimagetool] %s", line)
+
+    target_dir = output_file.parent if output_file is not None else out_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+    moved: List[Path] = []
+    for artifact in sorted(work_dir.glob("*.AppImage*")):
+        if not artifact.is_file():
+            continue
+        if output_file is not None:
+            if artifact.name.endswith(".zsync"):
+                dest = output_file.parent / f"{output_file.name}.zsync"
+            else:
+                dest = output_file
+        else:
+            dest = target_dir / artifact.name
+        shutil.move(str(artifact), str(dest))
+        log.info("Output: %s (%s)", dest, _human_size(dest.stat().st_size))
+        moved.append(dest)
+    return moved

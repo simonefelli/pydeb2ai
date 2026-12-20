@@ -1,0 +1,23 @@
+app: grsync
+binpatch: true
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - grsync
+    - librsvg2-common
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - procps
+    - systemd
+    - dbus-user-session
+
+script:
+  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug

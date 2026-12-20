@@ -1,0 +1,37 @@
+app: hardinfo2
+bundle_libc: true
+
+env:
+  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt5/plugins"
+
+ingredients:
+  dist: forky
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+  packages:
+    - hardinfo2
+    - librsvg2-common
+  include_debs:
+    - libstdc++6
+    - libpango-1.0-0
+    - libpangocairo-1.0-0
+    - libpangoft2-1.0-0
+    - libfontconfig1
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+    - libfontconfig.so.1
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - procps
+    - systemd
+    - dbus-user-session
+
+script:
+  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
+  # Relocate hardcoded /usr paths in hardinfo2 and its modules (without touching bundled libc)
+  - sed -i 's|/usr|././|g' usr/bin/hardinfo2 usr/lib/x86_64-linux-gnu/hardinfo2/modules/*.so
+  - sed -i '/^EXEC_LINE=/i cd "$HERE/usr"' ./AppRun

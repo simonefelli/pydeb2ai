@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""pydeb2ai launcher - Convert Debian packages and YAML recipes into AppImages."""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SRC_DIR = os.path.join(HERE, "src")
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
+
+from pydeb2ai.cli import main
+
+if __name__ == "__main__":
+    sys.exit(main())

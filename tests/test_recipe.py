@@ -1,0 +1,130 @@
+import unittest
+from pydeb2ai.recipe import RecipeError, load_recipe_text
+
+
+class TestRecipe(unittest.TestCase):
+    def test_inline_comments_and_url_fragments(self):
+        yml = r"""
+app: qgis # main app
+ingredients:
+  dist: trixie # Debian 13
+  sources:
+    - deb https://example.com/repo#frag trixie main # inline comment
+  exclude:
+    - libllvm19 # compiler bloat
+    # standalone comment
+    - libz3-4   # solver
+script:
+  - printf '%s\n' '#!/bin/sh' > AppRun # keep shell line intact
+  - python3 -c 'f = lambda m: m.group(1)'
+"""
+        r = load_recipe_text(yml)
+        self.assertEqual(r.app, "qgis")
+        self.assertEqual(r.ingredients.dist, "trixie")
+        self.assertEqual(r.ingredients.sources, ["deb https://example.com/repo#frag trixie main"])
+        self.assertEqual(r.ingredients.exclude, ["libllvm19", "libz3-4"])
+        self.assertIn("#!/bin/sh", r.script[0])
+        self.assertIn("lambda m: m.group(1)", r.script[1])
+
+    def test_catches_unindented_exclude(self):
+        bad_yml = """
+app: qgis
+ingredients:
+  dist: trixie
+exclude:
+  - libllvm19
+"""
+        with self.assertRaises(RecipeError) as ctx:
+            load_recipe_text(bad_yml)
+        self.assertIn("exclude", str(ctx.exception))
+        self.assertIn("ingredients:", str(ctx.exception))
+
+    def test_multiline_block_scalar_and_env(self):
+        yml = """
+app: myapp
+bundle_libc: true
+env:
+  QGIS_PREFIX_PATH: "$HERE/usr"
+  PYTHONWARNINGS: ignore::SyntaxWarning
+ingredients:
+  dist: trixie
+  packages:
+    - myapp
+script:
+  - |
+    echo "line 1"
+    echo "line 2"
+"""
+        r = load_recipe_text(yml)
+        self.assertTrue(r.bundle_libc)
+        self.assertEqual(r.env["QGIS_PREFIX_PATH"], "$HERE/usr")
+        self.assertEqual(r.env["PYTHONWARNINGS"], "ignore::SyntaxWarning")
+        self.assertEqual(len(r.script), 1)
+        self.assertIn('echo "line 1"\necho "line 2"', r.script[0])
+
+    def test_output_override_key_and_packager_resolution(self):
+        from pathlib import Path
+        from pydeb2ai.packager import resolve_output_target
+        from pydeb2ai.cli import build_parser
+
+        rec = load_recipe_text("app: font-manager\noutput: ./builds/FontManager.AppImage\n")
+        self.assertEqual(rec.output, "./builds/FontManager.AppImage")
+
+        start = Path("/tmp/work")
+        default_out = start / "out"
+        d_dir, d_file = resolve_output_target(None, default_out, start)
+        self.assertEqual(d_dir, default_out)
+        self.assertIsNone(d_file)
+
+        f_dir, f_file = resolve_output_target("./builds/FontManager.AppImage", default_out, start)
+        self.assertEqual(f_dir, start / "builds")
+        self.assertEqual(f_file, start / "builds/FontManager.AppImage")
+
+        dir_only, dir_file = resolve_output_target("./custom_out/", default_out, start)
+        self.assertEqual(dir_only, start / "custom_out")
+        self.assertIsNone(dir_file)
+
+        args = build_parser().parse_args(["-o", "./out/Custom.AppImage", "Font-Manager.yml"])
+        self.assertEqual(args.output, "./out/Custom.AppImage")
+
+
+
+    def test_example_recipe_parses_cleanly(self):
+        from pathlib import Path
+        from pydeb2ai.recipe import load_recipe_file
+        example_path = Path(__file__).resolve().parents[1] / "examples" / "example.yml"
+        self.assertTrue(example_path.is_file(), f"Missing {example_path}")
+        recipe = load_recipe_file(example_path)
+        self.assertEqual(recipe.app, "example-app")
+        self.assertTrue(recipe.bundle_libc)
+        self.assertIn("QT_PLUGIN_PATH", recipe.env)
+        self.assertIn("pdfarranger", recipe.ingredients.packages)
+        self.assertGreaterEqual(len(recipe.script), 3)
+        self.assertEqual(len(recipe.post_script), 1)
+
+
+
+    def test_warns_on_outer_quoted_script_line(self):
+        from pydeb2ai.recipe import load_recipe_text
+        yml = """
+app: demo
+script:
+  - '[ -f foo ] && echo bar'
+"""
+        with self.assertLogs("pydeb2ai.recipe", level="WARNING") as cm:
+            load_recipe_text(yml)
+        self.assertTrue(any("outer ' quotes" in m for m in cm.output))
+
+
+    def test_verified_yml_recipes_parse_cleanly(self):
+        from pathlib import Path
+        verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
+        ymls = sorted(verified_dir.rglob("*.yml"))
+        self.assertEqual(len(ymls), 29)
+        for yml in ymls:
+            recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
+            self.assertTrue(recipe.app, f"Missing app in {yml}")
+
+
+if __name__ == "__main__":
+    unittest.main()

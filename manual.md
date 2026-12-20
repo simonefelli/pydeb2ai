@@ -1,0 +1,450 @@
+# `pydeb2ai` User Manual
+
+**Version:** `1.0.20`  
+**Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
+**Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
+
+---
+
+## Table of Contents
+
+1. [Overview & How `pydeb2ai` Works](#1-overview--how-pydeb2ai-works)
+2. [Installation & Host Prerequisites](#2-installation--host-prerequisites)
+3. [Command-Line Interface Reference](#3-command-line-interface-reference)
+4. [YAML Recipe Schema Reference](#4-yaml-recipe-schema-reference)
+5. [Build Lifecycle (Step-by-Step)](#5-build-lifecycle-step-by-step)
+6. [`bundle_libc: true` Mode (Running Newer Debian Apps on Older Hosts)](#6-bundle_libc-true-mode-running-newer-debian-apps-on-older-hosts)
+7. [Automatic Shims & AppDir Polish](#7-automatic-shims--appdir-polish)
+8. [Customizing Output Paths & Filenames](#8-customizing-output-paths--filenames)
+9. [Library & Package Exclusion / Override Rules](#9-library--package-exclusion--override-rules)
+10. [Real-World Recipe Patterns](#10-real-world-recipe-patterns)
+11. [Debugging, Logging & Troubleshooting](#11-debugging-logging--troubleshooting)
+12. [Running the Test Suite](#12-running-the-test-suite)
+
+---
+
+## 1. Overview & How `pydeb2ai` Works
+
+`pydeb2ai` converts Debian `.deb` packages—downloaded from APT repositories, fetched from GitHub releases, or supplied locally—into self-contained **Type 2 AppImages**.
+
+It replaces legacy shell-script pipelines with a modular Python 3 engine while keeping generated AppImages 100% independent of host Python (all generated `AppRun` scripts and runtime shims are pure POSIX `/bin/sh`).
+
+Key design principles:
+* **Zero Python third-party dependencies:** Works out of the box with Debian's system `python3`.
+* **Deterministic builds:** Only `.deb` packages resolved in the current run (`active_debs`) are extracted into `<app>.AppDir`, preventing stale cached `.deb` files from leaking into new builds.
+* **Strict recipe validation:** Catches common YAML indentation errors (such as an unindented `exclude:` block) with exact line numbers before any network traffic occurs.
+* **Cross-release portability:** With `bundle_libc: true`, applications from Debian Testing (`forky`) can be packaged and run cleanly on Debian Stable (`trixie`) without upgrading host `glibc`.
+
+---
+
+## 2. Installation & Host Prerequisites
+
+### Extracting `pydeb2ai`
+```sh
+unzip pydeb2ai-v1.0.20.zip -d pydeb2ai
+cd pydeb2ai
+./pydeb2ai --version
+```
+
+The launcher script `./pydeb2ai` is executable (`0755`) and automatically adds `./src` to `sys.path`.
+
+### Required Host Tools
+| Tool | Debian Package | Purpose |
+| :--- | :--- | :--- |
+| `python3` (3.9+) | `python3` | Runs `pydeb2ai` |
+| `dpkg-deb` | `dpkg` | Reads `.deb` control metadata and extracts archives |
+| `desktop-file-validate` | `desktop-file-utils` | Validates `.desktop` files before packaging |
+
+### Optional Host Tools
+| Tool | Debian Package | Purpose |
+| :--- | :--- | :--- |
+| `convert` | `imagemagick` | Converts SVG icons to 256×256 PNG for `.DirIcon` fallback |
+| `glib-compile-schemas` | `libglib2.0-bin` | Compiles bundled GSettings XML schemas |
+| `update-mime-database` | `shared-mime-info` | Compiles bundled MIME databases |
+| `gdk-pixbuf-query-loaders` | `libgdk-pixbuf2.0-bin` | Generates `loaders.cache` for native (non-`bundle_libc`) builds |
+| `gcc`, `strip` | `build-essential` | Only needed for legacy `union: true` recipes |
+| `appimagetool` | *(auto-downloaded)* | Automatically cached to `~/.cache/pydeb2ai/appimagetool-<arch>.AppImage` if not on `PATH` |
+
+---
+
+## 3. Command-Line Interface Reference
+
+```text
+pydeb2ai [OPTIONS] RECIPE
+```
+
+| Flag | Environment Variable | Description |
+| :--- | :--- | :--- |
+| `RECIPE` | — | Path to a local YAML recipe file (e.g. `Qgis.yml`). |
+| `-o PATH`, `--output PATH` | — | Override the output AppImage file path or directory. Takes precedence over recipe `output:`. |
+| `--bundle-libc` | `BUNDLE_LIBC=true` | Force `bundle_libc: true` mode (bundles target `glibc` + `ld-linux` and generates a loader-aware `AppRun`). |
+| `--arch ARCH` | `ARCH=x86_64` | Override target architecture (`x86_64`, `aarch64`, `i686`, `armv7l`). Defaults to host `platform.machine()`. |
+| `--log FILE` | `PYDEB2AI_LOG=FILE` | Write full `DEBUG` log to a specific file instead of `./pydeb2ai-<recipe>-<timestamp>.log`. |
+| `--no-log` | — | Disable writing a debug log file to disk. |
+| `--dry-run` | — | Validate the recipe, fetch APT indexes, and resolve the full dependency tree without downloading `.deb`s or building the AppImage. |
+| `--allow-unknown-keys` | — | Disable strict YAML key validation (useful for experimental or third-party recipes). |
+| `--draft PKG` | — | Query Debian APT indexes for `PKG`, inspect its dependency tree, and emit a starter YAML recipe (to stdout or `-o`). |
+| `--dist SUITE` | — | Target Debian suite for `--draft` (e.g. `trixie`, `forky`; defaults to host suite). |
+| `--host SUITE` | — | Host Debian suite for `--draft` cross-release detection (defaults to `/etc/os-release`). |
+| `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
+| `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
+| `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.20` and exit. |
+
+### Common CLI Examples
+```sh
+# Standard build (writes to ./out/<AppName>-<Version>-<Arch>.AppImage)
+./pydeb2ai Font-Manager.yml
+
+# Dry-run dependency resolution check (read-only, no downloads)
+./pydeb2ai --dry-run Pdfbooklet.yml
+
+# Build and save directly to a custom filename
+./pydeb2ai -o ./dist/FontManager.AppImage Font-Manager.yml
+
+# Build and save into a custom directory (keeping the versioned filename)
+./pydeb2ai -o ./dist/ Font-Manager.yml
+
+# Verbose console output with custom log path
+./pydeb2ai -v --log /tmp/qgis-build.log Qgis.yml
+
+# Draft a starter Forky-on-Trixie recipe by querying Debian APT indexes
+./pydeb2ai --draft hardinfo --dist forky --host trixie -o Hardinfo.yml
+```
+
+### Runtime Environment Variables (When Running the Built AppImage)
+* `APPIMAGE_DEBUG_LOG=/tmp/app.log` — Supported by `bundle_libc` `AppRun` scripts; logs `HERE`, `LOADER`, `LIB_PATH`, `TARGET_BIN`, `SCRIPT_INTERP`, arguments, and full stdout/stderr to the specified file.
+* `NO_GLIBC_VERSION=1` — When set at **build time**, omits the `.glibc2.xx` suffix from the generated `VERSION` string.
+
+---
+
+## 4. YAML Recipe Schema Reference
+
+> **Tip:** A complete, heavily commented starter template is included in **`examples/example.yml`**.
+
+`pydeb2ai` uses a strict, zero-dependency YAML parser that supports comments (`#`, while preserving `#fragment` inside URLs), multiline block scalars (`|`, `|-`, `>`), and legacy raw bash lines inside `script:` blocks.
+
+### Top-Level Keys
+
+| Key | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `app` | string *(required)* | — | Application name. Used for the build directory (`./<app>/`), AppDir (`./<app>/<app>.AppDir`), and default package name. |
+| `lowerapp` | string | `app.lower()` | Lowercase identifier used to match `.deb` version, `.desktop`, and icon files. |
+| `bundle_libc` | bool | `false` | Bundle target `libc6` / `ld-linux` and generate a loader-aware `AppRun`. |
+| `output` | string | `""` | Default output file path or directory (overridden by CLI `-o` / `--output`). |
+| `env` | mapping | `{}` | Declarative environment variables exported in the generated POSIX `/bin/sh` `AppRun`. `$HERE` is expanded at runtime to the mounted AppDir path. |
+| `ingredients` | mapping | `{}` | Package sources, target packages, local `.deb`s, exclusions, and overrides. |
+| `script` | list of strings/blocks | `[]` | Shell commands executed inside `<app>.AppDir` via `bash -ex` **after** `.deb` extraction and `AppRun` generation, **before** `.desktop` validation and library blacklisting. |
+| `post_script` | list of strings/blocks | `[]` | Shell commands executed inside `<app>.AppDir` via `bash -ex` **after** library blacklisting and `.DirIcon` setup, immediately before `appimagetool`. |
+| `include_debs` | list | `[]` | Top-level alias for `ingredients.include_debs`. |
+| `include_libs` | list | `[]` | Top-level alias for `ingredients.include_libs`. |
+| `binpatch` | bool | `false` | Replaces `/usr` with `././` across all files under `usr/` (preserving `/usr/bin/env`). Use cautiously—prefer selective `sed` in `script:` under `bundle_libc: true` so bundled `libc` is untouched. |
+| `union` | bool | `false` | Legacy `libunionpreload.so` mode (not recommended on glibc 2.41 / Debian Trixie). |
+| `updateinformation` | string | `""` | Passed to `appimagetool -u` for AppImageUpdate delta metadata. |
+| `enable_di` | bool | `false` | Legacy `pkg2appimage` compatibility flag. |
+
+### `ingredients:` Keys
+
+| Key | Type | Description |
+| :--- | :--- | :--- |
+| `dist` | string | Debian/Ubuntu suite name (e.g. `trixie`, `forky`). Required whenever resolving dependencies from APT repositories. |
+| `sources` | list | Standard APT `deb` lines (e.g. `deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware`). `[signed-by=...]` brackets are accepted and ignored. |
+| `ppas` | list | Launchpad PPA shorthand (`user/ppa`), expanded automatically to `deb http://ppa.launchpad.net/...`. |
+| `packages` | list | Root packages to resolve and bundle (supports `pkg=exact_version`). Defaults to `[lowerapp]` if omitted. |
+| `package` | string | Single-package alternative to `packages:`. |
+| `debs` | list | Local `.deb` file paths (relative to current directory or absolute) or direct HTTP/HTTPS `.deb` URLs. Indexed automatically so their `Depends:` are resolved from `sources:`. |
+| `ghreleases` | list | GitHub `owner/repo` slugs to fetch matching `amd64`/`x86_64` `.deb` release assets. |
+| `exclude` | list | Additional Debian package names to skip during dependency resolution (e.g. `mesa-libgallium`, `gnupg`, `procps`). |
+| `include_debs` | list | Debian packages normally blocked by `data/excludedeblist` that you explicitly want bundled (e.g. `libstdc++6`, `python3`, `libfontconfig1`). |
+| `include_libs` | list | Shared library filenames normally stripped by `data/excludelist` that you explicitly want kept (e.g. `libstdc++.so.6`, `libharfbuzz.so.0`, `libfreetype.so.6`). |
+| `pretend` | list | Legacy `pkg2appimage` compatibility: packages treated as already satisfied (added to the resolver exclusion set). |
+| `script` | list | Commands run inside `./<app>/` before `ingredients.debs` acquisition. |
+| `post_script` | list | Commands run inside `./<app>/` after dependency download and before AppDir extraction. |
+
+### Writing Readable `script:` Blocks
+Single-line `script:` items are passed verbatim to `bash` (no YAML unquoting, preserving legacy `pkg2appimage` syntax). For multi-line shell or embedded Python scripts, use YAML literal block scalars (`- |`):
+
+```yaml
+script:
+  - rm -rf usr/share/doc usr/share/man usr/share/info
+  - |
+    cat <<'EOF' > usr/bin/my-wrapper
+    #!/bin/sh
+    exec my-tool --flag "$@"
+    EOF
+    chmod +x usr/bin/my-wrapper
+```
+
+---
+
+## 5. Build Lifecycle (Step-by-Step)
+
+Understanding the exact execution order helps when writing `script:` or `post_script:` hooks:
+
+1. **Recipe Parse & Validation:** Parses YAML and rejects unknown/misindented keys.
+2. **Work Dir Setup:** Creates `./<app>/` (`.deb` cache is preserved across runs) and wipes `./<app>/<app>.AppDir` for a clean build.
+3. **Acquisition & APT Resolution:**
+   * Fetches `ghreleases`, runs `ingredients.script`, copies/downloads `ingredients.debs`.
+   * Indexes local `.deb`s via `dpkg-deb -f` and remote APT `Packages.gz`/`Packages.xz` in memory.
+   * Recursively resolves `Pre-Depends`, `Depends`, `Provides` virtual packages, and `|` alternatives, honoring `excludedeblist`, `exclude`, `bundle_libc`, and `include_debs`.
+   * Downloads missing `.deb`s into `./<app>/` (skips already-cached files).
+   * If `--dry-run` is set, prints the summary and exits here.
+4. **Extraction:** Runs `ingredients.post_script`, then extracts only the `active_debs` into `<app>.AppDir`.
+5. **Initial AppDir Setup:**
+   * Copies hicolor icons and initial `<lowerapp>.png` icon.
+   * Detects private shared-library directories and writes `AppRun`.
+   * Copies matching `*<lowerapp>.desktop` files to AppDir root.
+   * Writes `usr/bin/qt.conf` (if Qt4/Qt5 is bundled) and flattens legacy `pulseaudio` aux dirs while keeping `gstreamer-1.0/` plugins isolated.
+6. **Recipe `script:`:** Runs user commands with `cwd=<app>.AppDir`.
+7. **Desktop Normalization & Validation:** Strips CRLF, removes non-spec `Version=` lines (outside `1.0`–`1.5`), ensures trailing `;` on list keys, runs `desktop-file-validate`, and strips directory prefixes from `Exec=`.
+8. **Caches & Automatic Shims:**
+   * Compiles GLib schemas (`glib-compile-schemas`) and MIME DB (`update-mime-database`).
+   * Generates relocatable `gdk-pixbuf` `loaders.cache`.
+   * Under `bundle_libc: true`, installs shims for `glycin` (`usr/bin/bwrap`), `python3` (`--argv0`), and `QtWebEngineProcess` when present.
+9. **Version Detection & Library Pruning:**
+   * Detects app version from `VERSION` file or `<lowerapp>_*.deb`.
+   * Applies optional `binpatch` / `union`.
+   * Strips blacklisted system libraries (`data/excludelist`), honoring `bundle_libc` and `include_libs`, and removes `usr/include`, `usr/lib/cmake`, `usr/lib/pkgconfig`, and `*.la`.
+10. **Icon Finalization & `post_script:`:** Strips icon extensions in `.desktop`, ensures `.DirIcon` PNG (highest-res PNG or 256×256 SVG conversion), runs `post_script:`, and normalizes permissions (`chmod -R a+rX`).
+11. **Type 2 Packaging:** Scans ELF binaries for highest `GLIBC_2.x` symbol, invokes cached `appimagetool`, and moves the final `.AppImage` (and any `.zsync`) to the resolved output target.
+
+---
+
+## 6. `bundle_libc: true` Mode (Running Newer Debian Apps on Older Hosts)
+
+When packaging an app from Debian Testing (`forky`, glibc 2.43) to run on Debian Stable (`trixie`, glibc 2.41), standard AppImages fail with `GLIBC_2.42 not found`.
+
+Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
+* Unblocks `libc6` and `libc-bin` from `excludedeblist`, and keeps `ld-linux*`, `libc.so.*`, `libm.so.*`, `libdl.so.*`, `libpthread.so.*`, `librt.so.*`, `libresolv.so.*`, `libnss_*.so.*`, and `libutil.so.*` during library pruning.
+* Generates a loader-aware POSIX `/bin/sh` `AppRun` that locates the bundled `ld-linux*.so.*` and executes the target binary via:
+  ```sh
+  exec "$LOADER" --library-path "$LIB_PATH" "$TARGET_BIN" $BIN_ARGS "$@"
+  ```
+* Automatically exports `GCONV_PATH`, `GSETTINGS_SCHEMA_DIR`, relocatable `GDK_PIXBUF_MODULE_FILE`, `PYTHONHOME`/`PYTHONPATH`/`PYTHONDONTWRITEBYTECODE=1`, `GI_TYPELIB_PATH`, and `LIBHEIF_PLUGIN_PATH`.
+* Detects `#!` script entrypoints (such as Python CLI/GUI launchers) and runs them through the bundled interpreter.
+
+### Important Pairing Rules for `bundle_libc: true`
+* **C++ / Qt / Rust apps:** Add `libstdc++6` to `include_debs` and `libstdc++.so.6`, `libgcc_s.so.1`, `libharfbuzz.so.0` to `include_libs` so the newer GCC runtime matches the bundled glibc.
+* **GTK 3/4 / Pango / Fontconfig apps:** Add `libpango-1.0-0`, `libpangocairo-1.0-0`, `libpangoft2-1.0-0`, `libfontconfig1` to `include_debs` and their `.so` names (plus `libharfbuzz.so.0`, and optionally `libfreetype.so.6`) to `include_libs`.
+* **GPU drivers:** Always exclude `mesa-libgallium`, `libegl-mesa0`, and `libglx-mesa0` so the app uses the host's GPU driver stack rather than bundling hundreds of megabytes of mismatched Mesa drivers.
+
+---
+
+### Slimming Down a Recipe After Upgrading the Host (e.g. Trixie → Stable Forky)
+
+A recipe targeting **Debian Forky** on a **Debian Trixie** host has to bridge a glibc and core-library ABI gap (e.g. Forky's newer `glibc`, `libstdc++6`, `libglib2.0`, or toolkit libraries that Trixie does not yet ship). That is why a cross-release recipe needs `bundle_libc: true` along with extra `include_debs:` / `include_libs:` overrides and bundled runtime packages.
+
+Once your host itself is upgraded to **stable Debian Forky**, the host already provides that matching `glibc` and base system ABI. You can simplify the exact same recipe to produce a much smaller, faster-launching native AppImage:
+
+| Recipe Setting | Forky App on Trixie Host (Cross-Release) | Forky App on Stable Forky Host (Native) |
+| :--- | :--- | :--- |
+| **`bundle_libc:`** | `true` (required for newer glibc & `ld-linux`) | Remove / `false` (uses host glibc directly) |
+| **`include_debs:` / `include_libs:`** | Often needed for newer `libstdc++6`, `libgcc-s1`, `libglib2.0`, `libpango-*`, etc. | Remove any overrides that were only needed to bridge Trixie's older base libraries |
+| **`exclude:` (Mesa / GnuPG / `procps`)** | Keep excluded (use host GPU drivers) | Keep excluded (use host GPU drivers) |
+| **AppRun & Shims** | Loader-aware `AppRun` + `glycin`/Python/QtWebEngine libc shims | Lightweight native `AppRun` (no bundled loader) |
+| **Typical Result** | Larger, self-contained across older hosts | Slimmer AppImage, fewer `.deb`s, faster startup |
+
+**Quick migration checklist when moving a recipe to a matching host release:**
+1. Remove `bundle_libc: true` (or omit `--bundle-libc`).
+2. Remove `include_debs:` and `include_libs:` entries that only existed to satisfy Forky's newer ABI on Trixie.
+3. Run `./pydeb2ai --dry-run YourRecipe.yml` to verify zero unresolved packages, then rebuild and test launch.
+4. Keep `bundle_libc: true` only if you still plan to copy and run that AppImage on older hosts (such as Debian Trixie or Bookworm).
+
+## 7. Automatic Shims & AppDir Polish
+
+`pydeb2ai` automatically handles several notoriously tricky Debian packaging details so recipes stay concise:
+
+* **Private Library Directory Detection (`apprun.py`):** Scans immediate subdirectories of `usr/lib*` and `lib*` multiarch bases for package-private shared libraries (`lib*.so*`, such as `usr/lib/x86_64-linux-gnu/font-manager`), ignoring standard multiarch dirs and plugin directories (`gstreamer-1.0`, `gio`, `gdk-pixbuf-2.0`, `qt6`, `sane`, `python3.*`, etc.), and appends them to `LIB_PATH` / `LD_LIBRARY_PATH`.
+* **`glycin` `bwrap` Shim (`bundle_libc: true`):** When `usr/libexec/glycin-loaders/` is present (modern GTK 3/4 / `gdk-pixbuf`), installs a `/bin/sh` shim at `usr/bin/bwrap` that launches the bundled glycin loader directly through the bundled `ld-linux`.
+* **`python3` `--argv0` Shim (`bundle_libc: true`):** Renames the bundled `usr/bin/python3.<minor>` to `usr/bin/python3.bin` and wraps `usr/bin/python3` with `$LOADER --library-path "$LIB_PATH" --argv0 "$HERE/usr/bin/python3"` so `sys.executable` and `multiprocessing.spawn` work inside the AppImage.
+* **`QtWebEngineProcess` Shim (`bundle_libc: true`):** Scans `usr/lib/**/QtWebEngineProcess` (Qt5 and Qt6), moves it to `QtWebEngineProcess.bin`, and wraps it with a bundled `ld-linux` `/bin/sh` shim so child WebEngine render processes don't crash on the host's older glibc.
+* **Relocatable `gdk-pixbuf` Cache:** Runs `gdk-pixbuf-query-loaders` (via bundled `ld-linux` when `bundle_libc: true`) to produce a relative `loaders.cache`, which `AppRun` rewrites into `${XDG_RUNTIME_DIR:-/tmp}` at launch.
+
+---
+
+## 8. Customizing Output Paths & Filenames
+
+By default, built AppImages are moved into `./out/<AppName>-<Version>-<Arch>.AppImage`.
+
+You can override this in two ways:
+1. **CLI flag:** `./pydeb2ai -o <PATH> MyRecipe.yml` (or `--output <PATH>`)
+2. **Recipe key:** Top-level `output: <PATH>` in the YAML file
+
+**Precedence:** CLI `-o` / `--output` > recipe `output:` > default `./out/`.
+
+### Path Behavior
+* **Explicit file path** (e.g., `-o ./mypath/MyApp.AppImage` or `output: ~/Apps/FontManager.AppImage`):
+  * Parent directories are created automatically.
+  * The AppImage is saved to that exact path and filename.
+  * If a `.zsync` file was generated, it is renamed alongside it (`MyApp.AppImage.zsync`).
+* **Directory path** (trailing slash like `-o ./mypath/`, or an existing directory):
+  * Keeps `appimagetool`'s default versioned filename and saves it inside that directory.
+
+---
+
+## 9. Library & Package Exclusion / Override Rules
+
+`pydeb2ai` ships with two curated filter lists under `data/` that operate at **two different stages** of the build pipeline:
+
+| File | Build Stage | What It Filters | Recipe Override |
+| :--- | :--- | :--- | :--- |
+| **`data/excludedeblist`** | **Before download** (APT resolution) | Entire Debian **packages** (`.deb` names such as `libc6`, `libstdc++6`, `libfontconfig1`) | `include_debs:` (and `exclude:` to skip extra packages) |
+| **`data/excludelist`** | **After extraction** (AppDir pruning) | Individual **shared libraries** (`.so` filenames such as `libX11.so.6`, `libz.so.1`, `libEGL.so.1`) | `include_libs:` |
+
+### Why Both Lists Exist
+
+* **`excludedeblist` keeps builds fast and dependency trees lean.** Skipping a base `.deb` during APT resolution prevents downloading it *and* stops its entire transitive dependency chain from being pulled into the AppDir.
+* **`excludelist` acts as the final safety net.** Even with `excludedeblist`, a host-sensitive `.so` can still land in the AppDir — for example, inside a multi-library `.deb` the app genuinely needs, inside a third-party/proprietary `.deb` (such as `zoom_amd64.deb`), or via a package whose Debian name changed across releases (e.g. `t64` transitions) while its `.so` SONAME stayed the same. `excludelist` strips those by filename right before `appimagetool` runs.
+
+### Pairing `include_debs:` and `include_libs:`
+
+Both `include_debs` and `include_libs` can be placed either under `ingredients:` or at the top level of the recipe.
+
+> **Important:** If you force-include a package with `include_debs:` whose `.so` filename is also listed in `data/excludelist`, you must also list that `.so` filename in `include_libs:`. Otherwise `pydeb2ai` will download and extract the package in Stage 1, and then immediately delete its shared library in Stage 2.
+
+---
+
+## 10. Real-World Recipe Patterns
+
+All patterns below have been built and verified end-to-end on Debian 13 (Trixie):
+
+### A. Debian Forky GTK 4 App (`Font-Manager.yml`)
+```yaml
+app: font-manager
+bundle_libc: true
+
+ingredients:
+  dist: forky
+  packages:
+    - font-manager
+    - libgtk-4-common
+    - glib-networking
+  include_debs:
+    - glib-networking
+    - libpango-1.0-0
+    - libpangocairo-1.0-0
+    - libpangoft2-1.0-0
+    - libfontconfig1
+  include_libs:
+    - libharfbuzz.so.0
+    - libpango-1.0.so.0
+    - libpangocairo-1.0.so.0
+    - libpangoft2-1.0.so.0
+    - libfontconfig.so.1
+    - libfreetype.so.6
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+
+script:
+  - cp usr/share/applications/com.github.FontManager.FontManager.desktop .
+  - cp usr/share/icons/hicolor/scalable/apps/com.github.FontManager.FontManager.svg .
+```
+
+### B. Debian Forky Qt6 + QtWebEngine App (`GhostWriter.yml`)
+No `script:` block required—`env:` exports the Qt6/WebEngine paths and `pydeb2ai` automatically wraps `QtWebEngineProcess`:
+```yaml
+app: ghostwriter
+bundle_libc: true
+
+env:
+  PERLLIB: "$HERE/usr/share/perl5:$HERE/usr/lib/perl5:${PERLLIB:-}"
+  QT_PLUGIN_PATH: "$HERE/usr/lib/qt6/plugins:$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins:${QT_PLUGIN_PATH:-}"
+  QTWEBENGINEPROCESS_PATH: "$HERE/usr/lib/qt6/libexec/QtWebEngineProcess"
+  QTWEBENGINE_RESOURCES_PATH: "$HERE/usr/share/qt6/resources/"
+  QTWEBENGINE_LOCALES_PATH: "$HERE/usr/share/qt6/translations/qtwebengine_locales/"
+
+ingredients:
+  dist: forky
+  packages:
+    - ghostwriter
+    - qt6-svg-plugins
+    - elementary-xfce-icon-theme
+    - pandoc
+    - libtext-multimarkdown-perl
+    - cmark
+    - libre2-11
+  include_debs:
+    - libstdc++6
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+```
+
+### C. Native Debian Trixie App with Local `.deb` (`Pdfbooklet.yml`)
+```yaml
+app: pdfbooklet
+
+env:
+  PYTHONWARNINGS: ignore::SyntaxWarning
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+  debs:
+    - ./pdfbooklet_3.1.7_all.deb
+  exclude:
+    - gnupg
+    - procps
+
+script:
+  - rm -rf usr/share/doc usr/share/man usr/share/info
+  - sed -i '1s|^#!.*python3|#!/usr/bin/env python3|' usr/bin/pdfbooklet
+```
+
+---
+
+## 11. Debugging, Logging & Troubleshooting
+
+* **Inspect the build log:** Every run creates `./pydeb2ai-<recipe>-<timestamp>.log` with full `DEBUG` output, including the exact recipe, every resolved/cached `.deb`, every pruned library, and full Python tracebacks on failure.
+* **Trace runtime launches (`bundle_libc`):**
+  ```sh
+  APPIMAGE_DEBUG_LOG=/tmp/run.log ./out/MyApp.AppImage
+  cat /tmp/run.log
+  ```
+* **Inspect the built AppImage without mounting FUSE:**
+  ```sh
+  ./out/MyApp.AppImage --appimage-extract
+  ls -la squashfs-root/
+  ```
+* **Common errors:**
+  * *`Unknown top-level key 'exclude' (did you mean to indent 'exclude:' under 'ingredients:'?)`*: Indent `exclude:` two spaces under `ingredients:`.
+  * *`Recipe script failed with exit code 127`*: Do not wrap single-line `script:` commands in outer YAML quotes (`- '...'`); `script:` lines are executed as raw bash.
+  * *`Unresolved package (virtual or missing from repo)`*: Verify the exact Debian package name for your target suite (e.g. `qt6-svg-plugins` instead of `qtsvg6-plugins` in Debian Forky).
+  * *Missing shared library at runtime*: Check whether it was stripped by `data/excludelist` (add to `include_libs:`) or lives in a nested subdirectory deeper than 1 level under `usr/lib/<multiarch>/` (append that path to `LIB_PATH` or `LD_LIBRARY_PATH`).
+  * *Proprietary launcher resets `LD_LIBRARY_PATH` (e.g. `ZoomLauncher`)*: If a wrapper binary overwrites `LD_LIBRARY_PATH` to its own directory (`usr/bin/`), symlink the remaining non-blacklisted libraries in `post_script:` (after library pruning) rather than moving them in `script:`:
+    ```yaml
+    post_script:
+      - |
+        for f in usr/lib/x86_64-linux-gnu/*.so*; do
+          base="$(basename "$f")"
+          [ -e "usr/bin/$base" ] || ln -s "../lib/x86_64-linux-gnu/$base" "usr/bin/$base"
+        done
+    ```
+  * *FUSE unavailable (Docker/container)*: `pydeb2ai` automatically sets `APPIMAGE_EXTRACT_AND_RUN=1` when `/dev/fuse` is absent or Docker is detected.
+
+---
+
+## 12. Running the Test Suite
+
+```sh
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
+
+All tests use Python's built-in `unittest` module and verify:
+* YAML parsing, inline comments, multiline block scalars, schema validation, and `output:` key parsing (`tests/test_recipe.py`)
+* Debian Policy §5.6.12 version comparison (`tests/test_debver.py`)
+* APT index parsing, virtual `Provides`, `excludedeblist` overrides, `--dry-run` local `.deb` indexing, and real `dpkg-deb` integration (`tests/test_apt.py`)
+* POSIX `/bin/sh` syntax validation (`sh -n`) for all `AppRun` templates, environment exports, and private library directory detection (`tests/test_apprun.py`)
+* `.desktop` normalization, library blacklisting, `.DirIcon` selection, ELF `GLIBC_2.x` scanning, permission normalization, and `QtWebEngineProcess` shim installation (`tests/test_appdir.py`)

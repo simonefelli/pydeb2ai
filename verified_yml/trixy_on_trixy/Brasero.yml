@@ -1,0 +1,44 @@
+app: brasero
+binpatch: true
+
+env:
+  GST_PLUGIN_SYSTEM_PATH_1_0: "$HERE/usr/lib/x86_64-linux-gnu/gstreamer-1.0"
+  GST_PLUGIN_SCANNER_1_0: "$HERE/usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
+  GST_REGISTRY_1_0: "/tmp/brasero-gst-registry.bin"
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - brasero
+    - librsvg2-common
+    - cdrdao
+    - dvd+rw-tools
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+    - vcdimager
+  include_debs:
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+    - systemd
+    - dbus-user-session
+
+script:
+  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug

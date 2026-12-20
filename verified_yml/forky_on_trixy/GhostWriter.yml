@@ -1,0 +1,33 @@
+app: ghostwriter
+bundle_libc: true
+
+env:
+  PERLLIB: "$HERE/usr/share/perl5:$HERE/usr/lib/perl5:${PERLLIB:-}"
+  QT_PLUGIN_PATH: "$HERE/usr/lib/qt6/plugins:$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins:${QT_PLUGIN_PATH:-}"
+  QTWEBENGINEPROCESS_PATH: "$HERE/usr/lib/qt6/libexec/QtWebEngineProcess"
+  QTWEBENGINE_RESOURCES_PATH: "$HERE/usr/share/qt6/resources/"
+  QTWEBENGINE_LOCALES_PATH: "$HERE/usr/share/qt6/translations/qtwebengine_locales/"
+
+ingredients:
+  dist: forky
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+  packages:
+    - ghostwriter
+    - qt6-svg-plugins
+    - elementary-xfce-icon-theme
+    - pandoc
+    - libtext-multimarkdown-perl
+    - cmark
+    - libre2-11
+  include_debs:
+    - libstdc++6
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+

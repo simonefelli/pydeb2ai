@@ -1,0 +1,34 @@
+app: geeqie
+bundle_libc: true
+
+ingredients:
+  dist: stonking
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu stonking main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu stonking-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu stonking-security main restricted universe multiverse
+  packages:
+    - geeqie
+    - librsvg2-common
+  include_debs:
+    - libstdc++6
+    - libpango-1.0-0
+    - libpangocairo-1.0-0
+    - libpangoft2-1.0-0
+    - libfontconfig1
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+    - libfontconfig.so.1
+    - libwayland-client.so.0
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - procps
+    - systemd
+    - dbus-user-session
+
+script:
+  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug

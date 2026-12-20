@@ -1,0 +1,104 @@
+# pydeb2ai
+
+**`pydeb2ai`** is a clean, zero-external-Python-dependency modular Python 3 tool for converting Debian (`.deb`) packages and YAML recipes into portable Type 2 AppImages.
+
+> **Attribution & Origin:** `pydeb2ai` is derived from [`AppImageCommunity/pkg2appimage`](https://github.com/AppImageCommunity/pkg2appimage) (originally authored by Simon Peter and AppImageCommunity contributors). It is a ground-up Python rewrite maintaining backwards compatibility with existing `pkg2appimage` YAML recipes while replacing fragile shell/sed/awk pipelines with validated YAML parsing, an in-memory Debian APT resolver, and an automated `unittest` suite.
+
+For the full user guide, recipe reference, and troubleshooting walkthroughs, see **[`manual.md`](manual.md)** and the commented template in **[`examples/example.yml`](examples/example.yml)**.
+
+---
+
+## Features
+
+* **Zero Python package dependencies:** Runs on standard Debian Python 3 (stdlib only; no `pip` or virtualenv needed).
+* **Real YAML parsing & schema validation:** Supports multiline block scalars (`|`, `|-`, `>`), inline `#` comments (preserving URL fragments), legacy single-line bash commands in `script:` blocks, and catches structural mistakes like an unindented `exclude:` with exact line numbers and hints.
+* **Fast in-memory APT resolver:**
+  * Decompresses `Packages.xz` (preferred), `Packages.gz`, and uncompressed `Packages` in memory (`lzma`/`gzip`), avoiding noisy 404 round-trips on Debian `security`/`updates`/`backports` suites.
+  * Full Debian Policy §5.6.12 version comparison (epochs `1:...` and `~` pre-release sorting).
+  * Resolves `Pre-Depends`, `Depends`, `Provides` virtual packages, multi-arch `:any` qualifiers, and `|` alternatives.
+  * Tracks active `.deb`s in a deduplicated set so stale cached `.deb`s never leak into fresh AppDirs.
+* **Opt-in `glibc` bundling (`--bundle-libc` / `bundle_libc: true`):** Generates a loader-aware POSIX `/bin/sh` `AppRun` using `ld-linux --library-path` plus automated `glycin` `bwrap`, `python3` `--argv0`, and `QtWebEngineProcess` shims (enabling Debian Forky apps to run on Debian Trixie).
+* **Declarative `env:` & private library auto-detection:** Optional top-level `env:` key injects environment variables into generated POSIX `/bin/sh` `AppRun` scripts, while `detect_private_lib_dirs()` automatically adds package-private shared-library directories (e.g. `usr/lib/x86_64-linux-gnu/font-manager`) to `LIB_PATH` / `LD_LIBRARY_PATH`.
+* **Custom output path override:** Override the output directory or exact AppImage filename via `-o` / `--output PATH` on the CLI or `output:` in the recipe.
+* **Automated AppDir polish & safety checks:** Compiles GLib schemas and MIME databases, preserves isolated `gstreamer-1.0/` plugin directories, builds relocatable `gdk-pixbuf` `loaders.cache`, normalizes `.desktop` files (CRLF stripping, invalid `Version=` removal, relative `Icon=` extension stripping, trailing semicolons, `Exec=` path cleanup), resolves `.DirIcon` PNG/SVG fallbacks, warns at build time if the AppDir requires a newer `glibc` than the host without `bundle_libc: true`, and streams live `mksquashfs` progress bars during `appimagetool` packaging.
+* **Structured logging & recipe drafting (`--draft`):** Prints concise `INFO` output (plus live `mksquashfs` progress) to the terminal, writes compact `DEBUG` traces (filtering noisy `curl` TLS headers on success while keeping full logs on failure) to `./pydeb2ai-<recipe>-<timestamp>.log`, and includes a `--draft` generator with automatic GTK/Qt/Python/GStreamer/PipeWire detection.
+
+---
+
+## Quick Start
+
+### Host Requirements (Debian)
+* `python3` (3.9+)
+* `dpkg-deb` (or `ar` + `tar` + `zstd`)
+* `desktop-file-validate` (`desktop-file-utils`)
+* Optional: `convert` (`imagemagick`, for SVG-to-PNG `.DirIcon` fallback), `glib-compile-schemas`, `update-mime-database`, `gcc` (only for legacy `union: true` recipes)
+
+### Usage
+```bash
+# Build an AppImage from a recipe (outputs to ./out/ by default)
+./pydeb2ai ./Qgis.yml
+
+# Save the AppImage to a custom path and filename
+./pydeb2ai -o ./builds/QGIS-LTR.AppImage ./Qgis.yml
+
+# Save the AppImage to a custom directory (keep default versioned filename)
+./pydeb2ai -o ./builds/ ./Qgis.yml
+
+# Validate recipe & resolve dependencies without downloading or packaging
+./pydeb2ai --dry-run ./Qgis.yml
+
+# Draft a starter YAML recipe by querying Debian or Ubuntu APT indexes
+./pydeb2ai --draft hardinfo --dist forky -o Hardinfo.yml
+./pydeb2ai --draft geeqie --dist stonking -o Geeqie-stonking.yml
+
+# Bundle target glibc (e.g. Debian Forky app on Debian Trixie host)
+./pydeb2ai --bundle-libc ./Pdfarranger.yml
+
+# Check version or all CLI options
+./pydeb2ai --version
+./pydeb2ai --help
+```
+
+---
+
+## Running Tests
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
+
+---
+
+## Project Layout
+
+```text
+pydeb2ai/
+├── pydeb2ai                 # Executable launcher
+├── src/pydeb2ai/
+│   ├── __init__.py          # Package version
+│   ├── cli.py               # CLI flags, logging, build orchestration
+│   ├── recipe.py            # Zero-dependency YAML parser & schema validator
+│   ├── debver.py            # Debian Policy §5.6.12 version comparator
+│   ├── apt.py               # In-memory Packages indexer & dependency resolver
+│   ├── drafter.py           # Automatic starter YAML recipe drafter (--draft)
+│   ├── apprun.py            # POSIX /bin/sh AppRun generators & private lib detection
+│   ├── appdir.py            # .deb extraction, desktop/icon/cache/shim/blacklist helpers
+│   └── packager.py          # Version/glibc scan, output routing & appimagetool packaging
+├── data/
+│   ├── excludedeblist       # Base Debian packages excluded by default
+│   └── excludelist          # Base shared libraries excluded by default
+├── tests/                   # Automated unittest suite
+├── verified_yml/            # 29 verified recipes (18 Trixie-on-Trixie, 9 Forky-on-Trixie, 2 Ubuntu Stonking-on-Trixie)
+├── examples/
+│   └── example.yml          # Commented reference recipe template
+├── manual.md                # Comprehensive user & recipe authoring manual
+├── ai_log.md                # Architecture & evolution log
+├── LICENSE                  # MIT License
+└── README.md
+```
+
+---
+
+## License
+
+MIT License — see `LICENSE`. Derived from `AppImageCommunity/pkg2appimage`.

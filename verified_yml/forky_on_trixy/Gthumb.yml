@@ -1,0 +1,29 @@
+app: gthumb
+bundle_libc: true
+
+ingredients:
+  dist: forky
+  packages:
+    - gthumb
+    - librsvg2-common
+  include_debs:
+    - libstdc++6
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - dbus-user-session
+    - systemd
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+
+script:
+  # Relocate hardcoded /usr paths inside gthumb and its extensions (without touching libc)
+  - sed -i -e 's|/usr|././|g' usr/bin/gthumb usr/lib/x86_64-linux-gnu/gthumb/extensions/*.so
+  # Add gthumb extensions dir to LIB_PATH and chdir into $HERE/usr so ././ resolves inside the AppDir
+  - sed -i -e 's|^LIB_PATH="\(.*\)"|LIB_PATH="\1:$HERE/usr/lib/x86_64-linux-gnu/gthumb/extensions"|' ./AppRun
+  - sed -i '/^EXEC_LINE=/i cd "$HERE/usr"' ./AppRun

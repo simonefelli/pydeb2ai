@@ -1,0 +1,142 @@
+# =============================================================================
+# pydeb2ai Example Recipe (v1.0.20)
+# =============================================================================
+# This file is a complete, commented reference showing every supported key in a
+# pydeb2ai YAML recipe. It is valid YAML and passes `pydeb2ai --dry-run`.
+#
+# Quick usage:
+#   ./pydeb2ai examples/example.yml
+#   ./pydeb2ai --dry-run examples/example.yml
+#   ./pydeb2ai -o ./builds/MyApp.AppImage examples/example.yml
+# =============================================================================
+
+# [Required] Application name.
+# Used for the working directory (./<app>/), AppDir (./<app>/<app>.AppDir),
+# and default package name if `ingredients.packages` is omitted.
+app: example-app
+
+# [Optional] Lowercase identifier used to match .deb filenames, .desktop files,
+# and icons. Defaults to `app.lower()`.
+lowerapp: example-app
+
+# [Optional] Bundle target glibc + ld-linux and generate a loader-aware AppRun.
+# Set to `true` when packaging apps from a newer Debian release (e.g. forky)
+# to run on an older host (e.g. trixie). Can also be forced via `--bundle-libc`.
+bundle_libc: true
+
+# [Optional] Default output AppImage path or directory.
+# - File path (e.g. ./builds/ExampleApp.AppImage): writes to that exact file.
+# - Directory path (trailing `/` or existing dir): keeps default versioned name.
+# - Overridden by CLI `-o` / `--output PATH`.
+# output: ./out/ExampleApp.AppImage
+
+# [Optional] Declarative environment variables exported in the generated POSIX
+# `/bin/sh` AppRun. `$HERE` expands at runtime to the mounted AppDir root.
+env:
+  # Qt5 / Qt6 plugin & QML module paths
+  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"
+  QML2_IMPORT_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml"
+
+  # Disable QtWebEngine Chromium sandbox inside FUSE/unprivileged containers
+  QTWEBENGINE_DISABLE_SANDBOX: "1"
+
+  # Extend LD_LIBRARY_PATH (e.g. for custom/nested plugin or app lib dirs)
+  # LD_LIBRARY_PATH: "$HERE/usr/bin:$HERE/usr/bin/Qt/lib:$LD_LIBRARY_PATH"
+
+  # Python runtime tuning & extra module search paths (e.g. QGIS Python plugins)
+  PYTHONWARNINGS: "ignore::SyntaxWarning"
+  # PYTHONPATH: "$HERE/usr/share/qgis/python:$HERE/usr/share/qgis/python/plugins:$HERE/usr/lib/python3/dist-packages"
+
+  # Geospatial data directories (GDAL / PROJ / QGIS)
+  # QGIS_PREFIX_PATH: "$HERE/usr"
+  # GDAL_DATA: "$HERE/usr/share/gdal"
+  # PROJ_DATA: "$HERE/usr/share/proj"
+
+  # Media / Scanner / OCR plugin paths (VLC, SANE, Tesseract)
+  # VLC_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/vlc/plugins"
+  # SANE_CONFIG_DIR: "$HERE/etc/sane.d:/etc/sane.d"
+  # TESSDATA_PREFIX: "$HERE/usr/share/tesseract-ocr/5/tessdata"
+
+# [Optional] Package acquisition, dependency resolution, and filtering rules.
+ingredients:
+  # Debian/Ubuntu suite name (e.g. trixie, forky). Required for APT sources.
+  dist: forky
+
+  # Standard APT `deb` lines. `[signed-by=...]` brackets are accepted & ignored.
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+
+  # Root packages to resolve and bundle (supports `pkg=exact_version`).
+  packages:
+    - pdfarranger
+    - python3
+    - poppler-data
+    - librsvg2-common
+
+  # Local .deb paths (relative or absolute) or direct HTTP/HTTPS .deb URLs.
+  # Their `Depends:` are automatically resolved against `sources:`.
+  # debs:
+  #   - ./my-local-package_1.0.0_amd64.deb
+
+  # GitHub `owner/repo` slugs to fetch matching amd64/x86_64 .deb releases.
+  # ghreleases:
+  #   - owner/repo
+
+  # Override `data/excludedeblist`: force-include base Debian packages that are
+  # normally skipped (common under `bundle_libc: true` for C++/GTK/Python).
+  include_debs:
+    - python3
+    - python3-minimal
+    - libpython3-stdlib
+    - libstdc++6
+    - libpango-1.0-0
+    - libpangocairo-1.0-0
+    - libpangoft2-1.0-0
+    - libfontconfig1
+
+  # Override `data/excludelist`: keep specific shared libraries inside AppDir
+  # instead of stripping them before packaging.
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+    - libpango-1.0.so.0
+    - libpangocairo-1.0.so.0
+    - libpangoft2-1.0.so.0
+    - libfontconfig.so.1
+
+  # Extra Debian packages to skip during dependency resolution.
+  # Always exclude Mesa GPU drivers so the AppImage uses the host's GPU stack.
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+
+# [Optional] Shell commands executed inside `<app>.AppDir` via `bash -ex`
+# AFTER .deb extraction and AppRun generation, BEFORE .desktop validation and
+# library blacklisting.
+# Note: Single-line entries are executed as raw bash (do NOT wrap in outer
+# YAML quotes). Use `- |` for multi-line shell blocks or heredocs.
+script:
+  # Trim documentation and unused Python stdlib test suites to save space
+  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
+  - rm -rf usr/lib/python3.14/test usr/lib/python3.14/idlelib usr/lib/python3.14/turtledemo
+  # Example multi-line shell block using YAML literal block scalar (`- |`)
+  - |
+    if [ -d usr/share/icons/Adwaita/cursors ]; then
+      rm -rf usr/share/icons/Adwaita/cursors
+    fi
+
+# [Optional] Shell commands executed inside `<app>.AppDir` AFTER library
+# blacklisting and .DirIcon selection, immediately before `appimagetool`.
+post_script:
+  - echo "Finalizing AppDir before packaging..."

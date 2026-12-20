@@ -1,0 +1,33 @@
+app: font-manager
+bundle_libc: true
+
+ingredients:
+  dist: forky
+  packages:
+    - font-manager
+    - libgtk-4-common
+    - glib-networking
+  include_debs:
+    - glib-networking
+    - libpango-1.0-0
+    - libpangocairo-1.0-0
+    - libpangoft2-1.0-0
+    - libfontconfig1
+  include_libs:
+    - libharfbuzz.so.0
+    - libpango-1.0.so.0
+    - libpangocairo-1.0.so.0
+    - libpangoft2-1.0.so.0
+    - libfontconfig.so.1
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security forky-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian forky-updates main contrib non-free non-free-firmware
+
+script:
+  - cp usr/share/applications/com.github.FontManager.FontManager.desktop .
+  - cp usr/share/icons/hicolor/scalable/apps/com.github.FontManager.FontManager.svg .
+  - sed -i -e 's|^LIB_PATH="\(.*\)"|LIB_PATH="\1:$HERE/usr/lib/x86_64-linux-gnu/font-manager"|' ./AppRun

@@ -1,0 +1,229 @@
+# AI Architecture & Change Log (`pydeb2ai`)
+
+`pydeb2ai` is a modular Python 3 rewrite derived from the modernized `AppImageCommunity/pkg2appimage` shell engine (carrying forward 100% of v16 parity and verified Debian Trixie/Forky recipe knowledge).
+
+---
+
+## 1. v1.0.0 Baseline (Full `pkg2appimage` v16 Parity + Python Modernization)
+
+### Architecture (`src/pydeb2ai/`)
+* **`recipe.py`:** Zero-dependency YAML parser (Python stdlib only) with line-number tracking, inline `#` comment stripping (preserving URL fragments), multiline block scalar support (`|`, `|-`, `>`), legacy raw bash line support in `script:`/`post_script:` blocks, optional declarative `env:` block, and strict schema validation that immediately flags unindented keys (such as `exclude:` at column 0).
+* **`debver.py`:** Full Debian Policy §5.6.12 version comparator (`epoch:upstream-revision` with `~` pre-release precedence), replacing `sort -V` + `0:` epoch prefix hacks.
+* **`apt.py`:** In-memory deb822 `Packages` indexer with native `gzip` (`Packages.gz`) and `lzma` (`Packages.xz`) decompression, `dpkg-deb -f` local `.deb` indexing, `Pre-Depends` + `Depends` + `Provides` virtual resolution, multi-arch `:any` stripping, smart `|` alternative fallback, unified local/URL `ingredients.debs` acquisition, and deduplicated `active_debs` tracking.
+* **`apprun.py`:** POSIX `/bin/sh` `AppRun` generators (keeping runtime AppImages completely independent of host Python):
+  * `bundle_libc: true`: Loader-aware `ld-linux --library-path` `AppRun` with auto-exported `GCONV_PATH`, `GSETTINGS_SCHEMA_DIR`, relocatable `GDK_PIXBUF_MODULE_FILE`, `PYTHONHOME`/`PYTHONPATH`/`PYTHONDONTWRITEBYTECODE=1`, `GI_TYPELIB_PATH`, `LIBHEIF_PLUGIN_PATH`, `#!` script entrypoint detection, `APPIMAGE_DEBUG_LOG`, and custom `env:` exports.
+  * `union: true`: Legacy `libunionpreload.so` `AppRun` with modernized `PYTHONPATH` (`usr/lib/python3/dist-packages`), `PYTHONDONTWRITEBYTECODE=1`, and auto-detected `GI_TYPELIB_PATH`.
+  * Native `env:` mode: Clean POSIX `/bin/sh` `AppRun` with `LD_LIBRARY_PATH`, auto-detected GI/Python/HEIF/GSettings paths, and custom `env:` exports (no more hex-escaped `printf` one-liners required in new recipes).
+* **`appdir.py`:** `.deb` extraction (`dpkg-deb -x` with `ar` + `tar` fallback for `zst`/`xz`/`gz`/`bz2`), clean hicolor icon copying, version-sorted PNG + SVG-to-PNG `.DirIcon` fallback, `fix_desktop_file()` (CRLF stripping, invalid `Version=` removal outside `1.0`–`1.5`, trailing semicolons, `Exec=` basename stripping), GLib schema & MIME compilation, `gdk-pixbuf` `loaders.cache` generation, `glycin` `bwrap` and `python3` `--argv0` shims under `bundle_libc: true`, `delete_blacklisted()`, and world-readable permission normalization (`a+rX`).
+* **`packager.py`:** Active-deb version detection, fast in-Python ELF `GLIBC_2.x` scanner, `~/.cache/pydeb2ai` shared `appimagetool` cache, auto `APPIMAGE_EXTRACT_AND_RUN=1` fallback, and `./out/` output handling.
+* **`cli.py`:** Structured dual console/file logging (`INFO` to stdout, `DEBUG` to `./pydeb2ai-<recipe>-<timestamp>.log`), version-stamped debug header, `--dry-run`, `--bundle-libc`, `--allow-unknown-keys`, `-v`/`--verbose`, and `-V`/`--version`.
+
+---
+
+## 2. Verified Debian Trixie & Forky Recipe Patterns (Carried from `pkg2appimage` v16)
+
+1. **`font-manager` (Forky on Trixie, GTK 4):** `bundle_libc: true`, `include_debs` (`glib-networking`, `libpango-*`, `libfontconfig1`), `include_libs` (`libharfbuzz.so.0`, `libpango-*`, `libfontconfig.so.1`), exclude `mesa-libgallium`/`libegl-mesa0`.
+2. **`ghostwriter` (Forky on Trixie, Qt6 / KF6 / QtWebEngine):** `bundle_libc: true`, `include_debs: [libstdc++6]`, `include_libs: [libstdc++.so.6, libgcc_s.so.1, libharfbuzz.so.0]`, wrap `QtWebEngineProcess` via bundled `ld-linux`, virtual `libre2-11-absl*` resolved via `Provides:`.
+3. **`gthumb` (Forky on Trixie, GTK 3 / `gdk-pixbuf` / `glycin`):** Selective binary `/usr` patching + `cd "$HERE/usr"`, automated `glycin` `bwrap` shim, MIME database compile, and relocatable `loaders.cache`.
+4. **`pdfarranger` (Forky on Trixie, Python 3.14 / GTK 3 / GI / `pikepdf`):** `bundle_libc: true`, automated `python3` `ld-linux --argv0` shim for `multiprocessing.spawn`, `gnupg` CLI suite excluded.
+5. **`okular` (Forky on Trixie, Qt6 / KF6 / KParts):** `bundle_libc: true`, `QT_PLUGIN_PATH` pointing to bundled `qt6/plugins`, `poppler-data`, `qtsvg6-plugins`, `qt6-image-formats-plugins`.
+6. **`qgis` (Trixie + `qgis.org/debian-ltr` 3.44.16, Qt5 / Python 3.13 / GDAL / PROJ):** Native `trixie`, exports `QGIS_PREFIX_PATH`, `GDAL_DATA`, `PROJ_DATA`/`PROJ_LIB`, `QT_PLUGIN_PATH`/`QML2_IMPORT_PATH`, `LIBHEIF_PLUGIN_PATH`; excludes `qttools5-dev-tools`/`libclang1-19`/`libllvm19`/`libz3-4`/`mesa-*`/`gnupg`/`procps` (~338 MB).
+7. **`xsane` (Trixie, GTK 2 / SANE / Tesseract 5 OCR):** Patches `usr/bin/xsane` (`/usr` -> `././`) + `cd "$HERE/usr"`, `SANE_CONFIG_DIR="$HERE/etc/sane.d:/etc/sane.d"`, `TESSDATA_PREFIX`, `sane-airscan` + `libsane-hpaio`, `xsane-tesseract` wrapper (+ optional `gocr` symlink).
+8. **`pdfbooklet` (Trixie local `.deb` 3.1.7, Python 3.13 / GTK 3 / GI / Poppler):** Drops `union: true` (legacy `libunionpreload.so` misses glibc 2.41 / GLib 2.84 `openat`), relocates quoted `/usr/share` literals in Python sources to `APPDIR`, uses direct `AppRun` with `PYTHONWARNINGS=ignore::SyntaxWarning` (~50 MB).
+
+---
+
+## 3. Known Caveats
+* **`union: true` on modern glibc/GLib:** Legacy `mikix/deb2snap` `preload.c` fails to intercept newer glibc 2.41 / GLib 2.84 file-open syscalls (`openat`/`__open_2`/`statx`) on Debian Trixie. Prefer direct `AppRun` + `APPDIR` path relocation for Python/GTK apps.
+* **Host-side services:** System daemons and kernel permissions (`ipp-usb`, SANE udev rules, `/dev/fuse`) remain host responsibilities.
+
+---
+
+## 4. v1.0.1 Fixes
+
+1. **Read-Only Local `.deb` Indexing in `--dry-run` (`apt.py`, `cli.py`):** `acquire_recipe_debs()` now returns resolved `Path`s pointing directly to the source `.deb` during `--dry-run` (without copying or creating `./<app>/`), and `cli.py` indexes those paths alongside any cached `work_dir/*.deb` files so local-`.deb` recipes like `Pdfbooklet.yml` resolve their full dependency tree during `--dry-run`.
+
+---
+
+## 5. v1.0.2 Fixes
+
+1. **Fixed Blank-Line Stanza Split in `index_local_deb()` (`apt.py`):** `dpkg-deb -f` output already ends with a trailing newline, so concatenating `\nFilename: ...` inserted an empty line that caused `parse_packages_text()` to split the stanza into two incomplete records and return `None` (`Indexed 0 local .deb package(s)`). `index_local_deb()` now strips blank lines before appending `Filename:`, logs a warning if parsing ever fails, and is covered by an integration test using real `dpkg-deb --build`.
+
+---
+
+## v1.0.3 (Private Library Dir Detection & Output Path Override)
+
+* **Automatic private library directory detection (`apprun.py`):** Added `detect_private_lib_dirs(appdir)` to scan immediate subdirectories of standard `usr/lib*` and `lib*` multiarch bases for package-private shared libraries (`lib*.so` / `lib*.so.*`, e.g. `usr/lib/x86_64-linux-gnu/font-manager`), excluding known plugin/runtime directories (`gstreamer-1.0`, `gio`, `gdk-pixbuf-2.0`, `gconv`, `python3.*`, `qt*`, etc.). Detected directories are automatically appended to `LIB_PATH` / `LD_LIBRARY_PATH` in generated `AppRun` scripts, eliminating `sed` hacks in recipes like `Font-Manager.yml`.
+* **Custom AppImage output path/filename (`cli.py`, `recipe.py`, `packager.py`):**
+  * Added `-o` / `--output PATH` CLI option and top-level `output:` recipe key (precedence: CLI `-o`/`--output` > recipe `output:` > default `./out/<appimagetool name>`).
+  * Supports both explicit file paths (e.g. `-o ./mypath/myAppimageFilename.AppImage`, creating parent directories and renaming any `.zsync` sidecar alongside it) and directory paths (trailing `/` or existing directory).
+* **Tests:** Expanded `unittest` suite from 18 to 20 tests covering private library directory detection, `sh -n` validation of injected paths, recipe `output:` parsing, CLI `-o` parsing, and `resolve_output_target()`.
+
+---
+
+## v1.0.4 (Automatic `QtWebEngineProcess` `ld-linux` Shim)
+
+* **Automated `QtWebEngineProcess` shim (`appdir.py`, `cli.py`):** Added `install_qtwebengine_libc_shim(appdir, bundle_libc)` which automatically wraps any bundled `usr/lib/**/QtWebEngineProcess` ELF binary (Qt5 or Qt6) into `QtWebEngineProcess.bin` + a POSIX `/bin/sh` `ld-linux --library-path` shim when `bundle_libc: true` is active. No-op for non-QtWebEngine apps or when already wrapped.
+* **Tests:** Expanded `unittest` suite from 20 to 21 tests covering `install_qtwebengine_libc_shim()` (no-op when `bundle_libc=False`, relative `HERE` depth calculation, `sh -n` validation, and idempotency).
+
+---
+
+## v1.0.5 (Cleanup Pass, Documentation & `manual.md`)
+
+* **Filtered duplicate multiarch dirs in `detect_private_lib_dirs()` (`apprun.py`):** Excluded standard `_LIB_SEARCH_BASES` and `*-linux-gnu*` multiarch triplet directories so `usr/lib/x86_64-linux-gnu` is no longer logged or duplicated into `LIB_PATH` / `LD_LIBRARY_PATH`.
+* **Documentation:** Added comprehensive `manual.md` covering CLI flags, YAML schema, build lifecycle, `bundle_libc: true`, automatic shims, output path overrides, verified recipe patterns, and troubleshooting; updated `README.md` to v1.0.5.
+* **Verified 8-Recipe End-to-End Matrix (Debian 13 Trixie host):** `Pdfbooklet` (49.9M), `Font-Manager` (141.3M), `GhostWriter` (266.7M), `Qgis` (337.4M), `Pdfarranger` (84.1M), `Okular` (192.5M), `Gthumb` (81.0M), and `Xsane` (81.8M) all built cleanly.
+* **Tests:** Updated `test_detect_private_lib_dirs_and_apprun_injection` to assert standard multiarch dirs are ignored; all 21 `unittest` cases pass.
+
+---
+
+## v1.0.6 (Commented Example Recipe & Expanded Source Documentation)
+
+* **Commented Example Recipe (`examples/example.yml`):** Added a thoroughly commented reference recipe covering `app`, `lowerapp`, `bundle_libc`, `output`, `env`, `ingredients` (`dist`, `sources`, `packages`, `debs`, `ghreleases`, `include_debs`, `include_libs`, `exclude`), `script` (single-line and `- |` multiline blocks), and `post_script`; referenced in `README.md` and `manual.md`.
+* **Expanded Source Comments & Docstrings (`src/pydeb2ai/`):** Added docstrings across `cli.py`, `recipe.py`, `apt.py`, `appdir.py`, `apprun.py`, `debver.py`, and `packager.py` for improved readability and maintainability.
+* **Verified 9th Recipe (`Vlc.yml`):** Built and verified `VLC_media_player-3.0.24.glibc2.39-x86_64.AppImage` (94.4M, 235 active `.deb`s) on Debian 13 Trixie.
+* **Tests:** Added `test_example_recipe_parses_cleanly` in `tests/test_recipe.py`; all 22 `unittest` cases pass.
+
+---
+
+## v1.0.7 (Script Output Logging, Quoted-Script Warning & `example.yml` Expansion)
+
+* **Captured `script` / `post_script` output (`appdir.py`):** `run_recipe_script()` now captures `stdout`/`stderr` from `bash -ex`, logs all lines at `DEBUG` to the build log, and logs the last 20 lines at `ERROR` on non-zero exit so failing commands are immediately visible in `.log` files.
+* **Outer-quote warning (`recipe.py`):** `_as_script_lines()` now emits a `WARNING` when a single-line `script:` or `post_script:` entry is wrapped in matching outer single/double quotes (catching the common YAML-quoting mistake that causes bash exit code `127`).
+* **Documentation & Example Recipe:** Expanded `env:` examples in `examples/example.yml` (Qt, WebEngine, `LD_LIBRARY_PATH`, Python, GDAL/PROJ/QGIS, VLC, SANE, Tesseract) and documented the `post_script:` library-symlink pattern for proprietary launchers (such as `ZoomLauncher`) in `manual.md`.
+* **Verified 10th Recipe (`Zoom.yml`):** Built and verified `Zoom_Workplace-7.2.5.6661.glibc2.39-x86_64.AppImage` (425.0M, 163 active `.deb`s) on Debian 13 Trixie.
+* **Tests:** Added unit tests for `run_recipe_script()` failure logging (`tests/test_appdir.py`) and outer-quoted script warnings (`tests/test_recipe.py`); all 24 `unittest` cases pass.
+
+---
+
+## v1.0.8 (`binpatch: true` `AppRun` Working Directory Fix & Expanded Section 9)
+
+* **`binpatch: true` + native POSIX `AppRun` (`apprun.py`, `cli.py`):** `write_apprun()` and the `render_*_apprun()` templates now accept `binpatch: bool = False`. When `binpatch: true` is set, the generated POSIX `/bin/sh` `AppRun` executes `cd "$HERE/usr"` before `exec` (matching the upstream C `AppRun` behavior) so `././` paths rewritten into ELF binaries resolve inside `$HERE/usr`.
+* **Expanded Section 9 in `manual.md`:** Added the two-stage exclusion comparison table (`data/excludedeblist` vs. `data/excludelist`), rationale for maintaining both lists, and the `include_debs:` + `include_libs:` pairing note.
+* **Verified Recipes 11 & 12 (`Mupdf.yml`, `Gnome-disk-utility.yml`):** Built and verified `MuPDF-1.25.1+ds1.glibc2.38-x86_64.AppImage` (46.0M, with `mupdf-x11`, `mupdf-gl`, and `mutool` dispatch/symlink support) and `Disks-46.1.glibc2.39-x86_64.AppImage` (33.9M, 106 `.deb`s) on Debian 13 Trixie.
+* **Tests:** Added `test_binpatch_apprun_chdirs_to_usr` in `tests/test_apprun.py`; all 25 `unittest` cases pass.
+
+---
+
+## v1.0.9 (`binpatch` `gdk-pixbuf` Auto-Fallback, Logging Polish & Host-Upgrade Guide)
+
+* **`binpatch: true` `gdk-pixbuf` auto-fallback (`apprun.py`):** `render_native_apprun(binpatch=True)` now exports `GDK_PIXBUF_MODULE_FILE` pointing to the host's `loaders.cache` when unset, preventing GTK3 `Could not load a pixbuf` warnings caused by `binpatch` rewriting `/usr` inside `libgdk_pixbuf-2.0.so.0`.
+* **Logging improvements (`appdir.py`, `apprun.py`, `apt.py`):**
+  * `apply_binpatch()` now counts and logs the exact number of patched files (`Applied binpatch (/usr -> ././) to N file(s)`) and returns the count.
+  * `write_apprun()` appends `(binpatch: cd $HERE/usr)` to the native `AppRun` log line when `binpatch=True`.
+  * `load_excludedeblist()` logs unmatched (no-op) `include_debs:` entries at `DEBUG` so redundant entries in legacy recipes are easy to spot.
+* **Documentation (`manual.md`):** Added *Slimming Down a Recipe After Upgrading the Host (e.g. Trixie → Stable Forky)* under Section 6 with a cross-release vs. native comparison table and migration checklist.
+* **Verified Recipe 13 (`DvdStyler.yml`):** Built and verified `DVD_Styler-3.3.glibc2.39-x86_64.AppImage` (170.6M, 348 `.deb`s from Debian Trixie + `deb-multimedia.org`).
+* **Tests:** Added unit tests for `apply_binpatch` file count, `render_native_apprun(binpatch=True)` `GDK_PIXBUF_MODULE_FILE` fallback, and no-op `include_debs` debug logging; all 27 `unittest` cases pass.
+
+---
+
+## v1.0.10 (Bundled `verified_yml/` Recipe Collection)
+
+* **Bundled `verified_yml/`:** Added all 13 end-to-end verified recipes organized into `verified_yml/forky_on_trixy/` (5 recipes: `Font-Manager`, `GhostWriter`, `Gthumb`, `Okular`, `Pdfarranger`) and `verified_yml/trixy_on_trixy/` (8 recipes: `DvdStyler`, `Gnome-disk-utility`, `Mupdf`, `Pdfbooklet`, `Qgis`, `Vlc`, `Xsane`, `Zoom`).
+* **Tests (`tests/test_recipe.py`):** Added `test_verified_yml_recipes_parse_cleanly` to ensure every bundled recipe under `verified_yml/` parses cleanly with `load_recipe_text()`; all 28 `unittest` cases pass.
+
+---
+
+## v1.0.11 (2026-12-19)
+* **Fixed `union: true` source mirror (`src/pydeb2ai/appdir.py`):** Replaced the dead `mikix/deb2snap` `preload.c` URL with a mirror list (`project-portable/libunionpreload` primary, `mikix/deb2snap` fallback) and clearer error reporting when all mirrors fail.
+* **Added 2 verified Debian Trixie recipes (`verified_yml/trixy_on_trixy/` — 15 total):**
+  * `Hexchat.yml`: Native Trixie GTK2 build using `binpatch: true` and `include_debs: [gtk2-engines-pixbuf, libcairo2]` (replacing legacy two-pass `excludedeblist` edits).
+  * `WebHTTrack.yml`: Native Trixie build using `binpatch: true` with portable `xdg-open` browser selection and `wait_for_session` lifecycle fix so the AppImage stays mounted until `htsserver` exits.
+* **Tests (`tests/test_appdir.py`, `tests/test_recipe.py`):** Added offline mirror-fallback test for `build_union_preload()` and updated verified recipe count to 15 (29/29 `unittest` cases passing).
+
+---
+
+## v1.0.12 (2026-12-19)
+* **Consistent `binpatch: true` native POSIX `AppRun` (`src/pydeb2ai/apprun.py`):** `write_apprun()` now selects the native POSIX `/bin/sh` `AppRun` whenever `binpatch=True` (even without `env:` or private library dirs), ensuring `cd "$HERE/usr"` and the host `GDK_PIXBUF_MODULE_FILE` fallback are always applied.
+* **Crisper `.DirIcon` selection (`src/pydeb2ai/appdir.py`):** `ensure_diricon()` now prefers converting a matching `.svg` to a `256x256` PNG when the largest available PNG is smaller than `64x64` (falling back to the PNG if `convert` is unavailable).
+* **Logging symmetry & debug header (`src/pydeb2ai/appdir.py`, `src/pydeb2ai/cli.py`):**
+  * Added `BINPATCH=%s` to the `Options` line in the build debug header.
+  * `delete_blacklisted()` now logs unmatched (no-op) `include_libs:` entries at `DEBUG`, matching `load_excludedeblist()`.
+* **Added verified Forky-on-Trixie recipe (`verified_yml/forky_on_trixy/Qpwgraph.yml` — 16 total):** Qt6 + PipeWire `qpwgraph` 1.0.4 with `bundle_libc: true`.
+* **Packaging & tests:** Enforced `S_IFREG` Unix file-type bits (`0o100755` on `pydeb2ai`, `0o100644` on other files) in release ZIPs; expanded `unittest` suite to 32/32 passing cases.
+
+---
+
+## v1.0.13 (2026-12-19)
+* **Added automatic starter recipe drafter (`src/pydeb2ai/drafter.py`, `src/pydeb2ai/cli.py`):**
+  * New CLI flags: `--draft PKG`, `--dist SUITE`, `--host SUITE` (auto-detected from `/etc/os-release`), and repeatable `--source LINE`.
+  * Queries official Debian APT `Packages.gz`/`Packages.xz` indexes via `AptIndex`, detects transitional wrappers (e.g. `hardinfo` → `hardinfo2`), walks the transitive dependency graph in memory, and emits a schema-validated starter YAML recipe.
+  * Applies verified heuristics for cross-release `bundle_libc: true`, Qt5/Qt6/QtWebEngine `env:` exports, GTK2/GTK3/GTK4/Python3 packages & overrides (filtered against `data/excludedeblist` and `data/excludelist` to avoid no-ops), and Mesa/GnuPG/procps bloat pruning.
+  * Logs progress to `stderr` during `--draft` so `stdout` stays clean YAML for piping/redirection (or writes directly to `-o PATH`).
+* **Documentation & tests:** Documented `--draft` in `manual.md` and `README.md`; added 5 offline unit tests in `tests/test_drafter.py` (37/37 `unittest` cases passing).
+
+---
+
+## v1.0.14 (2026-12-19)
+* **Root `.deb` inspection in `--draft` (`src/pydeb2ai/drafter.py`, `src/pydeb2ai/cli.py`):**
+  * Downloads and extracts the resolved root `.deb` into a temporary directory (skip with `--no-inspect`) and scans ELF binaries (`usr/bin/*`) and app-private `.so` modules for hardcoded `/usr/share/` and `/usr/lib/` paths.
+  * Automatically emits selective `sed -i 's|/usr|././|g' ...` + `cd "$HERE/usr"` under `bundle_libc: true`, or `binpatch: true` for native recipes.
+* **Debug log file for `--draft` (`src/pydeb2ai/cli.py`):** `run_draft()` now writes `./pydeb2ai-draft-<pkg>-<timestamp>.log` by default (honoring `--log` and `--no-log`) with the version/host header, inspection findings, and drafted YAML.
+* **SVG `.DirIcon` fallback without ImageMagick (`src/pydeb2ai/appdir.py`):** `ensure_diricon()` now falls back from `convert` to `rsvg-convert -w 256 -h 256`, and finally copies `<icon_name>.svg` directly to the AppDir root when no PNG converter is installed.
+* **Added verified Forky-on-Trixie recipe #17 (`verified_yml/forky_on_trixy/Hardinfo2.yml`):** `hardinfo2` 2.3.1 with `bundle_libc: true` and selective `/usr` relocation.
+* **Tests:** Added unit tests for SVG `.DirIcon` fallbacks (`tests/test_appdir.py`) and root `.deb` inspection (`tests/test_drafter.py`); all 39/39 `unittest` cases pass.
+
+---
+
+## v1.0.15 (2026-12-20)
+* **Auto-exclude `pkexec` and `polkitd` in `--draft` (`src/pydeb2ai/drafter.py`):**
+  * Automatically adds `pkexec` and `polkitd` to `exclude:` when present in the transitive dependency tree (since setuid bits are stripped inside SquashFS AppImages, avoiding unnecessary PAM/polkitd bundling).
+  * Emits a `# Note` header hint advising users to launch `pkexec`-dependent AppImages with `sudo -E` when root privileges are required.
+* **Added 4 verified Trixie-on-Trixie recipes (21 total — 14 Trixie-on-Trixie, 7 Forky-on-Trixie):**
+  * `verified_yml/trixy_on_trixy/Bluefish.yml` (`bluefish` 2.2.17, zero-edit `--draft` build)
+  * `verified_yml/trixy_on_trixy/Sigil.yml` (`sigil` 2.4.2, Qt6 + QtWebEngine + Python plugin runner verified, zero-edit `--draft` build)
+  * `verified_yml/trixy_on_trixy/Mumble.yml` (`mumble` 1.5.735, Qt5 + positional audio plugins, zero-edit `--draft` build)
+  * `verified_yml/trixy_on_trixy/Grub-customizer.yml` (`grub-customizer` 5.2.5, GTK3 + `pkexec`/`polkitd` excluded, verified with `sudo -E`)
+* **Tests:** Added unit test for `pkexec`/`polkitd` auto-exclusion and `sudo -E` note in `tests/test_drafter.py` and updated `tests/test_recipe.py` to validate all 21 `verified_yml/` recipes (**40/40** `unittest` cases passing).
+
+---
+
+## v1.0.16 (2026-12-20)
+* **Prefixed `.desktop` matching & fallback root copy (`src/pydeb2ai/appdir.py`):**
+  * `copy_desktop_files()` now falls back to matching `<lowerapp>-*.desktop` (e.g. `uget-gtk.desktop` for `app: uget`) when no `*<lowerapp>.desktop` file exists.
+  * `normalize_and_validate_desktop()` now copies any fallback `.desktop` file found under `usr/share/applications/` into the AppDir root so `appimagetool` never aborts with `Desktop file not found`.
+* **Captured `appimagetool` output in debug logs (`src/pydeb2ai/packager.py`):** `build_type2_appimage()` now captures `appimagetool` stdout/stderr and logs it at `ERROR` on failure (and `DEBUG` on success).
+* **Added 2 verified recipes (23 total — 15 Trixie-on-Trixie, 8 Forky-on-Trixie):**
+  * `verified_yml/trixy_on_trixy/Qdirstat.yml` (`qdirstat` 1.9, Qt5, zero-edit `--draft` build)
+  * `verified_yml/forky_on_trixy/Uget.yml` (`uget` 2.2.3, Forky-on-Trixie GTK3 + `bundle_libc: true` + selective `/usr` relocation, zero-edit `--draft` build)
+* **Tests:** Added unit test for prefixed `.desktop` matching and fallback root copy in `tests/test_appdir.py` and updated `tests/test_recipe.py` to validate all 23 `verified_yml/` recipes (**41/41** `unittest` cases passing).
+
+---
+
+## v1.0.17 (2026-12-20)
+* **Preserve `gstreamer-1.0/` plugin directory (`src/pydeb2ai/appdir.py`):** `flatten_aux_lib_dirs()` no longer flattens `usr/lib/x86_64-linux-gnu/gstreamer-1.0/` into `usr/lib/x86_64-linux-gnu/`. Keeping GStreamer plugins in their own directory allows `GST_PLUGIN_SYSTEM_PATH_1_0` to point cleanly at `$HERE/usr/lib/x86_64-linux-gnu/gstreamer-1.0` without `gst-plugin-scanner` scanning unrelated `.so` files (e.g., `libao`/`libcaca` plugins).
+* **Added 1 verified Trixie-on-Trixie recipe (24 total — 16 Trixie-on-Trixie, 8 Forky-on-Trixie):**
+  * `verified_yml/trixy_on_trixy/Brasero.yml` (`brasero` 3.12.3, native Trixie with `cdrdao`, `dvd+rw-tools`, `vcdimager`, `gstreamer1.0-plugins-base`, and `gstreamer1.0-plugins-good` including `rganalysis`/`rgvolume`).
+* **Tests:** Added `test_flatten_aux_lib_dirs_preserves_gstreamer` in `tests/test_appdir.py` and updated `tests/test_recipe.py` to validate all 24 `verified_yml/` recipes (**42/42** `unittest` cases passing).
+
+---
+
+## v1.0.18 (2026-12-20)
+* **Live `mksquashfs` progress bar & compact `appimagetool` logs (`src/pydeb2ai/packager.py`):** Added `_run_appimagetool()` using a `pty` on interactive TTYs so `mksquashfs` renders its live in-place progress bar in the terminal while still capturing full output for the log file. Added `_filter_appimagetool_debug_lines()` to collapse `\r` progress frames and strip verbose `curl -v` TLS/HTTP handshake lines on successful builds (full unfiltered output is still logged at `ERROR` level on failure).
+* **Cross-release `glibc` mismatch safety warning (`src/pydeb2ai/packager.py`, `src/pydeb2ai/cli.py`):** Added `parse_host_glibc_version()` and `warn_if_glibc_mismatch()`. When `bundle_libc: false` and the AppDir requires a newer `GLIBC_2.x` symbol than the host, `pydeb2ai` now emits a clear build-time `WARNING` recommending `bundle_libc: true`.
+* **Strip relative `Icon=` extensions before desktop validation (`src/pydeb2ai/appdir.py`):** `fix_desktop_file()` now removes `.png`/`.svgz`/`.svg`/`.xpm` suffixes from relative `Icon=` keys before running `desktop-file-validate`, preventing future-fatal validation errors on third-party `/opt` `.deb`s (such as `Weasis`).
+* **Try `Packages.xz` before `Packages.gz` (`src/pydeb2ai/apt.py`):** Reordered `AptIndex.fetch_index_dir()` candidates to `Packages.xz` -> `Packages.gz` -> `Packages`, eliminating 12–16 noisy HTTP 404 round-trips per build against Debian `security`, `updates`, and `backports`.
+* **GStreamer plugin awareness in `--draft` (`src/pydeb2ai/drafter.py`):** When a drafted package depends on `gstreamer1.0-plugins-*`, `--draft` now automatically adds those packages to `packages:` and `include_debs:` and emits `GST_PLUGIN_SYSTEM_PATH_1_0`, `GST_PLUGIN_SCANNER_1_0`, and `GST_REGISTRY_1_0` under `env:`.
+* **Added 3 verified recipes (27 total — 18 Trixie-on-Trixie, 9 Forky-on-Trixie):**
+  * `verified_yml/forky_on_trixy/Htmldoc.yml` (`htmldoc` 1.9.25, `bundle_libc: true`, GUI + built-in Help viewer + CLI)
+  * `verified_yml/trixy_on_trixy/Grsync.yml` (`grsync` 1.3.1, native Trixie, `binpatch: true`)
+  * `verified_yml/trixy_on_trixy/Weasis.yml` (`weasis` 4.8.1, local `.deb` + `/opt` relocation)
+* **Docs & Tests:** Updated `README.md`, `manual.md`, `examples/example.yml`, and added unit tests covering `Icon=` extension stripping, `glibc` mismatch warnings, `appimagetool` log filtering, GStreamer `--draft` output, and all 27 `verified_yml/` recipes (**45/45** `unittest` cases passing).
+
+---
+
+## v1.0.19 (2026-12-20)
+* **Fix live `mksquashfs` progress bar PTY window size (`src/pydeb2ai/packager.py`):** Set `TIOCSWINSZ` on `slave_fd` via `fcntl.ioctl()` using `shutil.get_terminal_size(fallback=(80, 24))` right after `pty.openpty()` in `_run_appimagetool()`. Previously, `pty.openpty()` defaulted to `0x0` columns, causing `mksquashfs` to suppress its progress bar.
+* **Cross-release GTK4 Wayland ABI override in `--draft` (`src/pydeb2ai/drafter.py`):** When `bundle_libc: true` and `has_gtk4` is detected, `--draft` now automatically adds `libwayland-client.so.0` to `include_libs:` so GTK 4.24+ builds (e.g. Debian Forky / Ubuntu Stonking) do not fail with `undefined symbol: wl_fixes_interface` against older host `libwayland-client.so.0`.
+* **Added 1 verified Ubuntu cross-release recipe (28 total — 18 Trixie-on-Trixie, 9 Forky-on-Trixie, 1 Stonking-on-Trixie):**
+  * `verified_yml/stonking_on_trixy/Geeqie-stonking.yml` (`geeqie` 3.1 from Ubuntu 26.10 Stonking Stingray, `glibc 2.44`, GTK 4.24.1, `bundle_libc: true`, `libwayland-client.so.0` override).
+* **Docs & Tests:** Updated `README.md`, `manual.md`, `examples/example.yml`, `tests/test_recipe.py` (28 verified recipes), and added a unit test in `tests/test_drafter.py` verifying `libwayland-client.so.0` inclusion for cross-release GTK4 drafts.
+
+---
+
+## v1.0.20 (2026-12-20)
+* **Ubuntu suite support in `--draft` (`src/pydeb2ai/drafter.py`, `src/pydeb2ai/cli.py`):** Added `UBUNTU_SUITE_RANK` (`focal`, `jammy`, `noble`, `oracular`, `plucky`, `questing`, `resolute`, `stonking`) to `drafter.py`. Updated `needs_bundle_libc()` to compare Ubuntu suites when both host and target are Ubuntu and automatically enable `bundle_libc: true` for cross-distro builds (e.g. Ubuntu `stonking` on Debian `trixie`). Updated `default_sources_for_dist()` to emit Ubuntu `archive.ubuntu.com` / `security.ubuntu.com` lines for `amd64`/`i386` (and `ports.ubuntu.com/ubuntu-ports` for `arm64`/`armhf`).
+* **Added 1 verified Ubuntu Stonking recipe (29 total — 18 Trixie-on-Trixie, 9 Forky-on-Trixie, 2 Stonking-on-Trixie):**
+  * `verified_yml/stonking_on_trixy/Pdfarranger-stonking.yml` (`pdfarranger` 1.13.0, Python 3.14 `--argv0` shim, `glycin` `bwrap` shim, `glibc 2.44`, `libwayland-client.so.0` override, trimmed no-op `include_debs`).
+* **Docs & Tests:** Updated `README.md`, `manual.md`, `examples/example.yml`, `tests/test_recipe.py` (29 verified recipes), and added unit tests in `tests/test_drafter.py` covering Ubuntu suite ranking, cross-distro `bundle_libc` detection, and Ubuntu `amd64`/`arm64` APT source generation.

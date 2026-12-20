@@ -1,0 +1,17 @@
+app: htmldoc
+bundle_libc: true
+
+env:
+  HTMLDOC_DATA: "$HERE/usr/share/htmldoc"
+  HTMLDOC_HELP: "$HERE/usr/share/doc/htmldoc"
+
+ingredients:
+  dist: forky
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+  packages:
+    - htmldoc
+
+script:
+  - find usr/share/doc -mindepth 1 -maxdepth 1 ! -name htmldoc -exec rm -rf {} +
+  - rm -rf usr/share/man usr/share/info usr/share/lintian usr/share/bug
