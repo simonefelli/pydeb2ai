@@ -143,6 +143,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--arch", default=os.environ.get("ARCH") or None, help="Target architecture override (e.g. x86_64, aarch64)")
     p.add_argument("-o", "--output", dest="output", default=None, help="Override output AppImage file path or directory (e.g. ./mypath/MyApp.AppImage)")
+    p.add_argument(
+        "--runtime",
+        choices=("appimagetool", "uruntime"),
+        default=None,
+        help="Packaging runtime backend: appimagetool (SquashFS, default) or uruntime (DwarFS)",
+    )
+    p.add_argument(
+        "--dwarfs",
+        action="store_true",
+        help="Shorthand for --runtime uruntime (pack AppImage with DwarFS via uruntime)",
+    )
     p.add_argument("--log", dest="log_file", default=os.environ.get("PYDEB2AI_LOG") or None, help="Write debug log to FILE")
     p.add_argument("--no-log", action="store_true", help="Disable writing a debug log file")
     p.add_argument("--dry-run", action="store_true", help="Validate recipe and resolve dependencies without downloading/packaging")
@@ -199,12 +210,14 @@ def run_build(args: argparse.Namespace) -> int:
     log.info("Kernel      : %s", " ".join(platform.uname()[:3]))
     host_glibc = _detect_host_glibc()
     log.info("Host glibc  : %s", host_glibc)
+    effective_runtime = "uruntime" if args.dwarfs else (args.runtime or recipe.runtime or "appimagetool")
     log.info(
-        "Options     : APP=%s BUNDLE_LIBC=%s BINPATCH=%s UNION=%s ARCH=%s(%s) DRY_RUN=%s",
+        "Options     : APP=%s BUNDLE_LIBC=%s BINPATCH=%s UNION=%s RUNTIME=%s ARCH=%s(%s) DRY_RUN=%s",
         recipe.app,
         bundle_libc,
         recipe.binpatch,
         recipe.union,
+        effective_runtime,
         system_arch,
         deb_arch,
         args.dry_run,
@@ -390,6 +403,7 @@ def run_build(args: argparse.Namespace) -> int:
             output_file=resolved_out_file,
             bundle_libc=bundle_libc,
             host_glibc=host_glibc,
+            runtime=effective_runtime,
         )
 
         log.info("============================================================")

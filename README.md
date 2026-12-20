@@ -19,7 +19,7 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
   * Tracks active `.deb`s in a deduplicated set so stale cached `.deb`s never leak into fresh AppDirs.
 * **Opt-in `glibc` bundling (`--bundle-libc` / `bundle_libc: true`):** Generates a loader-aware POSIX `/bin/sh` `AppRun` using `ld-linux --library-path` plus automated `glycin` `bwrap`, `python3` `--argv0`, and `QtWebEngineProcess` shims (enabling Debian Forky apps to run on Debian Trixie).
 * **Declarative `env:` & private library auto-detection:** Optional top-level `env:` key injects environment variables into generated POSIX `/bin/sh` `AppRun` scripts, while `detect_private_lib_dirs()` automatically adds package-private shared-library directories (e.g. `usr/lib/x86_64-linux-gnu/font-manager`) to `LIB_PATH` / `LD_LIBRARY_PATH`.
-* **Custom output path override:** Override the output directory or exact AppImage filename via `-o` / `--output PATH` on the CLI or `output:` in the recipe.
+* **Custom output path & runtime backend:** Override the output path via `-o` / `--output PATH` or `output:` in the recipe, and optionally switch from the default `appimagetool` (SquashFS) backend to **`--runtime uruntime` / `--dwarfs`** (or `runtime: uruntime` in YAML) for DwarFS compression and automatic FUSE-less fallback.
 * **Automated AppDir polish & safety checks:** Compiles GLib schemas and MIME databases, preserves isolated `gstreamer-1.0/` plugin directories, builds relocatable `gdk-pixbuf` `loaders.cache`, normalizes `.desktop` files (CRLF stripping, invalid `Version=` removal, relative `Icon=` extension stripping, trailing semicolons, `Exec=` path cleanup), resolves `.DirIcon` PNG/SVG fallbacks, warns at build time if the AppDir requires a newer `glibc` than the host without `bundle_libc: true`, and streams live `mksquashfs` progress bars during `appimagetool` packaging.
 * **Structured logging & recipe drafting (`--draft`):** Prints concise `INFO` output (plus live `mksquashfs` progress) to the terminal, writes compact `DEBUG` traces (filtering noisy `curl` TLS headers on success while keeping full logs on failure) to `./pydeb2ai-<recipe>-<timestamp>.log`, and includes a `--draft` generator with automatic GTK/Qt/Python/GStreamer/PipeWire detection.
 
@@ -32,6 +32,10 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
 * `dpkg-deb` (or `ar` + `tar` + `zstd`)
 * `desktop-file-validate` (`desktop-file-utils`)
 * Optional: `convert` (`imagemagick`, for SVG-to-PNG `.DirIcon` fallback), `glib-compile-schemas`, `update-mime-database`, `gcc` (only for legacy `union: true` recipes)
+
+### Running Built AppImages (FUSE 3 & FUSE-less Fallback)
+* **Default (`appimagetool` / SquashFS):** Uses the modern `AppImage/type2-runtime`, which works natively with **`fuse3`** (`fusermount3`) on Debian Trixie, Ubuntu 24.04+, and other modern distros—**legacy `libfuse2` is not required**. On hosts without FUSE, pass `--appimage-extract-and-run` (or set `APPIMAGE_EXTRACT_AND_RUN=1`).
+* **Optional (`--runtime uruntime` / `--dwarfs`):** Packs the AppDir with **DwarFS** (often noticeably smaller on 50 MB+ Qt6/GTK4 bundles) using [`VHSgunzo/uruntime`](https://github.com/VHSgunzo/uruntime), which mounts via FUSE when available and automatically falls back to extraction with cleanup when FUSE is absent.
 
 ### Usage
 ```bash
@@ -53,6 +57,9 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
 
 # Bundle target glibc (e.g. Debian Forky app on Debian Trixie host)
 ./pydeb2ai --bundle-libc ./Pdfarranger.yml
+
+# Pack with DwarFS via uruntime (smaller on large bundles + automatic FUSE-less fallback)
+./pydeb2ai --dwarfs ./Sigil.yml
 
 # Check version or all CLI options
 ./pydeb2ai --version

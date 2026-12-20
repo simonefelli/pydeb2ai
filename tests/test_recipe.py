@@ -126,5 +126,25 @@ script:
             self.assertTrue(recipe.app, f"Missing app in {yml}")
 
 
+
+    def test_runtime_key_and_cli_flags(self):
+        from pydeb2ai.cli import build_parser
+
+        r_default = load_recipe_text("app: demo\ningredients:\n  dist: trixie\n")
+        self.assertEqual(r_default.runtime, "")
+
+        r_uruntime = load_recipe_text("app: demo\nruntime: uruntime\ningredients:\n  dist: trixie\n")
+        self.assertEqual(r_uruntime.runtime, "uruntime")
+
+        with self.assertRaises(RecipeError):
+            load_recipe_text("app: demo\nruntime: invalid_backend\ningredients:\n  dist: trixie\n")
+
+        parser = build_parser()
+        args_dwarfs = parser.parse_args(["--dwarfs", "Sigil.yml"])
+        self.assertTrue(args_dwarfs.dwarfs)
+        args_rt = parser.parse_args(["--runtime", "uruntime", "Sigil.yml"])
+        self.assertEqual(args_rt.runtime, "uruntime")
+
+
 if __name__ == "__main__":
     unittest.main()

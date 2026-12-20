@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.20`  
+**Version:** `1.0.22`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.20.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.22.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -54,6 +54,10 @@ The launcher script `./pydeb2ai` is executable (`0755`) and automatically adds `
 | `python3` (3.9+) | `python3` | Runs `pydeb2ai` |
 | `dpkg-deb` | `dpkg` | Reads `.deb` control metadata and extracts archives |
 | `desktop-file-validate` | `desktop-file-utils` | Validates `.desktop` files before packaging |
+
+### Running Built AppImages (FUSE Requirements)
+* **Default (`appimagetool` / SquashFS):** Built AppImages embed `AppImage/type2-runtime`, which uses **`fuse3`** (`fusermount3`) natively on modern Linux distributions (Debian Trixie, Ubuntu 24.04+, etc.)—**legacy FUSE 2 (`libfuse2` / `libfuse2t64`) is not required**. On systems without FUSE, run with `--appimage-extract-and-run` or `APPIMAGE_EXTRACT_AND_RUN=1`.
+* **Optional (`--runtime uruntime` / `--dwarfs`):** Built AppImages embed `VHSgunzo/uruntime` with a **DwarFS** filesystem (`zstd` level 19). `uruntime` uses FUSE when available and automatically falls back to extraction (with post-exit cleanup) when FUSE is unavailable, requiring no FUSE package on target systems. Because `uruntime` adds a few MiB of runtime overhead compared to `type2-runtime` (~944 KiB), DwarFS is most beneficial on medium-to-large bundles (50 MB+, such as Qt6/WebEngine or GTK4 apps).
 
 ### Optional Host Tools
 | Tool | Debian Package | Purpose |
@@ -76,6 +80,8 @@ pydeb2ai [OPTIONS] RECIPE
 | Flag | Environment Variable | Description |
 | :--- | :--- | :--- |
 | `RECIPE` | — | Path to a local YAML recipe file (e.g. `Qgis.yml`). |
+| `--runtime NAME` | — | Packaging runtime backend: `appimagetool` (SquashFS, default) or `uruntime` (DwarFS). Overrides recipe `runtime:`. |
+| `--dwarfs` | — | Shorthand for `--runtime uruntime` (pack AppImage with DwarFS via `uruntime`). |
 | `-o PATH`, `--output PATH` | — | Override the output AppImage file path or directory. Takes precedence over recipe `output:`. |
 | `--bundle-libc` | `BUNDLE_LIBC=true` | Force `bundle_libc: true` mode (bundles target `glibc` + `ld-linux` and generates a loader-aware `AppRun`). |
 | `--arch ARCH` | `ARCH=x86_64` | Override target architecture (`x86_64`, `aarch64`, `i686`, `armv7l`). Defaults to host `platform.machine()`. |
@@ -89,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.20` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.22` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -131,6 +137,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `app` | string *(required)* | — | Application name. Used for the build directory (`./<app>/`), AppDir (`./<app>/<app>.AppDir`), and default package name. |
 | `lowerapp` | string | `app.lower()` | Lowercase identifier used to match `.deb` version, `.desktop`, and icon files. |
 | `bundle_libc` | bool | `false` | Bundle target `libc6` / `ld-linux` and generate a loader-aware `AppRun`. |
+| `runtime` | string | `appimagetool` | Optional packaging backend: `appimagetool` (SquashFS, default) or `uruntime` (DwarFS via `VHSgunzo/uruntime`). Overridden by `--runtime` / `--dwarfs`. |
 | `output` | string | `""` | Default output file path or directory (overridden by CLI `-o` / `--output`). |
 | `env` | mapping | `{}` | Declarative environment variables exported in the generated POSIX `/bin/sh` `AppRun`. `$HERE` is expanded at runtime to the mounted AppDir path. |
 | `ingredients` | mapping | `{}` | Package sources, target packages, local `.deb`s, exclusions, and overrides. |

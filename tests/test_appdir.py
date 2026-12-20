@@ -318,5 +318,78 @@ class TestAppDir(unittest.TestCase):
         self.assertEqual(filtered, ["Desktop file: app.desktop", "[=======|] 100/100 100%", "Success"])
 
 
+
+    def test_uruntime_dwarfs_packaging_command_and_output(self):
+        from unittest import mock
+        from pydeb2ai.packager import _extract_desktop_app_name, build_type2_appimage
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            appdir = root / "sigil.AppDir"
+            appdir.mkdir()
+            (appdir / "sigil.desktop").write_text("[Desktop Entry]\nName=Sigil Editor\n", encoding="utf-8")
+            work_dir = root / "work"
+            work_dir.mkdir()
+            out_dir = root / "out"
+            cache_dir = root / "cache"
+            cache_dir.mkdir()
+
+            self.assertEqual(_extract_desktop_app_name(appdir), "Sigil_Editor")
+
+            fake_builder = cache_dir / "uruntime-appimage-dwarfs-x86_64"
+            fake_lite = cache_dir / "uruntime-appimage-dwarfs-lite-x86_64"
+            fake_builder.write_bytes(b"#!/bin/sh\n")
+            fake_lite.write_bytes(b"LITE")
+            fake_builder.chmod(0o755)
+            fake_lite.chmod(0o755)
+
+            seen_cmd = []
+
+            def fake_run(cmd, cwd, env):
+                seen_cmd.extend(cmd)
+                out_idx = cmd.index("-o") + 1
+                Path(cmd[out_idx]).write_bytes(b"DWARFS_APPIMAGE")
+                return 0, "100% [====] done\n"
+
+            with mock.patch("pydeb2ai.packager._run_appimagetool", side_effect=fake_run):
+                moved = build_type2_appimage(
+                    appdir=appdir,
+                    work_dir=work_dir,
+                    out_dir=out_dir,
+                    version="2.4.2",
+                    system_arch="x86_64",
+                    cache_dir=cache_dir,
+                    runtime="uruntime",
+                )
+
+            self.assertEqual(len(moved), 1)
+            self.assertEqual(moved[0].name, "Sigil_Editor-2.4.2-x86_64.AppImage")
+            self.assertTrue(moved[0].is_file())
+            self.assertIn("--appimage-mkdwarfs", seen_cmd)
+            self.assertIn(str(fake_lite), seen_cmd)
+
+
+
+    def test_dwarfs_progress_and_ansi_log_filtering(self):
+        from pydeb2ai.packager import _PROGRESS_RE, _filter_appimagetool_debug_lines
+
+        self.assertIsNotNone(_PROGRESS_RE.search("============================================= 84% /"))
+        raw = (
+            "\x1b[1;36m----------------------------------------\x1b[K\n"
+            "\x1b[AI 22:34:52.397583 scanning \"/tmp/sigil.AppDir\"\x1b[K\n"
+            "\x1b[AI 22:34:52.397583 scanning \"/tmp/sigil.AppDir\"\x1b[K\n"
+            "============================================= 84% /\n"
+            "\x1b[AI 22:35:33.853170 filesystem created without errors [41.45s]\x1b[K\n"
+        )
+        filtered = _filter_appimagetool_debug_lines(raw)
+        self.assertEqual(
+            filtered,
+            [
+                'I 22:34:52.397583 scanning "/tmp/sigil.AppDir"',
+                "I 22:35:33.853170 filesystem created without errors [41.45s]",
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

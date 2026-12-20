@@ -18,6 +18,7 @@ ingredients:
   packages:
     - sigil
     - qt6-svg-plugins
+    - hunspell-en-us
   exclude:
     - mesa-libgallium
     - libegl-mesa0

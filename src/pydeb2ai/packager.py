@@ -29,7 +29,8 @@ log = logging.getLogger("pydeb2ai.packager")
 _GLIBC_RE = re.compile(rb"GLIBC_(2\.[0-9]+(?:\.[0-9]+)?)")
 _HOST_GLIBC_RE = re.compile(r"\b(2\.[0-9]+(?:\.[0-9]+)?)\b")
 _SO_RE = re.compile(r"\.so(?:\.|$)")
-_PROGRESS_RE = re.compile(r"\[=+[-\\|/]\s*\]\s*\d+/\d+\s+\d+%")
+_ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^]*)")
+_PROGRESS_RE = re.compile(r"(?:\[=+[-\\|/]\s*\]\s*\d+/\d+\s+\d+%|\b\d+%\s*\[|creating filesystem|\[#[+-= ]*\]\s*\d+%|={4,}\s*\d+%\s*[-\\|/]?)" )
 
 
 def extract_version_from_deb_name(deb_name: str) -> str:
@@ -168,16 +169,35 @@ def _human_size(num_bytes: int) -> str:
     return f"{num_bytes}B"
 
 
+def _strip_ansi(text: str) -> str:
+    """Remove ANSI CSI/OSC escape sequences and terminal clear-line codes."""
+    return _ANSI_RE.sub("", text)
+
+
 def _filter_appimagetool_debug_lines(raw_output: str) -> List[str]:
-    """Collapse \r progress overwrites and drop verbose curl TLS/HTTP trace lines on success."""
+    """Collapse \r/ANSI progress frames and drop verbose curl TLS or mkdwarfs TUI noise."""
     cleaned: List[str] = []
+    last_dwarfs_milestone = ""
     for raw_line in raw_output.replace("\r\n", "\n").split("\n"):
-        line = raw_line.rsplit("\r", 1)[-1].rstrip()
+        seg = raw_line.rsplit("\r", 1)[-1]
+        line = _strip_ansi(seg).strip()
         if not line:
             continue
         if line.startswith(("* ", "> ", "< ", "libcurl's default CA", "Using CA bundle file")):
             continue
-        cleaned.append(line)
+        # Filter noisy mkdwarfs full-screen TUI box frames while keeping milestone lines
+        if (
+            line.startswith(("---", "dirs,", "original size:", "scanned:", "saved by deduplication:", "filesystem:", "compressed filesystem:", "[scanning]", "[compressing]"))
+            or re.match(r"^=+\s*\d+%\s*[-\\|/]?$", line)
+        ):
+            continue
+        if re.match(r"^[IWE]\s+\d{2}:\d{2}:\d{2}\.\d+\s+", line):
+            if line != last_dwarfs_milestone:
+                cleaned.append(line)
+                last_dwarfs_milestone = line
+            continue
+        if not cleaned or cleaned[-1] != line:
+            cleaned.append(line)
     return cleaned
 
 
@@ -236,12 +256,14 @@ def _run_appimagetool(
             parts = re.split(r"[\r\n]", text)
             pending = parts[-1]
             for seg in parts[:-1]:
-                if _PROGRESS_RE.search(seg):
-                    sys.stdout.write(f"\r{seg.strip()}")
+                clean_seg = _strip_ansi(seg).strip()
+                if _PROGRESS_RE.search(clean_seg):
+                    sys.stdout.write(f"\r{clean_seg}")
                     sys.stdout.flush()
                     saw_progress = True
-            if _PROGRESS_RE.search(pending):
-                sys.stdout.write(f"\r{pending.strip()}")
+            clean_pending = _strip_ansi(pending).strip()
+            if _PROGRESS_RE.search(clean_pending):
+                sys.stdout.write(f"\r{clean_pending}")
                 sys.stdout.flush()
                 saw_progress = True
 
@@ -275,7 +297,53 @@ def resolve_output_target(
     return resolved.parent, resolved
 
 
-def build_type2_appimage(
+
+def ensure_uruntime_tools(
+    work_dir: Path, system_arch: str, cache_dir: Path
+) -> Tuple[Path, Path]:
+    """Return (builder_path, lite_header_path) for VHSgunzo/uruntime DwarFS packaging."""
+    def _ensure_bin(filename: str) -> Path:
+        in_path = shutil.which(filename)
+        if in_path:
+            return Path(in_path)
+        local_bin = work_dir / filename
+        if local_bin.is_file() and os.access(local_bin, os.X_OK):
+            return local_bin.resolve()
+        cached_bin = cache_dir / filename
+        if cached_bin.is_file() and os.access(cached_bin, os.X_OK):
+            log.debug("Using cached uruntime binary: %s", cached_bin)
+            return cached_bin.resolve()
+        url = f"https://github.com/VHSgunzo/uruntime/releases/latest/download/{filename}"
+        log.info("Downloading %s (%s)...", filename, url)
+        download_file(url, cached_bin)
+        os.chmod(cached_bin, 0o755)
+        return cached_bin.resolve()
+
+    builder = _ensure_bin(f"uruntime-appimage-dwarfs-{system_arch}")
+    lite_header = _ensure_bin(f"uruntime-appimage-dwarfs-lite-{system_arch}")
+    return builder, lite_header
+
+
+def _extract_desktop_app_name(appdir: Path) -> str:
+    """Extract AppImage base name from root .desktop Name= (spaces -> '_')."""
+    for desktop in sorted(appdir.glob("*.desktop")):
+        if not desktop.is_file():
+            continue
+        try:
+            for line in desktop.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("Name="):
+                    val = line.split("=", 1)[1].strip()
+                    if val:
+                        return re.sub(r"\s+", "_", val)
+        except OSError:
+            continue
+    base = appdir.name
+    if base.endswith(".AppDir"):
+        base = base[: -len(".AppDir")]
+    return re.sub(r"\s+", "_", base or "App")
+
+
+def build_uruntime_dwarfs_appimage(
     appdir: Path,
     work_dir: Path,
     out_dir: Path,
@@ -287,7 +355,112 @@ def build_type2_appimage(
     bundle_libc: bool = False,
     host_glibc: str = "",
 ) -> List[Path]:
-    """Package appdir into a Type 2 AppImage and move artifacts to out_dir."""
+    """Package appdir into a DwarFS AppImage using VHSgunzo/uruntime."""
+    builder, lite_header = ensure_uruntime_tools(work_dir, system_arch, cache_dir)
+    env = os.environ.copy()
+
+    glibc_ver = detect_glibc_needed(appdir)
+    warn_if_glibc_mismatch(glibc_ver, host_glibc, bundle_libc)
+
+    if "NO_GLIBC_VERSION" in env:
+        version_expanded = version
+    else:
+        version_expanded = f"{version}.glibc{glibc_ver}" if glibc_ver else version
+
+    app_name = _extract_desktop_app_name(appdir)
+    default_name = f"{app_name}-{version_expanded}-{system_arch}.AppImage"
+    tmp_artifact = work_dir / default_name
+
+    log.info("Packaging DwarFS AppImage via uruntime (VERSION=%s)...", version_expanded)
+    cmd = [
+        str(builder),
+        "--appimage-mkdwarfs",
+        "-f",
+        "--set-owner",
+        "0",
+        "--set-group",
+        "0",
+        "--no-history",
+        "--no-create-timestamp",
+        "--header",
+        str(lite_header),
+        "-i",
+        str(appdir),
+        "-o",
+        str(tmp_artifact),
+        "--compression",
+        "zstd:level=19",
+        "-S20",
+        "-B9",
+    ]
+    rc, raw_output = _run_appimagetool(cmd, cwd=work_dir, env=env)
+    if rc != 0:
+        if raw_output.strip():
+            for line in raw_output.replace("\r\n", "\n").splitlines():
+                if line.strip():
+                    log.error("[uruntime] %s", line.rstrip())
+        raise RuntimeError(f"uruntime --appimage-mkdwarfs failed with exit code {rc}")
+    if raw_output.strip():
+        for line in _filter_appimagetool_debug_lines(raw_output):
+            log.debug("[uruntime] %s", line)
+
+    os.chmod(tmp_artifact, 0o755)
+
+    if updateinformation:
+        upd_env = env.copy()
+        upd_env["TARGET_APPIMAGE"] = str(tmp_artifact)
+        res = subprocess.run(
+            [str(builder), "--appimage-addupdinfo", updateinformation],
+            cwd=str(work_dir),
+            env=upd_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            log.warning(
+                "uruntime --appimage-addupdinfo failed (exit code %d): %s",
+                res.returncode,
+                (res.stderr or res.stdout).strip(),
+            )
+        else:
+            log.debug("Embedded updateinformation into uruntime DwarFS AppImage")
+
+    target_dir = output_file.parent if output_file is not None else out_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+    dest = output_file if output_file is not None else (target_dir / default_name)
+    shutil.move(str(tmp_artifact), str(dest))
+    log.info("Output: %s (%s)", dest, _human_size(dest.stat().st_size))
+    return [dest]
+
+
+def build_type2_appimage(
+    appdir: Path,
+    work_dir: Path,
+    out_dir: Path,
+    version: str,
+    system_arch: str,
+    cache_dir: Path,
+    updateinformation: str = "",
+    output_file: Optional[Path] = None,
+    bundle_libc: bool = False,
+    host_glibc: str = "",
+    runtime: str = "appimagetool",
+) -> List[Path]:
+    """Package appdir into a Type 2 AppImage (appimagetool SquashFS or uruntime DwarFS)."""
+    if runtime == "uruntime":
+        return build_uruntime_dwarfs_appimage(
+            appdir=appdir,
+            work_dir=work_dir,
+            out_dir=out_dir,
+            version=version,
+            system_arch=system_arch,
+            cache_dir=cache_dir,
+            updateinformation=updateinformation,
+            output_file=output_file,
+            bundle_libc=bundle_libc,
+            host_glibc=host_glibc,
+        )
     tool = ensure_appimagetool(work_dir, system_arch, cache_dir)
     env = os.environ.copy()
     if _in_docker() or not Path("/dev/fuse").exists():

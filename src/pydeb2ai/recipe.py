@@ -39,6 +39,7 @@ VALID_TOP_KEYS = {
     "enable_di",
     "updateinformation",
     "output",
+    "runtime",
     "ingredients",
     "env",
     "script",
@@ -46,6 +47,8 @@ VALID_TOP_KEYS = {
     "include_debs",
     "include_libs",
 }
+
+VALID_RUNTIMES = ("appimagetool", "uruntime")
 
 VALID_INGREDIENTS_KEYS = {
     "dist",
@@ -365,6 +368,7 @@ class Recipe:
     enable_di: bool = False
     updateinformation: str = ""
     output: str = ""
+    runtime: str = ""
     ingredients: Ingredients = field(default_factory=Ingredients)
     env: Dict[str, str] = field(default_factory=dict)
     script: List[str] = field(default_factory=list)
@@ -439,6 +443,13 @@ def load_recipe_text(
         post_script=_as_script_lines(ing_raw.get("post_script")),
     )
 
+    runtime = str(data.get("runtime") or "").strip().lower()
+    if runtime and runtime not in VALID_RUNTIMES:
+        lineno = line_map.get(("runtime",), "?")
+        raise RecipeError(
+            f"Line {lineno}: Invalid runtime '{runtime}' (expected one of: {', '.join(VALID_RUNTIMES)})."
+        )
+
     return Recipe(
         app=app,
         lowerapp=lowerapp,
@@ -448,6 +459,7 @@ def load_recipe_text(
         enable_di=_parse_bool(data.get("enable_di")),
         updateinformation=str(data.get("updateinformation") or "").strip(),
         output=str(data.get("output") or "").strip(),
+        runtime=runtime,
         ingredients=ingredients,
         env=env,
         script=_as_script_lines(data.get("script")),

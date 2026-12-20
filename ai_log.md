@@ -227,3 +227,20 @@
 * **Added 1 verified Ubuntu Stonking recipe (29 total — 18 Trixie-on-Trixie, 9 Forky-on-Trixie, 2 Stonking-on-Trixie):**
   * `verified_yml/stonking_on_trixy/Pdfarranger-stonking.yml` (`pdfarranger` 1.13.0, Python 3.14 `--argv0` shim, `glycin` `bwrap` shim, `glibc 2.44`, `libwayland-client.so.0` override, trimmed no-op `include_debs`).
 * **Docs & Tests:** Updated `README.md`, `manual.md`, `examples/example.yml`, `tests/test_recipe.py` (29 verified recipes), and added unit tests in `tests/test_drafter.py` covering Ubuntu suite ranking, cross-distro `bundle_libc` detection, and Ubuntu `amd64`/`arm64` APT source generation.
+
+---
+
+## v1.0.21 (2026-12-20)
+* **Optional `uruntime` / DwarFS packaging backend (`src/pydeb2ai/packager.py`, `src/pydeb2ai/recipe.py`, `src/pydeb2ai/cli.py`):**
+  * Added `--runtime {appimagetool,uruntime}` and `--dwarfs` CLI flags plus the validated top-level YAML `runtime:` key (default `appimagetool`).
+  * Added `ensure_uruntime_tools()`, `_extract_desktop_app_name()`, and `build_uruntime_dwarfs_appimage()` to download/cache `uruntime-appimage-dwarfs-<arch>` and `uruntime-appimage-dwarfs-lite-<arch>` from `VHSgunzo/uruntime`, pack AppDirs with embedded `mkdwarfs` (`zstd:level=19 -S20 -B9`), embed optional `updateinformation:` via `--appimage-addupdinfo`, and stream live progress on TTY.
+* **FUSE 3 & Runtime Documentation (`README.md`, `manual.md`, `examples/example.yml`):** Documented that default `appimagetool` AppImages use `type2-runtime` with native `fuse3` (no legacy `libfuse2` required) and `--appimage-extract-and-run` fallback, while `--runtime uruntime` / `--dwarfs` provides DwarFS compression and automatic FUSE-less extraction fallback.
+* **Tests:** Added unit tests in `tests/test_recipe.py` and `tests/test_appdir.py` verifying `runtime:` YAML validation, CLI `--runtime`/`--dwarfs` parsing, `.desktop` AppName extraction, and `uruntime --appimage-mkdwarfs` packaging orchestration.
+
+---
+
+## v1.0.22 (2026-12-20)
+* **DwarFS `mkdwarfs` live progress bar & ANSI log compaction (`src/pydeb2ai/packager.py`):**
+  * Extended `_PROGRESS_RE` to match `mkdwarfs`'s `====... NN%` progress lines and stripped ANSI escape sequences in `_run_appimagetool()` before writing to stdout.
+  * Updated `_filter_appimagetool_debug_lines()` to strip ANSI sequences and collapse repeated `mkdwarfs` TUI frames in debug logs while preserving milestone lines.
+* **Recipe polish:** Added `hunspell-en-us` to `verified_yml/trixy_on_trixy/Sigil.yml` to avoid the startup `en_US` dictionary warning.
