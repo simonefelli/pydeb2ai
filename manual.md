@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.31`  
+**Version:** `1.0.32`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.31.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.32.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.31` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.32` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -208,7 +208,8 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
 4. **Extraction:** Runs `ingredients.post_script`, then extracts only the `active_debs` into `<app>.AppDir`.
 5. **Initial AppDir Setup:**
    * Copies hicolor icons and initial `<lowerapp>.png` icon.
-   * Detects private shared-library directories and writes `AppRun` (with `cd "$HERE/usr"` when `chdir_usr`, `binpatch` or `binpatch_files` is set).
+   * Relocates a bundled WebKitGTK (`webkitgtk-6.0`, `webkit2gtk-4.1`/`4.0`): release WebKit builds start their helper processes only from the compiled-in `/usr/lib/<triplet>/<webkit dir>`, so that one path is rewritten to the same-length `././/lib/...` inside the `libwebkit*gtk` libraries. AppRun then always runs `cd "$HERE/usr"` and sets `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`, because WebKit's `bwrap` sandbox cannot see the AppImage mount (an `env:` value wins). Book or web content is then not isolated from the user's session.
+   * Detects private shared-library directories and writes `AppRun` (with `cd "$HERE/usr"` when `chdir_usr`, `binpatch` or `binpatch_files` is set, or WebKitGTK is bundled).
    * Copies matching `*<lowerapp>.desktop` files to AppDir root.
    * Writes `usr/bin/qt.conf` (if Qt4/Qt5 is bundled). Legacy `pulseaudio` aux dirs are flattened *before* `AppRun` is written (keeping `gstreamer-1.0/` plugins isolated), so `AppRun`'s library path never lists removed directories.
    * Applies `prune_docs: true` and `binpatch_files:` (declarative replacements for the usual first lines of `script:`).
@@ -217,7 +218,7 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
 8. **Caches & Automatic Shims:**
    * Compiles GLib schemas (`glib-compile-schemas`) and MIME DB (`update-mime-database`).
    * Generates relocatable `gdk-pixbuf` `loaders.cache`.
-   * Under `bundle_libc: true`, installs shims for `glycin` (`usr/bin/bwrap`), `python3` (`--argv0`), `QtWebEngineProcess` and GStreamer's `gst-plugin-scanner` when present.
+   * Under `bundle_libc: true`, installs shims for `glycin` (`usr/bin/bwrap`), `python3` (`--argv0`), `QtWebEngineProcess`, GStreamer's `gst-plugin-scanner` and WebKitGTK's `WebKitWebProcess`/`WebKitNetworkProcess`/`WebKitGPUProcess` when present.
 9. **Version Detection & Library Pruning:**
    * Detects app version from `VERSION` file or `<lowerapp>_*.deb`.
    * Applies optional `binpatch` / `union`.
@@ -237,8 +238,9 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
   ```sh
   exec "$LOADER" --library-path "$LIB_PATH" "$TARGET_BIN" $BIN_ARGS "$@"
   ```
-* Automatically exports `GCONV_PATH`, `GSETTINGS_SCHEMA_DIR`, relocatable `GDK_PIXBUF_MODULE_FILE`, `PYTHONHOME`/`PYTHONPATH`/`PYTHONDONTWRITEBYTECODE=1`, `GI_TYPELIB_PATH`, and `LIBHEIF_PLUGIN_PATH`.
-* Detects `#!` script entrypoints (such as Python CLI/GUI launchers) and runs them through the bundled interpreter.
+* Automatically exports `GCONV_PATH`, `GSETTINGS_SCHEMA_DIR`, relocatable `GDK_PIXBUF_MODULE_FILE`, `PYTHONHOME`/`PYTHONPATH`/`PYTHONDONTWRITEBYTECODE=1`, `GI_TYPELIB_PATH`, and `LIBHEIF_PLUGIN_PATH`. `GI_TYPELIB_PATH` also lists private typelib dirs such as gjs's `usr/lib/<triplet>/gjs/girepository-1.0` (`GjsPrivate`), after the public ones.
+* Detects `#!` script entrypoints (Python, gjs, shell launchers) and runs them through the bundled interpreter, keeping the shebang's options (`#!/usr/bin/gjs -m`, `#!/usr/bin/env -S gjs -m`). An ELF interpreter such as `gjs` is started through the bundled `ld-linux`; a shim such as the bundled `python3` is run directly.
+* `--draft` also scans script launchers in `usr/bin/` for hardcoded `/usr/share` / `/usr/lib` paths (including a bare `'/usr/share'` prefix, as in Foliate) and lists them in `binpatch_files:`. Patching a launcher's shebang is safe: AppRun picks the interpreter by its basename.
 
 ### Important Pairing Rules for `bundle_libc: true`
 * **C++ / Qt / Rust apps:** Add `libstdc++6` to `include_debs` and `libstdc++.so.6`, `libgcc_s.so.1`, `libharfbuzz.so.0` to `include_libs` so the newer GCC runtime matches the bundled glibc.
@@ -427,7 +429,7 @@ script:
 ### D. Ubuntu 26.04 GTK4 App from a PPA, with Video (`Gthumb-resolute.yml`)
 `verified_yml/resolute_on_trixy/Gthumb-resolute.yml` runs gthumb 4 from `ppa:ubuntuhandbook1/gthumb` on trixie. The PPA is just one more `sources:` line, and pydeb2ai's resolver picks its higher-versioned `gthumb`. `wrap_bins:` covers gthumb's own `video-thumbnailer`; the GStreamer playback plugins are listed in `packages:`; the GStreamer settings and scanner wrapper are automatic.
 
-**Known limitation (GTK 4.20+ apps and icon themes):** newer GTK draws symbolic icons with its own SVG renderer. With the elementary-xfce 0.21 icon theme, some icons render blank in the bundled GTK 4.22 (Home, Documents, Downloads, Public, Videos, the Back/Forward/Up arrows). With Adwaita every icon shows. This comes from GTK and the theme, not from the packaging; a GTK 4.22 app installed natively would behave the same.
+**GTK 4.20+ apps and icon themes:** newer GTK draws symbolic icons with its own SVG-to-render-node converter. With the elementary-xfce 0.21 icon theme, some icons render blank in the bundled GTK 4.22 (Home, Documents, Downloads, Public, Videos, the Back/Forward/Up arrows); with Adwaita every icon shows. A GTK 4.22 app installed natively behaves the same. Since v1.0.32, when the AppDir bundles GTK 4.20 or newer, AppRun sets `GDK_DISABLE=icon-nodes`, which makes GTK use its older icon loader and fixes this (verified with Foliate). Set `GDK_DISABLE` in `env:` to override.
 
 ---
 

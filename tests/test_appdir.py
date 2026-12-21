@@ -920,5 +920,87 @@ class TestSetuidV1031(unittest.TestCase):
             self.assertTrue(any("usr/sbin/helper, usr/sbin/unix_chkpwd" in m for m in cm.output))
 
 
+class TestReallyVersionV1032(unittest.TestCase):
+    """`X~reallyY` means upstream Y: Ubuntu's foliate 4.~really3.3.0 is 3.3.0."""
+
+    def test_really_versions_use_the_real_upstream_version(self):
+        from pydeb2ai.packager import extract_version_from_deb_name as v
+        self.assertEqual(v("foliate_4.~really3.3.0-1build1_all.deb"), "3.3.0")
+        self.assertEqual(v("foo_2.0+really1.9.1-2_amd64.deb"), "1.9.1")
+        # Unaffected: ordinary ~ suffixes and epochs still behave as before.
+        self.assertEqual(v("qgis_1%3a3.44.16+18trixie-1_amd64.deb"), "3.44.16+18trixie")
+        self.assertEqual(v("gthumb_3%3a4.0.4-0build6~ubuntu26.04_amd64.deb"), "4.0.4")
+
+
+class TestRelocateWebkitgtkV1032(unittest.TestCase):
+    """Bundled WebKitGTK must start its helpers from the AppDir (Foliate)."""
+
+    def _make(self, root):
+        lib = root / "usr/lib/x86_64-linux-gnu"
+        helpers = lib / "webkitgtk-6.0"
+        helpers.mkdir(parents=True)
+        for name in ("WebKitWebProcess", "WebKitNetworkProcess", "MiniBrowser"):
+            (helpers / name).write_bytes(b"\x7fELF fake")
+        so = lib / "libwebkitgtk-6.0.so.4.16.10"
+        so.write_bytes(b"\x00/usr/lib/x86_64-linux-gnu/webkitgtk-6.0\x00"
+                       b"/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/injected-bundle/\x00"
+                       b"/usr/bin/xdg-dbus-proxy\x00/usr/share/fonts\x00")
+        (lib / "libwebkitgtk-6.0.so.4").symlink_to(so.name)
+        return so
+
+    def test_relocates_only_the_helper_dir_and_returns_helpers(self):
+        import tempfile
+        from pydeb2ai.appdir import relocate_webkitgtk
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            so = self._make(root)
+            before = so.read_bytes()
+            helpers = relocate_webkitgtk(root)
+            after = so.read_bytes()
+            self.assertEqual(len(before), len(after))
+            self.assertIn(b"\x00././/lib/x86_64-linux-gnu/webkitgtk-6.0\x00", after)
+            self.assertIn(b"././/lib/x86_64-linux-gnu/webkitgtk-6.0/injected-bundle/", after)
+            # Unrelated /usr strings stay absolute.
+            self.assertIn(b"/usr/bin/xdg-dbus-proxy", after)
+            self.assertIn(b"/usr/share/fonts", after)
+            self.assertEqual(helpers, [
+                "usr/lib/x86_64-linux-gnu/webkitgtk-6.0/WebKitWebProcess",
+                "usr/lib/x86_64-linux-gnu/webkitgtk-6.0/WebKitNetworkProcess",
+            ])
+            # Idempotent: a second run changes nothing and still reports the helpers.
+            self.assertEqual(relocate_webkitgtk(root), helpers)
+            self.assertEqual(so.read_bytes(), after)
+
+    def test_no_webkit_means_no_change(self):
+        import tempfile
+        from pydeb2ai.appdir import relocate_webkitgtk
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "usr/lib/x86_64-linux-gnu").mkdir(parents=True)
+            self.assertEqual(relocate_webkitgtk(Path(tmp)), [])
+
+
+class TestGtk4EnvDefaultsV1032(unittest.TestCase):
+    """Bundled GTK >= 4.20 gets GDK_DISABLE=icon-nodes (blank elementary-xfce icons)."""
+
+    def _defaults_for(self, names):
+        import tempfile
+        from pydeb2ai.appdir import gtk4_env_defaults
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp) / "usr/lib/x86_64-linux-gnu"
+            lib.mkdir(parents=True)
+            for n in names:
+                (lib / n).write_bytes(b"\x7fELF")
+            return gtk4_env_defaults(Path(tmp))
+
+    def test_gtk_4_22_sets_gdk_disable(self):
+        self.assertEqual(self._defaults_for(["libgtk-4.so.1.2200.3"]), {"GDK_DISABLE": "icon-nodes"})
+        self.assertEqual(self._defaults_for(["libgtk-4.so.1.2000.0"]), {"GDK_DISABLE": "icon-nodes"})
+
+    def test_older_or_missing_gtk_sets_nothing(self):
+        self.assertEqual(self._defaults_for(["libgtk-4.so.1.1800.6"]), {})
+        self.assertEqual(self._defaults_for(["libgtk-3.so.0.2409.32"]), {})
+        self.assertEqual(self._defaults_for([]), {})
+
+
 if __name__ == "__main__":
     unittest.main()

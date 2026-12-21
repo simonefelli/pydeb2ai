@@ -50,6 +50,13 @@ def extract_version_from_deb_name(deb_name: str) -> str:
     """
     parts = deb_name.split("_")
     ver = parts[1] if len(parts) >= 2 else deb_name
+    # Debian's `X~reallyY` / `X+reallyY` convention means "this package is
+    # really upstream Y, numbered X only so it sorts above a version that
+    # must be replaced" (e.g. Ubuntu's `foliate_4.~really3.3.0-1build1`).
+    # Use the real version; cutting at `~` alone would leave a bare `4.`.
+    really = re.search(r"[~+]really", ver)
+    if really:
+        ver = ver[really.end():]
     ver = ver.split("~", 1)[0]
     ver = ver.split("-", 1)[0]
     ver = re.sub(r"^[0-9]+%3a", "", ver)

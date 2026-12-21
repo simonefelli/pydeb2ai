@@ -217,6 +217,10 @@ def _load_list_entries(path: Optional[Path]) -> Optional[Set[str]]:
 # Absolute `/usr/share/<x>` or `/usr/lib/<x>` strings compiled into binaries; their
 # presence means the app will not find its data inside the AppDir without relocation.
 _HARDCODED_USR_RE = re.compile(rb"/usr/(?:share|lib)/[A-Za-z0-9._+-]+")
+# Interpreted launchers (gjs/Python/shell) in usr/bin often build their data paths
+# from a bare `/usr/share` prefix, e.g. Foliate's `build_filenamev(['/usr/share',
+# pkg.name, ...])`, so for scripts any `/usr/share` or `/usr/lib` component counts.
+_HARDCODED_USR_SCRIPT_RE = re.compile(rb"/usr/(?:share|lib)(?![A-Za-z0-9._+-])|/usr/(?:share|lib)/[A-Za-z0-9._+-]+")
 
 
 @dataclass
@@ -230,7 +234,7 @@ class DebInspection:
 
 
 def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
-    """Scan extracted root .deb for hardcoded /usr/share or /usr/lib paths in ELF binaries/modules."""
+    """Scan extracted root .deb for hardcoded /usr/share or /usr/lib paths in ELF binaries/modules and usr/bin scripts."""
     matched_paths: List[str] = []
     desktop_icons: List[str] = []
 
@@ -255,9 +259,17 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             data = cand.read_bytes()
         except OSError:
             continue
-        if not data.startswith(b"\x7fELF"):
+        if data.startswith(b"\x7fELF"):
+            pattern = _HARDCODED_USR_RE
+        elif data.startswith(b"#!") and cand.parent == usr_bin:
+            # A script launcher such as Foliate's `#!/usr/bin/gjs -m` reads its
+            # resources from compiled-in absolute paths just like an ELF binary
+            # ("Failed to open file /usr/share/<app>/<app>.gresource"); patching it
+            # is safe because AppRun picks the interpreter by basename.
+            pattern = _HARDCODED_USR_SCRIPT_RE
+        else:
             continue
-        if _HARDCODED_USR_RE.search(data):
+        if pattern.search(data):
             matched_paths.append(cand.relative_to(root_dir).as_posix())
 
     apps_dir = root_dir / "usr/share/applications"

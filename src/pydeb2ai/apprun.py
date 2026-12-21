@@ -248,12 +248,19 @@ _SH_PYTHON = (
 )
 
 # Aggregate GObject Introspection typelib directories for PyGObject / GTK apps.
+# Besides the public `usr/lib/<triplet>/girepository-1.0`, some packages keep
+# private typelibs one level deeper: gjs ships `GjsPrivate-1.0.typelib` in
+# `usr/lib/<triplet>/gjs/girepository-1.0` and looks for it only at its
+# compiled-in absolute /usr path, so a bundled gjs (Foliate) dies with
+# "Typelib file for namespace 'GjsPrivate' ... not found" unless that
+# directory is on GI_TYPELIB_PATH too. Public directories come first so a
+# private copy can never shadow them. Globs that match nothing stay literal
+# and are skipped by the `-d` test.
 _SH_GI_TYPELIB = (
     '_GI_PATH=""\n'
-    'for _GI_DIR in "$HERE/usr/lib/x86_64-linux-gnu/girepository-1.0" '
-    '"$HERE/usr/lib/aarch64-linux-gnu/girepository-1.0" '
-    '"$HERE/usr/lib/i386-linux-gnu/girepository-1.0" '
-    '"$HERE/usr/lib/girepository-1.0"; do\n'
+    'for _GI_DIR in "$HERE"/usr/lib/*-linux-gnu/girepository-1.0 '
+    '"$HERE/usr/lib/girepository-1.0" '
+    '"$HERE"/usr/lib/*-linux-gnu/*/girepository-1.0; do\n'
     '  if [ -d "$_GI_DIR" ]; then _GI_PATH="${_GI_PATH:+$_GI_PATH:}$_GI_DIR"; fi\n'
     "done\n"
     'if [ -n "$_GI_PATH" ]; then export GI_TYPELIB_PATH="$_GI_PATH${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"; fi\n'
@@ -401,14 +408,24 @@ def render_libc_apprun(
         '  exit 1\n'
         'fi\n'
         '\n'
-        '# If the entrypoint is a `#!` script (e.g. Python), execute it via the bundled\n'
+        '# If the entrypoint is a `#!` script (Python, gjs, ...), execute it via the bundled\n'
         '# interpreter rather than passing a text file to ld-linux (which expects ELF).\n'
+        '# The interpreter options on the #! line are kept (`#!/usr/bin/gjs -m` needs -m to\n'
+        '# load ES modules), `env` and its own flags (`env -S`) are skipped, and an ELF\n'
+        '# interpreter is started through the bundled loader: only python3 has a shim that\n'
+        '# does this itself, so a bare `gjs` would otherwise run on the host glibc.\n'
         'SCRIPT_INTERP=""\n'
+        'SCRIPT_ARGS=""\n'
+        'SCRIPT_INTERP_ELF=""\n'
         'if [ "$(head -c 2 "$TARGET_BIN" 2>/dev/null)" = "#!" ]; then\n'
         '  _SHEBANG="$(head -n 1 "$TARGET_BIN" | sed \'s/^#![[:space:]]*//\')"\n'
-        '  _INTERP_NAME="$(basename "$(echo "$_SHEBANG" | awk \'{print ($1 ~ /\\/env$/) ? $2 : $1}\')")"\n'
+        '  _INTERP_NAME="$(basename "$(echo "$_SHEBANG" | awk \'{i = 1; if ($1 ~ /\\/env$/) { i = 2; while (i < NF && $i ~ /^-/) i++ }; print $i}\')")"\n'
         '  if [ -n "$_INTERP_NAME" ] && [ -x "$HERE/usr/bin/$_INTERP_NAME" ]; then\n'
         '    SCRIPT_INTERP="$HERE/usr/bin/$_INTERP_NAME"\n'
+        '    SCRIPT_ARGS="$(echo "$_SHEBANG" | awk \'{i = 1; if ($1 ~ /\\/env$/) { i = 2; while (i < NF && $i ~ /^-/) i++ }; s = ""; for (j = i + 1; j <= NF; j++) s = s (s == "" ? "" : " ") $j; print s}\')"\n'
+        '    if [ "$(head -c 4 "$SCRIPT_INTERP" 2>/dev/null)" = "$(printf \'\\177ELF\')" ]; then\n'
+        '      SCRIPT_INTERP_ELF=1\n'
+        '    fi\n'
         '  fi\n'
         'fi\n'
         '\n'
@@ -421,20 +438,26 @@ def render_libc_apprun(
         '    echo "LOADER=$LOADER"\n'
         '    echo "LIB_PATH=$LIB_PATH"\n'
         '    echo "TARGET_BIN=$TARGET_BIN"\n'
-        '    echo "SCRIPT_INTERP=$SCRIPT_INTERP"\n'
+        '    echo "SCRIPT_INTERP=$SCRIPT_INTERP $SCRIPT_ARGS"\n'
         '    echo "BIN_ARGS=$BIN_ARGS"\n'
         '    echo "ARGS=$*"\n'
         '    echo "=========================================================="\n'
         '  } >> "$APPIMAGE_DEBUG_LOG" 2>&1\n'
+        '  if [ -n "$SCRIPT_INTERP_ELF" ]; then\n'
+        '    exec "$LOADER" --library-path "$LIB_PATH" "$SCRIPT_INTERP" $SCRIPT_ARGS "$TARGET_BIN" $BIN_ARGS "$@" >> "$APPIMAGE_DEBUG_LOG" 2>&1\n'
+        '  fi\n'
         '  if [ -n "$SCRIPT_INTERP" ]; then\n'
-        '    exec "$SCRIPT_INTERP" "$TARGET_BIN" $BIN_ARGS "$@" >> "$APPIMAGE_DEBUG_LOG" 2>&1\n'
+        '    exec "$SCRIPT_INTERP" $SCRIPT_ARGS "$TARGET_BIN" $BIN_ARGS "$@" >> "$APPIMAGE_DEBUG_LOG" 2>&1\n'
         '  fi\n'
         '  exec "$LOADER" --library-path "$LIB_PATH" "$TARGET_BIN" $BIN_ARGS "$@" >> "$APPIMAGE_DEBUG_LOG" 2>&1\n'
         'fi\n'
         '\n'
-        '# $BIN_ARGS is intentionally unquoted so fixed Exec= arguments split into words.\n'
+        '# $BIN_ARGS and $SCRIPT_ARGS are intentionally unquoted so they split into words.\n'
+        'if [ -n "$SCRIPT_INTERP_ELF" ]; then\n'
+        '  exec "$LOADER" --library-path "$LIB_PATH" "$SCRIPT_INTERP" $SCRIPT_ARGS "$TARGET_BIN" $BIN_ARGS "$@"\n'
+        'fi\n'
         'if [ -n "$SCRIPT_INTERP" ]; then\n'
-        '  exec "$SCRIPT_INTERP" "$TARGET_BIN" $BIN_ARGS "$@"\n'
+        '  exec "$SCRIPT_INTERP" $SCRIPT_ARGS "$TARGET_BIN" $BIN_ARGS "$@"\n'
         'fi\n'
         '\n'
         'exec "$LOADER" --library-path "$LIB_PATH" "$TARGET_BIN" $BIN_ARGS "$@"\n'

@@ -447,5 +447,24 @@ class TestDrafterSonnetV1031(unittest.TestCase):
         self.assertIn("    - sonnet-plugins", self._draft(5).yaml_text)
 
 
+class TestDrafterScriptBinpatchV1032(unittest.TestCase):
+    """Script launchers with absolute data paths go into binpatch_files (Foliate)."""
+
+    def test_gjs_launcher_with_bare_usr_share_is_detected(self):
+        import tempfile
+        from pydeb2ai.drafter import inspect_extracted_deb
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "usr/bin").mkdir(parents=True)
+            (root / "usr/bin/foliate").write_text(
+                "#!/usr/bin/gjs -m\n"
+                "Gio.Resource.load(GLib.build_filenamev(['/usr/share', pkg.name, 'x.gresource']))\n")
+            (root / "usr/bin/plain").write_text("#!/bin/sh\nexec \"$@\"\n")
+            (root / "usr/bin/notes.txt").write_text("see /usr/share/doc\n")
+            found = inspect_extracted_deb(root, "foliate").hardcoded_usr_paths
+            # Only the script with a data path; not the clean script, not non-scripts.
+            self.assertEqual(found, ["usr/bin/foliate"])
+
+
 if __name__ == "__main__":
     unittest.main()

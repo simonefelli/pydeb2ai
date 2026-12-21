@@ -1,8 +1,8 @@
 # gthumb 4 (GTK4) from ppa:ubuntuhandbook1/gthumb on Ubuntu 26.04 "resolute", run on Debian trixie.
 # Bundled GStreamer is handled by the build itself under bundle_libc (GST_* settings and
 # a wrapped gst-plugin-scanner), so only the app's own helper needs wrap_bins: here.
-# Known limitation: with the elementary-xfce 0.21 icon theme, GTK 4.22 draws some symbolic
-# icons blank (Home, Documents, arrows); with Adwaita all icons show. Not a packaging issue.
+# Since v1.0.32 AppRun sets GDK_DISABLE=icon-nodes for bundled GTK >= 4.20, which fixes the
+# blank symbolic icons (Home, Documents, arrows) seen with the elementary-xfce 0.21 theme.
 
 app: gthumb
 bundle_libc: true
