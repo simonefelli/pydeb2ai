@@ -49,6 +49,7 @@ from .appdir import (
     install_python3_libc_shim,
     install_qtwebengine_libc_shim,
     install_wrap_bins_shims,
+    relocate_webkitgtk,
     normalize_and_validate_desktop,
     normalize_permissions,
     prune_doc_dirs,
@@ -430,6 +431,17 @@ def run_build(args: argparse.Namespace) -> int:
         # Under bundle_libc a bundled GStreamer must use only its own plugins and scanner;
         # values a recipe sets in `env:` always win over these defaults.
         apprun_env = dict(recipe.env)
+        # A bundled WebKitGTK only finds its helper processes through the relocated
+        # (cwd-relative) path, so AppRun must `cd "$HERE/usr"`. Its bubblewrap sandbox
+        # cannot see the AppImage mount and fails, so it is switched off by default.
+        webkit_helpers = relocate_webkitgtk(appdir)
+        chdir_usr = recipe.effective_chdir_usr
+        if webkit_helpers:
+            chdir_usr = True
+            if "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS" not in apprun_env:
+                apprun_env["WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"] = "1"
+                log.info("WebKitGTK: AppRun disables the web process sandbox (bwrap cannot "
+                         "reach the AppImage mount); set it in env: to override")
         if bundle_libc:
             gst_defaults = {
                 k: v for k, v in gstreamer_env_defaults(appdir, recipe.lowerapp).items() if k not in apprun_env
@@ -445,7 +457,7 @@ def run_build(args: argparse.Namespace) -> int:
             env=apprun_env,
             cache_dir=cache_dir,
             binpatch=recipe.binpatch,
-            chdir_usr=recipe.effective_chdir_usr,
+            chdir_usr=chdir_usr,
         )
         copy_desktop_files(appdir, recipe.lowerapp)
         configure_qt_conf(appdir)
@@ -474,7 +486,8 @@ def run_build(args: argparse.Namespace) -> int:
         install_gst_plugin_scanner_shim(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
         install_wrap_bins_shims(
             appdir=appdir,
-            wrap_bins=recipe.wrap_bins,
+            # WebKit helpers are spawned by the library itself, bypassing AppRun.
+            wrap_bins=list(recipe.wrap_bins) + (webkit_helpers if bundle_libc else []),
             bundle_libc=bundle_libc,
             extra_lib_dirs=shim_lib_dirs,
         )

@@ -932,5 +932,52 @@ class TestReallyVersionV1032(unittest.TestCase):
         self.assertEqual(v("gthumb_3%3a4.0.4-0build6~ubuntu26.04_amd64.deb"), "4.0.4")
 
 
+class TestRelocateWebkitgtkV1032(unittest.TestCase):
+    """Bundled WebKitGTK must start its helpers from the AppDir (Foliate)."""
+
+    def _make(self, root):
+        lib = root / "usr/lib/x86_64-linux-gnu"
+        helpers = lib / "webkitgtk-6.0"
+        helpers.mkdir(parents=True)
+        for name in ("WebKitWebProcess", "WebKitNetworkProcess", "MiniBrowser"):
+            (helpers / name).write_bytes(b"\x7fELF fake")
+        so = lib / "libwebkitgtk-6.0.so.4.16.10"
+        so.write_bytes(b"\x00/usr/lib/x86_64-linux-gnu/webkitgtk-6.0\x00"
+                       b"/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/injected-bundle/\x00"
+                       b"/usr/bin/xdg-dbus-proxy\x00/usr/share/fonts\x00")
+        (lib / "libwebkitgtk-6.0.so.4").symlink_to(so.name)
+        return so
+
+    def test_relocates_only_the_helper_dir_and_returns_helpers(self):
+        import tempfile
+        from pydeb2ai.appdir import relocate_webkitgtk
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            so = self._make(root)
+            before = so.read_bytes()
+            helpers = relocate_webkitgtk(root)
+            after = so.read_bytes()
+            self.assertEqual(len(before), len(after))
+            self.assertIn(b"\x00././/lib/x86_64-linux-gnu/webkitgtk-6.0\x00", after)
+            self.assertIn(b"././/lib/x86_64-linux-gnu/webkitgtk-6.0/injected-bundle/", after)
+            # Unrelated /usr strings stay absolute.
+            self.assertIn(b"/usr/bin/xdg-dbus-proxy", after)
+            self.assertIn(b"/usr/share/fonts", after)
+            self.assertEqual(helpers, [
+                "usr/lib/x86_64-linux-gnu/webkitgtk-6.0/WebKitWebProcess",
+                "usr/lib/x86_64-linux-gnu/webkitgtk-6.0/WebKitNetworkProcess",
+            ])
+            # Idempotent: a second run changes nothing and still reports the helpers.
+            self.assertEqual(relocate_webkitgtk(root), helpers)
+            self.assertEqual(so.read_bytes(), after)
+
+    def test_no_webkit_means_no_change(self):
+        import tempfile
+        from pydeb2ai.appdir import relocate_webkitgtk
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "usr/lib/x86_64-linux-gnu").mkdir(parents=True)
+            self.assertEqual(relocate_webkitgtk(Path(tmp)), [])
+
+
 if __name__ == "__main__":
     unittest.main()

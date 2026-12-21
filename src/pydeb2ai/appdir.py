@@ -884,6 +884,62 @@ def install_wrap_bins_shims(
     return wrapped
 
 
+# WebKitGTK API versions whose helper programs live in usr/lib/<triplet>/<dir>/.
+_WEBKITGTK_DIRS = ("webkitgtk-6.0", "webkit2gtk-4.1", "webkit2gtk-4.0")
+_WEBKIT_HELPERS = ("WebKitWebProcess", "WebKitNetworkProcess", "WebKitGPUProcess")
+
+
+def relocate_webkitgtk(appdir: Path) -> List[str]:
+    """Point a bundled WebKitGTK at its own helper processes; return the helpers found.
+
+    Release builds of WebKitGTK start `WebKitWebProcess`/`WebKitNetworkProcess` only
+    from the compiled-in PKGLIBEXECDIR, e.g. `/usr/lib/x86_64-linux-gnu/webkitgtk-6.0`
+    (`WEBKIT_EXEC_PATH` is honoured in developer builds only), so a bundled WebKit
+    on a host without it aborts with "Failed to spawn child process
+    .../WebKitNetworkProcess (No such file or directory)" (Foliate, Ubuntu resolute).
+
+    Only that directory prefix is rewritten, to the same-length `././/lib/...`, inside
+    the libwebkit*gtk libraries; the injected-bundle path below it moves along. The
+    relative path resolves against `$HERE/usr`, so callers must make AppRun
+    `cd "$HERE/usr"` whenever this returns helpers. Every other `/usr` string in the
+    library (fonts, xdg-dbus-proxy, bwrap, ...) is left alone.
+    """
+    helpers: List[str] = []
+    usr_lib = appdir / "usr/lib"
+    if not usr_lib.is_dir():
+        return helpers
+    for triplet_dir in sorted(p for p in usr_lib.iterdir() if p.is_dir() and not p.is_symlink()):
+        for name in _WEBKITGTK_DIRS:
+            helper_dir = triplet_dir / name
+            found = [
+                helper_dir / h for h in _WEBKIT_HELPERS
+                if (helper_dir / h).is_file() and not (helper_dir / h).is_symlink()
+            ]
+            if not found:
+                continue
+            prefix = f"/usr/lib/{triplet_dir.name}/{name}".encode()
+            relocated = b"././" + prefix[len(b"/usr"):]
+            patched_libs = []
+            for lib in sorted(triplet_dir.glob("libwebkit*gtk-*.so*")):
+                if not lib.is_file() or lib.is_symlink():
+                    continue
+                data = lib.read_bytes()
+                if prefix in data:
+                    lib.write_bytes(data.replace(prefix, relocated))
+                    patched_libs.append(lib.name)
+                elif relocated in data:
+                    # Already relocated (re-run on the same AppDir): still report it.
+                    patched_libs.append(lib.name)
+            if not patched_libs:
+                log.warning("Bundled %s helpers found but no libwebkit library references %s",
+                            name, prefix.decode())
+                continue
+            log.info("WebKitGTK: relocated %s -> %s in %s", prefix.decode(), relocated.decode(),
+                     ", ".join(patched_libs))
+            helpers.extend(h.relative_to(appdir).as_posix() for h in found)
+    return helpers
+
+
 def _binpatch_bytes(data: bytes) -> bytes:
     """Replace `/usr` with the same-length `././`, keeping `/usr/bin/env` shebangs intact."""
     return data.replace(b"/usr", b"././").replace(b"././/bin/env", b"/usr/bin/env")
