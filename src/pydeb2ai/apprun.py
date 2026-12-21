@@ -248,12 +248,19 @@ _SH_PYTHON = (
 )
 
 # Aggregate GObject Introspection typelib directories for PyGObject / GTK apps.
+# Besides the public `usr/lib/<triplet>/girepository-1.0`, some packages keep
+# private typelibs one level deeper: gjs ships `GjsPrivate-1.0.typelib` in
+# `usr/lib/<triplet>/gjs/girepository-1.0` and looks for it only at its
+# compiled-in absolute /usr path, so a bundled gjs (Foliate) dies with
+# "Typelib file for namespace 'GjsPrivate' ... not found" unless that
+# directory is on GI_TYPELIB_PATH too. Public directories come first so a
+# private copy can never shadow them. Globs that match nothing stay literal
+# and are skipped by the `-d` test.
 _SH_GI_TYPELIB = (
     '_GI_PATH=""\n'
-    'for _GI_DIR in "$HERE/usr/lib/x86_64-linux-gnu/girepository-1.0" '
-    '"$HERE/usr/lib/aarch64-linux-gnu/girepository-1.0" '
-    '"$HERE/usr/lib/i386-linux-gnu/girepository-1.0" '
-    '"$HERE/usr/lib/girepository-1.0"; do\n'
+    'for _GI_DIR in "$HERE"/usr/lib/*-linux-gnu/girepository-1.0 '
+    '"$HERE/usr/lib/girepository-1.0" '
+    '"$HERE"/usr/lib/*-linux-gnu/*/girepository-1.0; do\n'
     '  if [ -d "$_GI_DIR" ]; then _GI_PATH="${_GI_PATH:+$_GI_PATH:}$_GI_DIR"; fi\n'
     "done\n"
     'if [ -n "$_GI_PATH" ]; then export GI_TYPELIB_PATH="$_GI_PATH${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"; fi\n'

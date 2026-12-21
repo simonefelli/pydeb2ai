@@ -920,5 +920,17 @@ class TestSetuidV1031(unittest.TestCase):
             self.assertTrue(any("usr/sbin/helper, usr/sbin/unix_chkpwd" in m for m in cm.output))
 
 
+class TestReallyVersionV1032(unittest.TestCase):
+    """`X~reallyY` means upstream Y: Ubuntu's foliate 4.~really3.3.0 is 3.3.0."""
+
+    def test_really_versions_use_the_real_upstream_version(self):
+        from pydeb2ai.packager import extract_version_from_deb_name as v
+        self.assertEqual(v("foliate_4.~really3.3.0-1build1_all.deb"), "3.3.0")
+        self.assertEqual(v("foo_2.0+really1.9.1-2_amd64.deb"), "1.9.1")
+        # Unaffected: ordinary ~ suffixes and epochs still behave as before.
+        self.assertEqual(v("qgis_1%3a3.44.16+18trixie-1_amd64.deb"), "3.44.16+18trixie")
+        self.assertEqual(v("gthumb_3%3a4.0.4-0build6~ubuntu26.04_amd64.deb"), "4.0.4")
+
+
 if __name__ == "__main__":
     unittest.main()

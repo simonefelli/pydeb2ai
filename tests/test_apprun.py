@@ -301,5 +301,26 @@ class TestAppRunScriptInterpV1032(unittest.TestCase):
         self.assertEqual(out, f"SHIM {appdir}/usr/bin/app book.epub")
 
 
+class TestGiTypelibPrivateDirsV1032(unittest.TestCase):
+    """gjs keeps GjsPrivate-1.0.typelib in usr/lib/<triplet>/gjs/girepository-1.0."""
+
+    def test_private_typelib_dir_is_on_gi_typelib_path(self):
+        import subprocess
+        import tempfile
+        from pydeb2ai import apprun
+        with tempfile.TemporaryDirectory() as tmp:
+            here = Path(tmp)
+            pub = here / "usr/lib/x86_64-linux-gnu/girepository-1.0"
+            priv = here / "usr/lib/x86_64-linux-gnu/gjs/girepository-1.0"
+            pub.mkdir(parents=True)
+            priv.mkdir(parents=True)
+            script = 'HERE="$1"\n' + apprun._SH_GI_TYPELIB + 'echo "$GI_TYPELIB_PATH"\n'
+            out = subprocess.run(["/bin/sh", "-c", script, "sh", str(here)],
+                                 capture_output=True, text=True, check=True,
+                                 env={"PATH": "/usr/bin:/bin"}).stdout.strip()
+            # Public directory first, private one after it, nothing else.
+            self.assertEqual(out, f"{pub}:{priv}")
+
+
 if __name__ == "__main__":
     unittest.main()
