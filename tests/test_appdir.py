@@ -668,5 +668,188 @@ class TestAppDirV1027(unittest.TestCase):
             self.assertIn("usr/bin/typo", str(cm.exception))
 
 
+def _make_exec(path: Path, text: str) -> None:
+    """Write an executable helper script (fake loader / fake host tool)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+
+
+class TestAppDirV1028(unittest.TestCase):
+    """v1.0.28: glycin bwrap shim at runtime, icon preference, pixbuf cache generation."""
+
+    def test_glycin_bwrap_shim_maps_loader_into_appdir(self):
+        from pydeb2ai.appdir import install_glycin_bwrap_shim
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            (appdir / "usr/libexec/glycin-loaders/2+").mkdir(parents=True)
+            install_glycin_bwrap_shim(appdir, bundle_libc=True, extra_lib_dirs=["usr/lib/x86_64-linux-gnu/priv"])
+            _make_exec(appdir / "lib64/ld-linux-x86-64.so.2", '#!/bin/sh\necho "$*"\n')
+            bwrap = appdir / "usr/bin/bwrap"
+            res = subprocess.run(
+                [str(bwrap), "--ro-bind", "/", "/", "--die-with-parent",
+                 "/usr/libexec/glycin-loaders/2+/glycin-image-rs", "--dbus-fd", "3"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("usr/lib/x86_64-linux-gnu/priv", res.stdout)
+            self.assertTrue(res.stdout.rstrip().endswith("/usr/libexec/glycin-loaders/2+/glycin-image-rs --dbus-fd 3"))
+            # Without a glycin loader command the shim refuses instead of running bwrap.
+            res = subprocess.run([str(bwrap), "--ro-bind", "/", "/"], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("no /usr/libexec/glycin-loaders", res.stderr)
+            # Re-running the installer leaves the existing shim alone.
+            before = bwrap.read_text()
+            install_glycin_bwrap_shim(appdir, bundle_libc=True)
+            self.assertEqual(bwrap.read_text(), before)
+
+    def test_glycin_shim_skipped_without_bundle_libc_or_loaders(self):
+        from pydeb2ai.appdir import install_glycin_bwrap_shim
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            install_glycin_bwrap_shim(appdir, bundle_libc=True)
+            (appdir / "usr/libexec/glycin-loaders").mkdir(parents=True)
+            install_glycin_bwrap_shim(appdir, bundle_libc=False)
+            self.assertFalse((appdir / "usr/bin/bwrap").exists())
+
+    def test_get_initial_icon_preference_order(self):
+        from pydeb2ai.appdir import get_initial_icon
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            icons = appdir / "usr/share/icons/hicolor"
+            for size in (64, 128, 256, 512):
+                p = icons / f"{size}x{size}/apps/demo.png"
+                p.parent.mkdir(parents=True)
+                p.write_bytes(str(size).encode())
+            pix = appdir / "usr/share/pixmaps/demo.png"
+            pix.parent.mkdir(parents=True)
+            pix.write_bytes(b"pixmap")
+            get_initial_icon(appdir, "demo")
+            self.assertEqual((appdir / "demo.png").read_bytes(), b"256")
+
+            (icons / "256x256/apps/demo.png").unlink()
+            get_initial_icon(appdir, "demo")
+            self.assertEqual((appdir / "demo.png").read_bytes(), b"512")
+
+            for size in (512, 128, 64):
+                (icons / f"{size}x{size}/apps/demo.png").unlink()
+            get_initial_icon(appdir, "demo")
+            self.assertEqual((appdir / "demo.png").read_bytes(), b"pixmap")
+
+    def test_generate_pixbuf_cache_native_uses_relative_moduledir(self):
+        import os
+        from unittest import mock
+        from pydeb2ai.appdir import generate_pixbuf_cache
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td) / "AppDir"
+            loaders = appdir / "usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders"
+            loaders.mkdir(parents=True)
+            bindir = Path(td) / "bin"
+            # Fake host tool: emits a cache line using the module dir it was given.
+            _make_exec(bindir / "gdk-pixbuf-query-loaders",
+                       '#!/bin/sh\necho "\\"$GDK_PIXBUF_MODULEDIR/libpixbufloader-png.so\\""\n')
+            with mock.patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ.get('PATH', '')}"}):
+                generate_pixbuf_cache(appdir, bundle_libc=False)
+            cache = loaders.parent / "loaders.cache"
+            self.assertEqual(
+                cache.read_text().strip(),
+                '"usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-png.so"',
+            )
+            # An existing non-empty cache is never regenerated.
+            cache.write_text("keep")
+            with mock.patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ.get('PATH', '')}"}):
+                generate_pixbuf_cache(appdir, bundle_libc=False)
+            self.assertEqual(cache.read_text(), "keep")
+
+
+class TestPackagerV1028(unittest.TestCase):
+    """v1.0.28: output naming with -o, zsync handling, uruntime update info, tool failures."""
+
+    def _appdir(self, root: Path) -> Path:
+        appdir = root / "work/App.AppDir"
+        appdir.mkdir(parents=True)
+        (appdir / "app.desktop").write_text("[Desktop Entry]\nName=My App\n")
+        return appdir
+
+    def test_explicit_output_file_also_renames_zsync(self):
+        from unittest import mock
+        from pydeb2ai.packager import build_type2_appimage
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            appdir = self._appdir(tdp)
+            seen = {}
+
+            def fake_run(cmd, cwd, env):
+                seen["cmd"], seen["env"] = cmd, env
+                (Path(cwd) / "My_App-1.0-x86_64.AppImage").write_bytes(b"img")
+                (Path(cwd) / "My_App-1.0-x86_64.AppImage.zsync").write_bytes(b"zs")
+                return 0, "ok"
+
+            out_file = tdp / "dist/Custom.AppImage"
+            with mock.patch("pydeb2ai.packager.ensure_appimagetool", return_value=Path("/bin/true")), \
+                 mock.patch("pydeb2ai.packager._run_appimagetool", side_effect=fake_run), \
+                 mock.patch.dict("os.environ", {"NO_GLIBC_VERSION": "1"}):
+                moved = build_type2_appimage(
+                    appdir=appdir, work_dir=appdir.parent, out_dir=tdp / "out", version="1.0",
+                    system_arch="x86_64", cache_dir=tdp / "cache", output_file=out_file,
+                    updateinformation="zsync|https://example.invalid/latest.zsync",
+                )
+            self.assertEqual(sorted(p.name for p in moved), ["Custom.AppImage", "Custom.AppImage.zsync"])
+            self.assertEqual(out_file.read_bytes(), b"img")
+            self.assertEqual(seen["cmd"][1:3], ["-u", "zsync|https://example.invalid/latest.zsync"])
+            self.assertEqual(seen["env"]["VERSION"], "1.0")
+
+    def test_tool_failure_logs_output_and_raises(self):
+        from unittest import mock
+        from pydeb2ai.packager import build_type2_appimage
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            appdir = self._appdir(tdp)
+            with mock.patch("pydeb2ai.packager.ensure_appimagetool", return_value=Path("/bin/true")), \
+                 mock.patch("pydeb2ai.packager._run_appimagetool", return_value=(2, "mksquashfs: disk full\n")), \
+                 self.assertLogs("pydeb2ai.packager", level="ERROR") as cm:
+                with self.assertRaises(RuntimeError) as err:
+                    build_type2_appimage(appdir=appdir, work_dir=appdir.parent, out_dir=tdp / "out",
+                                         version="1.0", system_arch="x86_64", cache_dir=tdp / "cache")
+            self.assertIn("appimagetool failed with exit code 2", str(err.exception))
+            self.assertTrue(any("mksquashfs: disk full" in m for m in cm.output))
+
+    def test_uruntime_embeds_update_info_and_tolerates_failure(self):
+        import subprocess as sp
+        from unittest import mock
+        from pydeb2ai.packager import build_type2_appimage
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            appdir = self._appdir(tdp)
+            builder, lite = tdp / "builder", tdp / "lite"
+
+            def fake_mkdwarfs(cmd, cwd, env):
+                Path(cmd[cmd.index("-o") + 1]).write_bytes(b"dwarfs")
+                return 0, ""
+
+            for rc, expect_warning in ((0, False), (1, True)):
+                calls = []
+
+                def fake_subprocess_run(cmd, **kwargs):
+                    calls.append((cmd, kwargs["env"]["TARGET_APPIMAGE"]))
+                    return sp.CompletedProcess(cmd, rc, stdout="", stderr="no space")
+
+                with mock.patch("pydeb2ai.packager.ensure_uruntime_tools", return_value=(builder, lite)), \
+                     mock.patch("pydeb2ai.packager._run_appimagetool", side_effect=fake_mkdwarfs), \
+                     mock.patch("pydeb2ai.packager.subprocess.run", side_effect=fake_subprocess_run), \
+                     mock.patch.dict("os.environ", {"NO_GLIBC_VERSION": "1"}), \
+                     self.assertLogs("pydeb2ai.packager", level="DEBUG") as cm:
+                    moved = build_type2_appimage(
+                        appdir=appdir, work_dir=appdir.parent, out_dir=tdp / f"out{rc}", version="2.0",
+                        system_arch="x86_64", cache_dir=tdp / "cache", runtime="uruntime",
+                        updateinformation="gh-releases-zsync|me|app|latest|*.zsync",
+                    )
+                self.assertEqual(moved[0].name, "My_App-2.0-x86_64.AppImage")
+                self.assertEqual(calls[0][0][1:], ["--appimage-addupdinfo", "gh-releases-zsync|me|app|latest|*.zsync"])
+                self.assertTrue(calls[0][1].endswith("My_App-2.0-x86_64.AppImage"))
+                warned = any("addupdinfo failed" in m for m in cm.output)
+                self.assertEqual(warned, expect_warning)
+
+
 if __name__ == "__main__":
     unittest.main()
