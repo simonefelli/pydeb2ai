@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 31)
+        self.assertEqual(len(ymls), 32)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -305,6 +305,20 @@ class TestVerifiedRecipesExcludeMesa(unittest.TestCase):
             if gap:
                 missing[yml.relative_to(verified_dir).as_posix()] = sorted(gap)
         self.assertEqual(missing, {})
+
+
+class TestVerifiedKateResolute(unittest.TestCase):
+    """v1.0.31: Kate-resolute bundles Sonnet's spell-check backends."""
+
+    def test_recipe(self):
+        from pathlib import Path
+        path = Path(__file__).resolve().parent.parent / "verified_yml/resolute_on_trixy/Kate-resolute.yml"
+        recipe = load_recipe_text(path.read_text(encoding="utf-8"))
+        self.assertTrue(recipe.bundle_libc)
+        self.assertEqual(recipe.ingredients.dist, "resolute")
+        self.assertIn("sonnet6-plugins", recipe.ingredients.packages)
+        self.assertEqual(recipe.binpatch_files, ["usr/bin/kate"])
+        self.assertEqual(recipe.script, [])
 
 
 if __name__ == "__main__":

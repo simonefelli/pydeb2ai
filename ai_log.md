@@ -346,3 +346,10 @@
   All six now list the missing packages; the change only adds lines. An exclusion is a no-op when a package isn't pulled in, so builds that never bundled Mesa are unchanged.
 * **Guard test (`tests/test_recipe.py`):** Every recipe under `verified_yml/` must exclude all three Mesa packages, so the rule can't regress (111 tests).
 
+## v1.0.31 (2026-12-21)
+* **New verified recipe: `verified_yml/resolute_on_trixy/Kate-resolute.yml`** (32 total). Kate 25.12.3 (Qt6/KF6) from Ubuntu 26.04 "resolute" on Debian trixie, `bundle_libc: true`. The `--draft` recipe built and ran on the first try; the only manual addition is `sonnet6-plugins`.
+* **Spell checking for KDE apps (`drafter.py`):** Kate logged `kf.sonnet.core: Sonnet: No speller backends available!` because Sonnet's hunspell/aspell backends live in a separate package that apps only recommend. `--draft` now adds `sonnet6-plugins` when `libkf6sonnetcore6` is in the dependency tree (`sonnet-plugins` for KF5's `libkf5sonnetcore5`). The plugins read the host's dictionaries (`/usr/share/hunspell`).
+* **setuid/setgid bits cleared (`appdir.py`, `normalize_permissions()`):** The Kate build pulled PAM in through polkit, and appimagetool warned about `usr/sbin/unix_chkpwd` and `pam_extrausers_chkpwd` (mode 2755). AppImages are mounted `nosuid`, so these bits never grant privileges, and appimagetool says the warning may become a build error. Permission normalization, the last step before packaging, now clears them and logs which files changed.
+* **Known harmless message:** `qt.qpa.services: Failed to register with host portal ... Connection already associated with an application ID` comes from Qt registering its app ID with xdg-desktop-portal on a connection that already has one; it has no visible effect.
+* **Docs & Tests:** Updated `README.md`, `manual.md` and `examples/example.yml`; added 3 tests (114 total).
+

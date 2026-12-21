@@ -427,6 +427,11 @@ def draft_recipe_from_index(
         # without it toolbar icons silently disappear even if libqt6svg6 is a dependency.
         if _in_index("qt6-svg-plugins"):
             packages.append("qt6-svg-plugins")
+        # KDE's spell checker (Sonnet) loads its hunspell/aspell backends as plugins from a
+        # separate, only-Recommended package; without it Kate & co. log "Sonnet: No speller
+        # backends available!" and spell checking is off. Dictionaries come from the host.
+        if "libkf6sonnetcore6" in deps and _in_index("sonnet6-plugins"):
+            packages.append("sonnet6-plugins")
         if has_qt6_webengine:
             env["QTWEBENGINEPROCESS_PATH"] = "$HERE/usr/lib/qt6/libexec/QtWebEngineProcess"
             env["QTWEBENGINE_RESOURCES_PATH"] = "$HERE/usr/share/qt6/resources/"
@@ -436,6 +441,8 @@ def draft_recipe_from_index(
         env["QT_PLUGIN_PATH"] = f"$HERE/usr/lib/{triplet}/qt5/plugins"
         if has_qt5_svg and _in_index("libqt5svg5"):
             packages.append("libqt5svg5")
+        if "libkf5sonnetcore5" in deps and _in_index("sonnet-plugins"):
+            packages.append("sonnet-plugins")
 
     if has_gtk4:
         if _in_index("libgtk-4-common"):

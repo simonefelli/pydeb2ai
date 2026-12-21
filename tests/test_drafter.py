@@ -418,5 +418,34 @@ class TestDrafterV1029(unittest.TestCase):
         self.assertEqual(native.wrap_bins, [])
 
 
+class TestDrafterSonnetV1031(unittest.TestCase):
+    """v1.0.31: KDE apps using Sonnet get its spell-check backend plugins."""
+
+    def _draft(self, kf):
+        from pydeb2ai.apt import AptIndex, PackageEntry
+        from pydeb2ai.drafter import draft_recipe_from_index
+        core, qt, plugins = {
+            6: ("libkf6sonnetcore6", "libqt6core6t64", "sonnet6-plugins"),
+            5: ("libkf5sonnetcore5", "libqt5core5t64", "sonnet-plugins"),
+        }[kf]
+        idx = AptIndex()
+        idx.add_entries([
+            PackageEntry(name="kate", version="4:25.12.3-0ubuntu1",
+                         filename="pool/universe/k/kate/kate_25.12.3-0ubuntu1_amd64.deb",
+                         depends=[[qt], [core]]),
+            PackageEntry(name=qt, version="6.10.2-1", filename=f"pool/main/q/{qt}_6.10.2-1_amd64.deb"),
+            PackageEntry(name=core, version="6.20.0-1", filename=f"pool/main/k/{core}_6.20.0-1_amd64.deb"),
+            PackageEntry(name=plugins, version="6.20.0-1", filename=f"pool/main/k/{plugins}_6.20.0-1_amd64.deb"),
+        ])
+        return draft_recipe_from_index(
+            index=idx, package_name="kate", dist="resolute", host_dist="trixie",
+            sources=["deb http://archive.ubuntu.com/ubuntu resolute main"],
+        )
+
+    def test_kf6_and_kf5_sonnet_plugins_are_added(self):
+        self.assertIn("    - sonnet6-plugins", self._draft(6).yaml_text)
+        self.assertIn("    - sonnet-plugins", self._draft(5).yaml_text)
+
+
 if __name__ == "__main__":
     unittest.main()
