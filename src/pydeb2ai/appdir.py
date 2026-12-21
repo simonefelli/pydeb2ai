@@ -12,7 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .apprun import bundled_lib_path, detect_private_lib_dirs, render_ld_shim
 from .apt import download_file, read_list_file
@@ -654,6 +654,113 @@ def install_glycin_bwrap_shim(
     )
     os.chmod(bwrap, 0o755)
     log.info("Installed glycin bwrap shim at usr/bin/bwrap")
+
+
+# Debian/Ubuntu install GStreamer plugins in `usr/lib/<triplet>/gstreamer-1.0/` and the
+# out-of-process plugin scanner in `usr/lib/<triplet>/gstreamer1.0/gstreamer-1.0/`.
+_GST_PLUGIN_DIR_GLOB = "usr/lib/*/gstreamer-1.0"
+_GST_SCANNER_GLOB = "usr/lib/*/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
+
+
+def _find_bundled_gstreamer(appdir: Path) -> Tuple[Optional[Path], Optional[Path]]:
+    """Return (plugin dir, gst-plugin-scanner) bundled in `appdir`, each None when absent.
+
+    A plugin dir only counts when it holds at least one `libgst*.so`: an empty dir left
+    behind by a package must not redirect GStreamer away from the host plugins.
+    """
+    plugin_dir = next(
+        (d for d in sorted(appdir.glob(_GST_PLUGIN_DIR_GLOB)) if d.is_dir() and any(d.glob("libgst*.so"))),
+        None,
+    )
+    scanner = next(
+        (p for p in sorted(appdir.glob(_GST_SCANNER_GLOB)) if p.is_file() or p.is_symlink()),
+        None,
+    )
+    return plugin_dir, scanner
+
+
+def gstreamer_env_defaults(appdir: Path, app_name: str) -> Dict[str, str]:
+    """AppRun environment that pins GStreamer to the plugins bundled in `appdir`.
+
+    Without it, a bundled (newer) libgstreamer reads the host's plugin dir and the host's
+    `~/.cache/gstreamer-1.0` registry, mixing plugins built for two GStreamer releases.
+    The registry goes to a per-app file so the host registry is never rewritten with
+    AppImage mount paths. Returns {} when no bundled plugins exist.
+    """
+    plugin_dir, scanner = _find_bundled_gstreamer(appdir)
+    if plugin_dir is None:
+        return {}
+    env = {
+        "GST_PLUGIN_SYSTEM_PATH_1_0": f"$HERE/{plugin_dir.relative_to(appdir).as_posix()}",
+        "GST_REGISTRY_1_0": f"/tmp/{app_name}-gst-registry.bin",
+    }
+    if scanner is not None:
+        env["GST_PLUGIN_SCANNER_1_0"] = f"$HERE/{scanner.relative_to(appdir).as_posix()}"
+    return env
+
+
+def install_gst_plugin_scanner_shim(
+    appdir: Path, bundle_libc: bool, extra_lib_dirs: Optional[Sequence[str]] = None
+) -> bool:
+    """Wrap the bundled `gst-plugin-scanner` with an ld-linux shim under bundle_libc.
+
+    GStreamer forks the scanner as a separate program to load each plugin safely. Started
+    directly, it uses the host loader and the host's older libgstreamer, so every bundled
+    plugin fails with errors such as "undefined symbol: gst_state_get_name" (seen when
+    bundling Ubuntu resolute's GStreamer 1.28 on trixie's 1.26). Returns True when wrapped.
+    """
+    if not bundle_libc:
+        return False
+    _, scanner = _find_bundled_gstreamer(appdir)
+    if scanner is None:
+        return False
+    rel = scanner.relative_to(appdir).as_posix()
+    # Reuse the wrap_bins machinery; it skips the scanner if a recipe already wrapped it.
+    return install_wrap_bins_shims(appdir, [rel], bundle_libc=True, extra_lib_dirs=extra_lib_dirs) > 0
+
+
+# hicolor contexts whose `scalable/<context>` dirs hicolor's index.theme declares. GTK only
+# searches dirs listed in index.theme, so Adwaita contexts outside this set (e.g. `ui`,
+# `legacy`) are filed under `actions`; the context never affects icon lookup by name.
+_HICOLOR_SCALABLE_CONTEXTS = {
+    "actions", "animations", "apps", "categories", "devices", "emblems",
+    "emotes", "filesystems", "intl", "mimetypes", "places", "status",
+}
+
+
+def add_symbolic_icon_fallback(appdir: Path) -> int:
+    """Expose bundled Adwaita symbolic icons through hicolor, the universal fallback theme.
+
+    GTK4 apps request names like `user-home-symbolic`. GTK searches the desktop's icon
+    theme, its `Inherits=` chain, then hicolor, but never Adwaita unless the theme inherits
+    it. Many themes (e.g. elementary-xfce: `Inherits=hicolor`) lack these names, so icons
+    vanish even though Adwaita is bundled. Relative symlinks under
+    `hicolor/scalable/<context>/` fill only the gaps: the user's theme still wins whenever
+    it has the icon, and existing hicolor files are never replaced. Returns links added.
+    """
+    adwaita = appdir / "usr/share/icons/Adwaita/symbolic"
+    if not adwaita.is_dir():
+        return 0
+    hicolor = appdir / "usr/share/icons/hicolor"
+    added = 0
+    for src in sorted(adwaita.rglob("*-symbolic.*")):
+        if src.suffix not in (".svg", ".png") or not (src.is_file() or src.is_symlink()):
+            continue
+        rel_parts = src.parent.relative_to(adwaita).parts
+        context = rel_parts[0] if rel_parts and rel_parts[0] in _HICOLOR_SCALABLE_CONTEXTS else "actions"
+        dest = hicolor / "scalable" / context / src.name
+        if dest.exists() or dest.is_symlink():
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(os.path.relpath(src, dest.parent), dest)
+        added += 1
+    if added:
+        # A prebuilt cache would not list the new links; GTK then trusts the stale cache.
+        cache = hicolor / "icon-theme.cache"
+        if cache.exists():
+            cache.unlink()
+        log.info("Added %d Adwaita symbolic icon fallback(s) to hicolor", added)
+    return added
 
 
 def install_python3_libc_shim(

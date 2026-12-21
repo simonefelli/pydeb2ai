@@ -319,3 +319,22 @@
 * **Bugfix found by the new tests (`cli.py`):** `_setup_logging()` dropped the previous run's log handlers without closing them, leaking an open log file per build when `main()` runs more than once in a process (seen as `ResourceWarning: unclosed file`). Handlers are now removed and closed.
 * **Docs:** Updated `README.md`, `manual.md` (test-suite section) and `examples/example.yml` version strings.
 
+## v1.0.29 (2026-12-21)
+* **New verified recipe: `verified_yml/resolute_on_trixy/Gthumb-resolute.yml`** (31 total). gthumb 4.0.4 (GTK4) from `ppa:ubuntuhandbook1/gthumb` on Ubuntu 26.04 "resolute", run on Debian trixie with `bundle_libc: true`. The first `--draft` build showed three problems:
+  1. Video failed: gthumb's own `libexec/gthumb/video-thumbnailer` ran with the host loader (`libexiv2.so.28: cannot open shared object file`).
+  2. GStreamer's `gst-plugin-scanner` loaded trixie's libgstreamer 1.26 (`undefined symbol: gst_state_get_name` in every bundled 1.28 plugin), and no playback plugins were bundled at all (gthumb only Recommends them).
+  3. Under the elementary-xfce-dark icon theme, `user-home-symbolic` and four `folder-*-symbolic` icons were missing.
+
+  Fixing (1) and (2) in the recipe gave a working build with video. (1)-(3) are now folded into the core below, so the verified recipe only adds `wrap_bins:` for the helper and the plugin packages.
+* **Bundled GStreamer automation (`appdir.py`, `cli.py`):** Under `bundle_libc`, when the AppDir bundles GStreamer plugins:
+  * `gstreamer_env_defaults()` makes AppRun set `GST_PLUGIN_SYSTEM_PATH_1_0`, `GST_PLUGIN_SCANNER_1_0` and a per-app `GST_REGISTRY_1_0`; a recipe's own `env:` values win.
+  * `install_gst_plugin_scanner_shim()` wraps `gst-plugin-scanner` with the bundled ld-linux, reusing the `wrap_bins:` machinery, so a recipe that also lists it is not wrapped twice.
+* **Adwaita symbolic icon fallback (`appdir.py`, `add_symbolic_icon_fallback()`):** GTK4 resolves symbolic names through the desktop theme, its `Inherits=` chain, then hicolor, never Adwaita unless inherited. elementary-xfce inherits only hicolor, so bundled Adwaita icons were unreachable. The build now adds relative symlinks from `hicolor/scalable/<context>/` to the bundled `Adwaita/symbolic` icons, only where hicolor has no icon of that name. Adwaita contexts hicolor doesn't declare (e.g. `ui`) are filed under `actions`, and a stale `hicolor/icon-theme.cache` is removed. The user's theme still wins wherever it has an icon. This applies to every build that bundles Adwaita, with or without `bundle_libc`.
+* **`--draft` (`drafter.py`):**
+  * Under `bundle_libc`, ELF programs in the root package's `usr/libexec/` (glycin loaders excluded, which have their own shim) are emitted as `wrap_bins:`.
+  * Cross-release GUI apps that link `libgstreamer*` directly but depend on no `gstreamer1.0-plugins-*` get `gstreamer1.0-plugins-base`, `-good`, `-libav`, `-gl` and `-pulseaudio` (plus `-gtk4` or `-gtk3`), filtered to what the index has, with `include_debs:` for the excluded ones and a note in the draft header.
+  * The `GST_*` `env:` block is now only emitted for native recipes, since `bundle_libc` builds set it themselves.
+
+  With these changes, `--draft gthumb --dist resolute` with the PPA source produces the verified recipe.
+* **Docs & Tests:** Updated `README.md`, `manual.md` (build lifecycle, bundle_libc helpers, pairing rules, `--draft` PPA example, new recipe pattern D) and `examples/example.yml`. Added 9 tests (111 total), including an end-to-end pipeline check that a bundled plugin and scanner produce the GST_* AppRun settings, a wrapped scanner and a working hicolor icon link, and that a recipe's own `GST_*` values win.
+

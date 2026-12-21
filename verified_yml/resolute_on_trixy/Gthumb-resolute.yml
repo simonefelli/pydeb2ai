@@ -1,0 +1,58 @@
+# gthumb 4 (GTK4) from ppa:ubuntuhandbook1/gthumb on Ubuntu 26.04 "resolute", run on Debian trixie.
+# Bundled GStreamer is handled by the build itself under bundle_libc (GST_* settings and
+# a wrapped gst-plugin-scanner), so only the app's own helper needs wrap_bins: here.
+
+app: gthumb
+bundle_libc: true
+prune_docs: true
+# Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)
+binpatch_files:
+  - usr/bin/gthumb
+# Helper programs the app starts itself must also use the bundled glibc
+wrap_bins:
+  - usr/libexec/gthumb/video-thumbnailer
+
+ingredients:
+  dist: resolute
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu resolute main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu resolute-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu resolute-security main restricted universe multiverse
+    - deb https://ppa.launchpadcontent.net/ubuntuhandbook1/gthumb/ubuntu resolute main
+  packages:
+    - gthumb
+    - libgtk-4-common
+    - glib-networking
+    - librsvg2-common
+    # GStreamer elements the gthumb 4 video viewer creates: playbin (base), scaletempo and
+    # videoflip (good), glsinkbin (gl), gtk4paintablesink (gtk4), plus decoders (libav)
+    # and audio output (pulseaudio, also served by PipeWire).
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+    - gstreamer1.0-libav
+    - gstreamer1.0-gl
+    - gstreamer1.0-pulseaudio
+    - gstreamer1.0-gtk4
+  include_debs:
+    - glib-networking
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+    - gstreamer1.0-pulseaudio
+    - libstdc++6
+    - libpango-1.0-0
+    - libpangocairo-1.0-0
+    - libpangoft2-1.0-0
+    - libfontconfig1
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+    - libfontconfig.so.1
+    - libwayland-client.so.0
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - procps
+    - systemd
+    - dbus-user-session

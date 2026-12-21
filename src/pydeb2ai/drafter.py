@@ -225,6 +225,8 @@ class DebInspection:
 
     hardcoded_usr_paths: List[str] = field(default_factory=list)
     desktop_icons: List[str] = field(default_factory=list)
+    # ELF helper programs under usr/libexec/ that the app starts as separate processes.
+    libexec_helpers: List[str] = field(default_factory=list)
 
 
 def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
@@ -269,7 +271,29 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
                     if icon and icon not in desktop_icons:
                         desktop_icons.append(icon)
 
-    return DebInspection(hardcoded_usr_paths=matched_paths, desktop_icons=desktop_icons)
+    # Helpers in usr/libexec/ are exec'd by the app itself, bypassing AppRun, so under
+    # bundle_libc they need wrap_bins: (e.g. gthumb 4's libexec/gthumb/video-thumbnailer
+    # failed with "libexiv2.so.28: cannot open shared object file"). glycin loaders are
+    # skipped: the automatic bwrap shim already runs them through the bundled loader.
+    libexec_helpers: List[str] = []
+    usr_libexec = root_dir / "usr/libexec"
+    if usr_libexec.is_dir():
+        for p in sorted(usr_libexec.rglob("*")):
+            if not p.is_file() or p.is_symlink() or "glycin-loaders" in p.parts:
+                continue
+            try:
+                with p.open("rb") as fh:
+                    is_elf = fh.read(4) == b"\x7fELF"
+            except OSError:
+                continue
+            if is_elf:
+                libexec_helpers.append(p.relative_to(root_dir).as_posix())
+
+    return DebInspection(
+        hardcoded_usr_paths=matched_paths,
+        desktop_icons=desktop_icons,
+        libexec_helpers=libexec_helpers,
+    )
 
 
 def inspect_root_deb_entry(entry: PackageEntry) -> Optional[DebInspection]:
@@ -435,9 +459,37 @@ def draft_recipe_from_index(
                 packages.append(py_pkg)
         include_debs.extend(["python3", "python3-minimal", "libpython3-stdlib"])
 
+    # An app that links libgstreamer directly but pulls in no plugin packages (they are
+    # only Recommends, e.g. gthumb 4) cannot play media once bundled: under bundle_libc the
+    # bundled GStreamer may not use the host's plugins. Add the common playback set:
+    # playbin (base), demuxers/effects (good), decoders (libav), GL sinks (gl), audio
+    # output (pulseaudio, also served by PipeWire) and the toolkit's video sink.
+    links_gstreamer = any(alt.startswith("libgstreamer") for group in entry.depends for alt in group)
+    if bundle_libc and has_gui and links_gstreamer and not gst_plugin_pkgs:
+        playback = [
+            "gstreamer1.0-plugins-base",
+            "gstreamer1.0-plugins-good",
+            "gstreamer1.0-libav",
+            "gstreamer1.0-gl",
+            "gstreamer1.0-pulseaudio",
+        ]
+        if has_gtk4:
+            playback.append("gstreamer1.0-gtk4")
+        elif has_gtk3:
+            playback.append("gstreamer1.0-gtk3")
+        added = [p for p in playback if _in_index(p)]
+        if added:
+            packages.extend(added)
+            # Filtered against data/excludedeblist below, so only the blocked ones remain.
+            include_debs.extend(added)
+            notes.append("GStreamer playback plugins added (the app links libgstreamer but depends on no plugins).")
+
     if gst_plugin_pkgs:
         packages.extend(gst_plugin_pkgs)
         include_debs.extend(gst_plugin_pkgs)
+    # Under bundle_libc the build sets these GST_* defaults itself (cli.py ->
+    # gstreamer_env_defaults()), so only native recipes need them spelled out.
+    if gst_plugin_pkgs and not bundle_libc:
         env["GST_PLUGIN_SYSTEM_PATH_1_0"] = f"$HERE/usr/lib/{triplet}/gstreamer-1.0"
         env["GST_PLUGIN_SCANNER_1_0"] = (
             f"$HERE/usr/lib/{triplet}/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
@@ -540,6 +592,12 @@ def draft_recipe_from_index(
         lines.append("binpatch_files:")
         for target in relocation_targets:
             lines.append(f"  - {target}")
+    if bundle_libc and inspection and inspection.libexec_helpers:
+        log.debug("Detected libexec helper programs: %s", ", ".join(inspection.libexec_helpers))
+        lines.append("# Helper programs the app starts itself must also use the bundled glibc")
+        lines.append("wrap_bins:")
+        for helper in inspection.libexec_helpers:
+            lines.append(f"  - {helper}")
 
     if env:
         lines.append("")

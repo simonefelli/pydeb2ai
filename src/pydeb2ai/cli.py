@@ -30,6 +30,7 @@ from typing import List, Optional, Sequence, Tuple
 
 from . import __app_name__, __version__
 from .appdir import (
+    add_symbolic_icon_fallback,
     apply_binpatch,
     apply_binpatch_files,
     build_union_preload,
@@ -43,7 +44,9 @@ from .appdir import (
     flatten_aux_lib_dirs,
     generate_pixbuf_cache,
     get_initial_icon,
+    gstreamer_env_defaults,
     install_glycin_bwrap_shim,
+    install_gst_plugin_scanner_shim,
     install_python3_libc_shim,
     install_qtwebengine_libc_shim,
     install_wrap_bins_shims,
@@ -425,12 +428,22 @@ def run_build(args: argparse.Namespace) -> int:
         # Flatten private lib dirs BEFORE generating AppRun so its library path only
         # lists directories that still exist (e.g. pulseaudio/ is merged into its parent).
         flatten_aux_lib_dirs(appdir)
+        # Under bundle_libc a bundled GStreamer must use only its own plugins and scanner;
+        # values a recipe sets in `env:` always win over these defaults.
+        apprun_env = dict(recipe.env)
+        if bundle_libc:
+            gst_defaults = {
+                k: v for k, v in gstreamer_env_defaults(appdir, recipe.lowerapp).items() if k not in apprun_env
+            }
+            if gst_defaults:
+                log.info("Bundled GStreamer detected: AppRun sets %s", ", ".join(sorted(gst_defaults)))
+                apprun_env = {**gst_defaults, **apprun_env}
         write_apprun(
             appdir=appdir,
             bundle_libc=bundle_libc,
             union=recipe.union,
             arch=system_arch,
-            env=recipe.env,
+            env=apprun_env,
             cache_dir=cache_dir,
             binpatch=recipe.binpatch,
             chdir_usr=recipe.effective_chdir_usr,
@@ -453,12 +466,14 @@ def run_build(args: argparse.Namespace) -> int:
 
         compile_schemas_and_mime(appdir)
         generate_pixbuf_cache(appdir, bundle_libc=bundle_libc)
+        add_symbolic_icon_fallback(appdir)
         # Re-scan private lib dirs after `script:` (it may have moved libraries) and
         # give every loader shim the same search path as AppRun.
         shim_lib_dirs = detect_private_lib_dirs(appdir)
         install_glycin_bwrap_shim(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
         install_python3_libc_shim(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
         install_qtwebengine_libc_shim(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
+        install_gst_plugin_scanner_shim(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
         install_wrap_bins_shims(
             appdir=appdir,
             wrap_bins=recipe.wrap_bins,
