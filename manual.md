@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.33`  
+**Version:** `1.0.34`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.33.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.34.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.33` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.34` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -121,7 +121,7 @@ pydeb2ai [OPTIONS] RECIPE
 ./pydeb2ai --draft gthumb --dist resolute --source "deb https://ppa.launchpadcontent.net/ubuntuhandbook1/gthumb/ubuntu resolute main" -o Gthumb-resolute.yml
 ```
 
-For KDE apps that use the Sonnet spell checker, `--draft` adds its backend plugins (`sonnet6-plugins` for KF6, `sonnet-plugins` for KF5), which apps only recommend; the dictionaries come from the host. Under `bundle_libc`, `--draft` also lists the ELF helper programs the app ships in `usr/libexec/` (except glycin loaders) under `wrap_bins:`. If the app links GStreamer directly but depends on no plugin packages, it adds the common playback set: `gstreamer1.0-plugins-base`, `-good`, `-libav`, `-gl`, `-pulseaudio`, plus `-gtk4` or `-gtk3` for the toolkit. It then notes this in the draft header.
+For Qt6 apps with a QML user interface (they depend on `libqt6qml6`), `--draft` sets `QML_IMPORT_PATH` to the bundled `usr/lib/<triplet>/qt6/qml`: Qt otherwise looks next to its executable, which is `ld-linux` under `bundle_libc`, and in its compiled-in `/usr` path (Kdenlive's splash and welcome screens failed with "plugin qtquickcontrols2plugin not found"). For KDE apps that use the Sonnet spell checker, `--draft` adds its backend plugins (`sonnet6-plugins` for KF6, `sonnet-plugins` for KF5), which apps only recommend; the dictionaries come from the host. Under `bundle_libc`, `--draft` also lists the ELF helper programs the app ships in `usr/libexec/` (except glycin loaders) under `wrap_bins:`. If the app links GStreamer directly but depends on no plugin packages, it adds the common playback set: `gstreamer1.0-plugins-base`, `-good`, `-libav`, `-gl`, `-pulseaudio`, plus `-gtk4` or `-gtk3` for the toolkit. It then notes this in the draft header.
 
 `--draft` also looks for libraries the app loads at runtime with `dlopen()`, which are never package dependencies. It collects the library names (`libmp3lame.so.0`, or `libavformat.so.%d` for "any major version") written as strings in the app's own binaries and modules, including the UTF-32 strings wxWidgets uses. It then adds the matching packages that are not already in the dependency tree and are not left to the host by the exclude lists. For Audacity this adds `libavformat62` (FFmpeg import/export) and notes it in the draft header. The `/usr/lib/debug/.dwz/...` debug link that Ubuntu and Debian binaries carry no longer counts as a hardcoded `/usr` path for `binpatch_files:`.
 
@@ -442,6 +442,15 @@ script:
 
 Audio comes from the host: `libasound` and `libjack` are excluded, so ALSA uses the host's PipeWire/PulseAudio plugins, and `libjack.so.0` must be installed on the host (`libjack-jackd2-0`).
 
+### F. An App That Runs Helper Programs (`Kdenlive-resolute.yml`)
+`verified_yml/resolute_on_trixy/Kdenlive-resolute.yml` runs Kdenlive 25.12.3 (Qt6/KF6, MLT 7) from Ubuntu 26.04 on trixie. Kdenlive does its real work in other programs and libraries it finds at runtime, so the `--draft` output needed these additions:
+* **Helper programs in `wrap_bins:`.** Kdenlive renders with `kdenlive_render` and `melt`, probes media with `ffprobe`/`mediainfo` and registers its MIME types with `update-mime-database`, all found through `PATH`. Under `bundle_libc` each must be wrapped, or the kernel starts it with the host loader and glibc (`update-mime-database: ... libxml2.so.16: cannot open shared object file`). `melt` is a symlink, so the real ELF `melt-7` is listed; `wrap_bins:` skips symlinks.
+* **MLT paths in `env:`.** MLT hardcodes `/usr` for its modules, profiles and presets, and its frei0r and LADSPA effects: `MLT_REPOSITORY`, `MLT_DATA`, `MLT_PROFILES_PATH`, `MLT_PRESETS_PATH`, `FREI0R_PATH`, `LADSPA_PATH`. Kdenlive's recommended effect packages (`frei0r-plugins`, `swh-plugins`, `mediainfo`) are added to `packages:`.
+* **KDE platform theme.** With no platform theme, Qt draws the Breeze icons in their light-theme colours, so with the dark colour scheme Kdenlive picks on first run the toolbar icons (New, Open, Save, Paste) were invisible. The host's platform theme cannot be used under `bundle_libc`, so the recipe bundles `plasma-integration` and sets `QT_QPA_PLATFORMTHEME=kde`, which recolours icons for the active scheme. Kdenlive's own "force Breeze icons" settings did not help.
+* `qt6-image-formats-plugins` for the WebP splash image, and `breeze-wallpaper` (39 MB) excluded.
+
+`libOpenGL.so.0` is left to the host by `data/excludelist`; install `libopengl0` if Kdenlive stops with that error. Known harmless: about 80 `plugin not available: ...` lines, effects Kdenlive hides on purpose or whose plugins are not packaged; QML `TypeError: Cannot read property ... of undefined` lines from `Ruler.qml`/`Timeline.qml` while the timeline loads and closes.
+
 ---
 
 ## 11. Debugging, Logging & Troubleshooting
@@ -490,5 +499,6 @@ All tests use Python's built-in `unittest` module and verify:
 * setuid/setgid bits cleared during permission normalization (`tests/test_appdir.py`); Sonnet plugins in `--draft` (`tests/test_drafter.py`)
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
 * `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)
+* `--draft` `QML_IMPORT_PATH` for Qt6 QML apps (`tests/test_drafter.py`)
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

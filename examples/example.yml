@@ -1,5 +1,5 @@
 # =============================================================================
-# pydeb2ai Example Recipe (v1.0.33)
+# pydeb2ai Example Recipe (v1.0.34)
 # =============================================================================
 # This file is a complete, commented reference showing every supported key in a
 # pydeb2ai YAML recipe. It is valid YAML and passes `pydeb2ai --dry-run`.
@@ -74,9 +74,10 @@ prune_docs: true
 # An app that finds its data relative to its own executable needs a path here
 # under bundle_libc, where that executable is ld-linux (Audacity: AUDACITY_PATH).
 env:
-  # Qt5 / Qt6 plugin & QML module paths
+  # Qt5 / Qt6 plugin & QML module paths (Qt6 reads QML_IMPORT_PATH, Qt5 QML2_IMPORT_PATH;
+  # --draft adds QML_IMPORT_PATH for Qt6 apps with a QML UI since v1.0.34)
   QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"
-  QML2_IMPORT_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml"
+  QML_IMPORT_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml"
 
   # Disable QtWebEngine Chromium sandbox inside FUSE/unprivileged containers
   QTWEBENGINE_DISABLE_SANDBOX: "1"

@@ -1,0 +1,85 @@
+# Kdenlive 25.12.3 (KDE video editor, Qt6/KF6 + MLT 7) from Ubuntu 26.04 "resolute", run on Debian trixie.
+# Started from pydeb2ai --draft (v1.0.34 adds QML_IMPORT_PATH itself); manual additions are commented below.
+# Confirmed on the user's trixie machine (2026-12-22): editing, effects, transitions and rendering.
+
+app: kdenlive
+bundle_libc: true
+prune_docs: true
+
+# Kdenlive starts these through PATH (render job, media probing, MIME registration).
+# Under bundle_libc each needs the ld-linux shim, or the host loader runs it against the
+# host glibc ("libxml2.so.16: cannot open shared object file" for update-mime-database).
+# melt is a symlink to melt-7, so the real ELF is wrapped.
+wrap_bins: [melt-7, kdenlive_render, ffmpeg, ffprobe, mediainfo, update-mime-database]
+
+env:
+  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"
+  # Qt looks for QML modules next to /proc/self/exe (the bundled ld-linux) or in /usr;
+  # without this the splash and welcome screens fail ("plugin qtquickcontrols2plugin not found").
+  QML_IMPORT_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml"
+  # KDE platform theme (plasma-integration): recolours Breeze icons for the colour scheme.
+  # Without it the dark scheme Kdenlive picks on first run shows dark toolbar icons on a
+  # dark background (New, Open, Save, Paste looked blank).
+  QT_QPA_PLATFORMTHEME: "kde"
+  # MLT, the engine Kdenlive renders with, hardcodes /usr paths for its modules and data.
+  MLT_REPOSITORY: "$HERE/usr/lib/x86_64-linux-gnu/mlt-7"
+  MLT_DATA: "$HERE/usr/share/mlt-7"
+  MLT_PROFILES_PATH: "$HERE/usr/share/mlt-7/profiles"
+  MLT_PRESETS_PATH: "$HERE/usr/share/mlt-7/presets"
+  FREI0R_PATH: "$HERE/usr/lib/frei0r-1"
+  LADSPA_PATH: "$HERE/usr/lib/ladspa"
+
+ingredients:
+  dist: resolute
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu resolute main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu resolute-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu resolute-security main restricted universe multiverse
+  packages:
+    - kdenlive
+    - qt6-svg-plugins
+    # WebP decoder for the splash/welcome background ("splash-background.webp: Unsupported image format").
+    - qt6-image-formats-plugins
+    # KDE platform theme, see QT_QPA_PLATFORMTHEME above.
+    - plasma-integration
+    - sonnet6-plugins
+    - librsvg2-common
+    - gstreamer1.0-plugins-bad
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-extra
+    - gstreamer1.0-plugins-good
+    # Kdenlive's Recommends: video effects (frei0r), clip metadata (mediainfo), audio effects (LADSPA).
+    - frei0r-plugins
+    - mediainfo
+    - swh-plugins
+  include_debs:
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+    - libstdc++6
+    - libpango-1.0-0
+    - libpangocairo-1.0-0
+    - libpangoft2-1.0-0
+    - libfontconfig1
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+    - libfontconfig.so.1
+    - libwayland-client.so.0
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+    - systemd
+    - dbus-user-session
+    # 39 MB of Plasma wallpapers pulled in by breeze; Kdenlive never shows them.
+    - breeze-wallpaper

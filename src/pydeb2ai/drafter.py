@@ -505,6 +505,11 @@ def draft_recipe_from_index(
     # Toolkit-specific packages & environment variables
     if has_qt6:
         env["QT_PLUGIN_PATH"] = f"$HERE/usr/lib/{triplet}/qt6/plugins"
+        # Qt looks for QML modules next to the executable (the bundled ld-linux under
+        # bundle_libc) or in its compiled-in /usr path, so an app with a QML UI (Kdenlive's
+        # splash and welcome screens) fails with "plugin qtquickcontrols2plugin not found".
+        if any(p.startswith("libqt6qml6") for p in deps):
+            env["QML_IMPORT_PATH"] = f"$HERE/usr/lib/{triplet}/qt6/qml"
         # Always add the SVG image plugin when available: Qt6 icon themes are SVG, and
         # without it toolbar icons silently disappear even if libqt6svg6 is a dependency.
         if _in_index("qt6-svg-plugins"):
