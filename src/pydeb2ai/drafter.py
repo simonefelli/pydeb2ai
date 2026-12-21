@@ -11,15 +11,17 @@ from dataclasses import dataclass, field
 import logging
 from pathlib import Path
 import re
-from typing import Dict, List, Optional, Sequence, Set, Tuple
-
 import tempfile
+from typing import Dict, List, Optional, Sequence, Set
+
 from .appdir import extract_deb
-from .apt import AptIndex, PackageEntry, deb_arch_from_system, download_file
+from .apt import REMOTE_URL_PREFIXES, AptIndex, PackageEntry, deb_arch_from_system, download_file, read_list_file
 from .recipe import load_recipe_text
 
 log = logging.getLogger("pydeb2ai.drafter")
 
+# Release order used to decide whether a target suite is NEWER than the host
+# (which forces `bundle_libc: true`). Aliases share their codename's rank.
 DEBIAN_SUITE_RANK: Dict[str, int] = {
     "buster": 10,
     "bullseye": 11,
@@ -44,6 +46,7 @@ UBUNTU_SUITE_RANK: Dict[str, int] = {
     "stonking": 2610,
 }
 
+# Suites without -security/-updates/-backports pockets (only the main archive exists).
 _ROLLING_OR_TESTING_SUITES = {"forky", "duke", "testing", "sid", "unstable", "experimental"}
 
 _ARCH_MULTIARCH_TRIPLET: Dict[str, str] = {
@@ -53,12 +56,14 @@ _ARCH_MULTIARCH_TRIPLET: Dict[str, str] = {
     "armhf": "arm-linux-gnueabihf",
 }
 
+# Always excluded for GUI apps so the AppImage uses the host GPU driver stack.
 _MESA_EXCLUDES = (
     "mesa-libgallium",
     "libegl-mesa0",
     "libglx-mesa0",
 )
 
+# Pulled in by apt/gpgme-style dependency chains but never needed at app runtime.
 _GNUPG_EXCLUDES = (
     "gnupg",
     "gnupg-l10n",
@@ -171,7 +176,11 @@ def _detect_transitional_target(index: AptIndex, entry: PackageEntry) -> Optiona
 
 
 def _collect_transitive_deps(index: AptIndex, root_entry: PackageEntry) -> Set[str]:
-    """BFS over AptIndex to collect all reachable package names (unfiltered)."""
+    """BFS over AptIndex to collect all reachable package names (unfiltered).
+
+    Mirrors `AptResolver._resolve_alt_group`: an OR-group is satisfied by any
+    alternative already seen, otherwise by its first alternative present in the index.
+    """
     visited: Set[str] = {root_entry.name}
     queue: deque[PackageEntry] = deque([root_entry])
 
@@ -194,21 +203,19 @@ def _collect_transitive_deps(index: AptIndex, root_entry: PackageEntry) -> Set[s
 
 
 def _dedupe(items: Sequence[str]) -> List[str]:
+    """Remove duplicates while keeping first-seen order (stable YAML output)."""
     return list(dict.fromkeys(items))
 
 
 def _load_list_entries(path: Optional[Path]) -> Optional[Set[str]]:
+    """Load a data/ list file as a set, or None when unavailable (disables filtering)."""
     if path is None or not path.is_file():
         return None
-    out: Set[str] = set()
-    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        item = raw.split("#", 1)[0].strip()
-        if item:
-            out.add(item)
-    return out
+    return set(read_list_file(path))
 
 
-
+# Absolute `/usr/share/<x>` or `/usr/lib/<x>` strings compiled into binaries; their
+# presence means the app will not find its data inside the AppDir without relocation.
 _HARDCODED_USR_RE = re.compile(rb"/usr/(?:share|lib)/[A-Za-z0-9._+-]+")
 
 
@@ -271,7 +278,7 @@ def inspect_root_deb_entry(entry: PackageEntry) -> Optional[DebInspection]:
         return None
     with tempfile.TemporaryDirectory(prefix="pydeb2ai_draft_") as td:
         td_path = Path(td)
-        if entry.filename.startswith(("http://", "https://", "ftp://")):
+        if entry.filename.startswith(REMOTE_URL_PREFIXES):
             deb_path = td_path / Path(entry.filename).name
             log.info("Inspecting root .deb: %s", entry.filename)
             download_file(entry.filename, deb_path)
@@ -344,7 +351,6 @@ def draft_recipe_from_index(
 
     # Detect toolkits and runtimes from the transitive dependency graph
     has_qt6 = any(p.startswith(("libqt6core6", "libqt6gui6", "libqt6widgets6")) for p in deps)
-    has_qt6_svg = any(p.startswith("libqt6svg6") for p in deps)
     has_qt6_webengine = any(p.startswith("libqt6webenginecore") for p in deps)
     has_qt5 = any(p.startswith(("libqt5core5", "libqt5gui5", "libqt5widgets5")) for p in deps)
     has_qt5_svg = any(p.startswith("libqt5svg5") for p in deps)
@@ -393,7 +399,9 @@ def draft_recipe_from_index(
     # Toolkit-specific packages & environment variables
     if has_qt6:
         env["QT_PLUGIN_PATH"] = f"$HERE/usr/lib/{triplet}/qt6/plugins"
-        if (has_qt6_svg or _in_index("qt6-svg-plugins")) and _in_index("qt6-svg-plugins"):
+        # Always add the SVG image plugin when available: Qt6 icon themes are SVG, and
+        # without it toolbar icons silently disappear even if libqt6svg6 is a dependency.
+        if _in_index("qt6-svg-plugins"):
             packages.append("qt6-svg-plugins")
         if has_qt6_webengine:
             env["QTWEBENGINEPROCESS_PATH"] = "$HERE/usr/lib/qt6/libexec/QtWebEngineProcess"
@@ -500,7 +508,7 @@ def draft_recipe_from_index(
     # Render clean, commented YAML
     mode_label = f"cross-release ({dist} on {host_dist})" if bundle_libc else f"native ({dist})"
     lines: List[str] = [
-        f"# Draft recipe generated by pydeb2ai --draft",
+        "# Draft recipe generated by pydeb2ai --draft",
         f"# Package  : {target_pkg} ({entry.version})",
         f"# Mode     : {mode_label}",
         f"# Toolkits : {', '.join(detected) if detected else 'CLI / generic'}",

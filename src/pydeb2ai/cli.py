@@ -25,7 +25,7 @@ import shutil
 import subprocess
 import sys
 import time
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 from . import __app_name__, __version__
 from .appdir import (
@@ -112,6 +112,37 @@ def _detect_system_arch(override: Optional[str] = None) -> str:
     if re.match(r"^i.86$", m):
         return "i686"
     return m
+
+
+def _resolve_logfile(args: argparse.Namespace, start_dir: Path, base_name: str) -> Optional[Path]:
+    """Return the debug log path from `--log`/`$PYDEB2AI_LOG`, a timestamped default, or None."""
+    if args.no_log:
+        return None
+    if args.log_file:
+        lp = Path(args.log_file).expanduser()
+        return lp if lp.is_absolute() else (start_dir / lp)
+    return _default_logfile(start_dir, base_name)
+
+
+def _log_header(title: str, rows: Sequence[Tuple[str, str]]) -> None:
+    """Log the aligned `Key : value` diagnostic header shown at the top of every run."""
+    log.info("==================== %s %s ====================", __app_name__, title)
+    log.info("%-12s: %s v%s", "Version", __app_name__, __version__)
+    log.info("%-12s: %s", "Timestamp", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"))
+    log.info("%-12s: %s", "Python", sys.version.split()[0])
+    for key, value in rows:
+        log.info("%-12s: %s", key, value)
+    log.info("==============================================================")
+
+
+def _cache_dir() -> Path:
+    """Return the download cache dir (`$XDG_CACHE_HOME/pydeb2ai`, default `~/.cache`).
+
+    An empty `XDG_CACHE_HOME` is treated as unset (per the XDG spec) instead of
+    silently producing a cache dir relative to the current directory.
+    """
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / __app_name__
 
 
 def _setup_logging(logfile: Optional[Path], verbose: bool, stream=None) -> None:
@@ -203,21 +234,18 @@ def run_build(args: argparse.Namespace) -> int:
         return 1
 
     # Resolve debug log destination before validating so YAML errors are logged too.
-    logfile: Optional[Path] = None
-    if not args.no_log:
-        if args.log_file:
-            lp = Path(args.log_file)
-            logfile = lp if lp.is_absolute() else (start_dir / lp)
-        else:
-            logfile = _default_logfile(start_dir, args.recipe)
-
+    logfile = _resolve_logfile(args, start_dir, args.recipe)
     _setup_logging(logfile, verbose=args.verbose)
 
     repo_root = _repo_root()
     data_dir = repo_root / "data"
-    cache_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / __app_name__
+    cache_dir = _cache_dir()
     system_arch = _detect_system_arch(args.arch)
-    deb_arch = deb_arch_from_system(system_arch)
+    try:
+        deb_arch = deb_arch_from_system(system_arch)
+    except ValueError as exc:
+        log.error("%s (supported: x86_64, aarch64, i686, armv7l)", exc)
+        return 1
 
     try:
         recipe = load_recipe_file(recipe_path, allow_unknown_keys=args.allow_unknown_keys)
@@ -230,30 +258,29 @@ def run_build(args: argparse.Namespace) -> int:
     effective_runtime = "uruntime" if args.dwarfs else (args.runtime or recipe.runtime or "appimagetool")
 
     # Emit reproducible environment diagnostics at the top of every build log.
-    log.info("==================== %s debug header ====================", __app_name__)
-    log.info("Version     : %s v%s", __app_name__, __version__)
-    log.info("Timestamp   : %s", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"))
-    log.info("Python      : %s", sys.version.split()[0])
-    log.info("Working dir : %s", start_dir)
-    log.info("Install dir : %s", repo_root)
-    log.info("Host OS     : %s", _detect_host_os())
-    log.info("Kernel      : %s", " ".join(platform.uname()[:3]))
     host_glibc = _detect_host_glibc()
-    log.info("Host glibc  : %s", host_glibc)
-    log.info(
-        "Options     : APP=%s BUNDLE_LIBC=%s BINPATCH=%s UNION=%s RUNTIME=%s ARCH=%s(%s) DRY_RUN=%s",
-        recipe.app,
-        bundle_libc,
-        recipe.binpatch,
-        recipe.union,
-        effective_runtime,
-        system_arch,
-        deb_arch,
-        args.dry_run,
-    )
+    header = [
+        ("Working dir", str(start_dir)),
+        ("Install dir", str(repo_root)),
+        ("Host OS", _detect_host_os()),
+        ("Kernel", " ".join(platform.uname()[:3])),
+        ("Host glibc", host_glibc),
+        (
+            "Options",
+            f"APP={recipe.app} BUNDLE_LIBC={bundle_libc} BINPATCH={recipe.binpatch} "
+            f"UNION={recipe.union} RUNTIME={effective_runtime} ARCH={system_arch}({deb_arch}) "
+            f"DRY_RUN={args.dry_run}",
+        ),
+    ]
     if logfile:
-        log.info("Log file    : %s", logfile)
-    log.info("==============================================================")
+        header.append(("Log file", str(logfile)))
+    _log_header("debug header", header)
+    if recipe.binpatch and bundle_libc:
+        # binpatch rewrites every `/usr` string, including inside the bundled glibc.
+        log.warning(
+            "binpatch: true together with bundle_libc: true can corrupt the bundled glibc; "
+            "prefer targeted `sed -i 's|/usr|././|g'` on the app binaries instead."
+        )
     log.debug("Recipe (%s):\n%s", recipe.source_path, recipe.raw_text.rstrip())
 
     # Use monotonic clock for accurate elapsed timing immune to NTP jumps.
@@ -346,23 +373,17 @@ def run_build(args: argparse.Namespace) -> int:
                 resolver.resolve_and_download(pkg)
 
             active_debs = resolver.active_debs
-            apt_sec = time.monotonic() - t_apt_start
-
-            if args.dry_run:
-                log.info(
-                    "Dry-run complete: %d active .deb(s) resolved, %d unresolved (APT %s).",
-                    len(active_debs),
-                    len(resolver.unresolved),
-                    _format_duration(apt_sec),
-                )
-                return 0
+            unresolved_count: Optional[int] = len(resolver.unresolved)
         else:
-            apt_sec = time.monotonic() - t_apt_start
+            unresolved_count = None
+        apt_sec = time.monotonic() - t_apt_start
 
         if args.dry_run:
+            unresolved_note = f", {unresolved_count} unresolved" if unresolved_count is not None else ""
             log.info(
-                "Dry-run complete: %d active .deb(s) (APT %s).",
+                "Dry-run complete: %d active .deb(s)%s (APT %s).",
                 len(active_debs),
+                unresolved_note,
                 _format_duration(apt_sec),
             )
             return 0
@@ -415,15 +436,17 @@ def run_build(args: argparse.Namespace) -> int:
 
         compile_schemas_and_mime(appdir)
         generate_pixbuf_cache(appdir, bundle_libc=bundle_libc)
-        install_glycin_bwrap_shim(appdir, bundle_libc=bundle_libc)
-        install_python3_libc_shim(appdir, bundle_libc=bundle_libc)
-        install_qtwebengine_libc_shim(appdir, bundle_libc=bundle_libc)
-        # Re-scan private lib dirs after `script:` in case the script rearranged libs.
+        # Re-scan private lib dirs after `script:` (it may have moved libraries) and
+        # give every loader shim the same search path as AppRun.
+        shim_lib_dirs = detect_private_lib_dirs(appdir)
+        install_glycin_bwrap_shim(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
+        install_python3_libc_shim(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
+        install_qtwebengine_libc_shim(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
         install_wrap_bins_shims(
             appdir=appdir,
             wrap_bins=recipe.wrap_bins,
             bundle_libc=bundle_libc,
-            extra_lib_dirs=detect_private_lib_dirs(appdir),
+            extra_lib_dirs=shim_lib_dirs,
         )
 
         # Detect version before pruning/patching so .deb filename matching stays exact.
@@ -501,38 +524,30 @@ def run_build(args: argparse.Namespace) -> int:
 def run_draft(args: argparse.Namespace) -> int:
     """Query Debian/Ubuntu APT indexes and write or print a starter YAML recipe."""
     start_dir = Path.cwd().resolve()
-    logfile: Optional[Path] = None
-    if not args.no_log:
-        if args.log_file:
-            lp = Path(args.log_file)
-            logfile = lp if lp.is_absolute() else (start_dir / lp)
-        else:
-            logfile = _default_logfile(start_dir, f"draft-{args.draft}")
+    logfile = _resolve_logfile(args, start_dir, f"draft-{args.draft}")
 
     # Send progress logs to stderr during --draft so stdout stays clean YAML for piping.
     _setup_logging(logfile=logfile, verbose=args.verbose, stream=sys.stderr)
     repo_root = _repo_root()
     data_dir = repo_root / "data"
     system_arch = _detect_system_arch(args.arch)
-    deb_arch = deb_arch_from_system(system_arch)
+    try:
+        deb_arch = deb_arch_from_system(system_arch)
+    except ValueError as exc:
+        log.error("%s (supported: x86_64, aarch64, i686, armv7l)", exc)
+        return 1
 
-    log.info("==================== %s --draft header ====================", __app_name__)
-    log.info("Version     : %s v%s", __app_name__, __version__)
-    log.info("Timestamp   : %s", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"))
-    log.info("Python      : %s", sys.version.split()[0])
-    log.info("Host OS     : %s", _detect_host_os())
-    log.info(
-        "Options     : PKG=%s DIST=%s HOST=%s ARCH=%s(%s) INSPECT=%s",
-        args.draft,
-        args.dist or "auto",
-        args.host or "auto",
-        system_arch,
-        deb_arch,
-        not args.no_inspect,
-    )
+    header = [
+        ("Host OS", _detect_host_os()),
+        (
+            "Options",
+            f"PKG={args.draft} DIST={args.dist or 'auto'} HOST={args.host or 'auto'} "
+            f"ARCH={system_arch}({deb_arch}) INSPECT={not args.no_inspect}",
+        ),
+    ]
     if logfile:
-        log.info("Log file    : %s", logfile)
-    log.info("==============================================================")
+        header.append(("Log file", str(logfile)))
+    _log_header("--draft header", header)
 
     t0 = time.monotonic()
     try:
@@ -555,16 +570,10 @@ def run_draft(args: argparse.Namespace) -> int:
     log.debug("Drafted recipe:\n%s", result.yaml_text.rstrip())
 
     if args.output:
-        raw_out = args.output.strip()
-        is_dir_hint = raw_out.endswith("/") or (os.sep != "/" and raw_out.endswith(os.sep))
-        out_path = Path(raw_out).expanduser()
-        if not out_path.is_absolute():
-            out_path = start_dir / out_path
-        if is_dir_hint or out_path.is_dir():
-            out_path.mkdir(parents=True, exist_ok=True)
-            out_path = out_path / f"{result.app.capitalize()}.yml"
-        else:
-            out_path.parent.mkdir(parents=True, exist_ok=True)
+        # Same file-vs-directory rules as the build's -o/--output (trailing "/" = dir).
+        out_dir, out_file = resolve_output_target(args.output, default_out_dir=start_dir, start_dir=start_dir)
+        out_path = out_file if out_file is not None else out_dir / f"{result.app.capitalize()}.yml"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(result.yaml_text, encoding="utf-8")
         log.info("Wrote draft recipe: %s (%s)", out_path, _format_duration(time.monotonic() - t0))
     else:

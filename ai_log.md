@@ -270,3 +270,32 @@
 * **Build timing summary (`src/pydeb2ai/cli.py`):** Added `time.monotonic()` phase timing (`APT`, `extract`, `prepare`, `package [runtime]`, and `total`) printed on build completion, `--dry-run`, `--draft`, and failure logs via `_format_duration()`.
 * **Code documentation pass (`debver.py`, `recipe.py`, `apt.py`, `apprun.py`, `cli.py`):** Added comprehensive inline comments explaining Debian Policy §5.6.12 version comparison, zero-dependency YAML parsing, deb822 indexing/resolution, AppRun runtime setup, and build pipeline stage ordering (also fixed a stale docstring on `debver._cmp_part.normalize`).
 * **Docs & Tests (`README.md`, `manual.md`, `examples/example.yml`, `tests/test_recipe.py`, `tests/test_appdir.py`):** Documented `wrap_bins:` and build timing summaries, and added unit tests for `wrap_bins:` YAML parsing, `install_wrap_bins_shims()` (including `/bin/sh -n` validation), `_format_duration()`, and automated YAML continuation hygiene across all `verified_yml/` recipes.
+
+## v1.0.26 (2026-12-21)
+* **Full code review & rationalization pass (all modules under `src/pydeb2ai/`):** Reviewed every module for bugs, duplication and missing documentation; behavior of all 30 verified recipes + `examples/example.yml` is unchanged (parsed output verified identical before/after).
+* **Recipe parser (`recipe.py`):**
+  * Added one-line YAML flow sequences (`wrap_bins: [mpv, ffmpeg]`, `exclude: []`). Previously `[mpv]` was kept as the literal string `"[mpv]"`, so the `wrap_bins: [mpv]` syntax documented in `Smplayer-forky.yml` silently wrapped nothing.
+  * Double-quoted scalars now decode escapes in a single pass (`\"`, `\\`, `\n`, `\t`, ...); the old chained `replace()` mis-decoded `\\"` sequences. Unknown escapes such as `\$` are preserved.
+  * `env:` keys are validated as POSIX shell identifiers (a key like `MY-VAR` previously produced an AppRun that failed at startup).
+  * A mapping under a list-valued key (e.g. `packages:` followed by `foo: bar`) is now a `RecipeError` with its line number instead of silently becoming a `"{...}"` string.
+* **AppRun & loader shims (`apprun.py`, `appdir.py`):**
+  * New single source of truth `BUNDLED_LIB_DIRS` / `bundled_lib_path()` and a shared `render_ld_shim()` template replace six hand-copied `LIB_PATH` strings (libc AppRun, glycin `bwrap`, `python3`, `QtWebEngineProcess`, `wrap_bins:`, build-time `gdk-pixbuf-query-loaders`).
+  * `python3`, `QtWebEngineProcess` and glycin `bwrap` shims now also receive detected private library dirs (previously only AppRun and `wrap_bins:` did), and every shim exits with code 127 and a clear message when the bundled `ld-linux` is missing.
+  * Union AppRun no longer leaves empty entries in `LD_LIBRARY_PATH`, `QT_PLUGIN_PATH`, `PERLLIB` and `GSETTINGS_SCHEMA_DIR` when the host variable is unset (an empty `LD_LIBRARY_PATH` entry means "current directory", a library-hijack risk), and keeps the default `/usr/local/share:/usr/share` in `XDG_DATA_DIRS`. The libc/native AppRuns no longer append a trailing `:` to `GSETTINGS_SCHEMA_DIR`.
+  * The bundle_libc AppRun removes stale `appimage-pixbuf-loaders-<PID>.cache` copies whose PID is no longer alive (they previously accumulated one per launch) and also honors `aarch64` `gconv` dirs.
+  * Shared POSIX fragments (`_SH_GSETTINGS`, `_SH_PYTHON`, `_SH_GI_TYPELIB`, `_SH_LIBHEIF`, `_SH_PARSE_EXEC`) replace duplicated blocks across the three AppRun renderers; `write_apprun()` collapsed to a single write path.
+* **AppDir helpers (`appdir.py`):**
+  * `copy_hicolor_icons()` walks the AppDir once instead of once per size, matches sizes as whole numbers (a 1024px icon no longer lands in `24x24/`, `x86_64` paths no longer match `64`), and no longer creates empty `hicolor/<size>` dirs. `get_initial_icon()` uses the same matching.
+  * `extract_deb()` ar+tar fallback also accepts uncompressed `data.tar` and `data.tar.lzma`.
+  * `delete_blacklisted()` warns instead of crashing when `data/excludelist` is missing, and checks file names before computing relative paths.
+  * `install_wrap_bins_shims()` now warns when `wrap_bins:` is set without `bundle_libc: true` instead of silently doing nothing.
+  * Icon-extension stripping shared via `_strip_icon_extension()`; `strip_desktop_icon_extensions()` only rewrites files that changed.
+* **APT (`apt.py`):**
+  * `ghreleases:` now queries the GitHub REST API (newest release with an amd64 `.deb`) and falls back to the HTML page; the HTML `/releases` page lazy-loads assets, so the old scraper usually found nothing.
+  * PPAs expand to `https://ppa.launchpadcontent.net` instead of plain-HTTP `ppa.launchpad.net`.
+  * `_http_get_bytes()` also tolerates `ConnectionResetError` / `http.client.IncompleteRead` (treated like a missing index instead of aborting).
+  * New shared `read_list_file()` used by `excludedeblist`, `excludelist` and `--draft` filters; relation-field cleanup centralized in `_clean_relation_token()`.
+* **Packaging (`packager.py`):** `detect_glibc_needed()` memory-maps ELF files instead of reading 100+ MB libraries into RAM; appimagetool packaging ignores stale `*.AppImage` files left in the work dir by earlier builds (previously they were moved to the output, possibly onto the `-o` file); duplicated glibc-label and error-logging code factored into `_versioned_label()`, `_raise_tool_failure()`, `_log_tool_output()`; container detection also checks `/.dockerenv` and `/run/.containerenv`.
+* **CLI (`cli.py`):** Shared `_resolve_logfile()` / `_log_header()` / `_cache_dir()` helpers for build and `--draft`; unsupported `--arch` values now log a clean error instead of a traceback; empty `XDG_CACHE_HOME` treated as unset; single dry-run summary path; `--draft -o` reuses `resolve_output_target()`; warns when `binpatch: true` is combined with `bundle_libc: true`.
+* **Drafter / debver:** `drafter.py` imports cleaned up, Qt6 SVG plugin condition simplified (identical result), shared list loader; `debver._char_order()` restricts "letters" to ASCII per Policy.
+* **Docs & Tests:** Updated `README.md`, `manual.md` and `examples/example.yml`; added 21 regression tests (77 total), including runtime execution of AppRun and shims against a fake `ld-linux`.

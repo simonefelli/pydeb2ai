@@ -11,7 +11,7 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
 ## Features
 
 * **Zero Python package dependencies:** Runs on standard Debian Python 3 (stdlib only; no `pip` or virtualenv needed).
-* **Real YAML parsing & schema validation:** Supports multiline block scalars (`|`, `|-`, `>`), inline `#` comments (preserving URL fragments), legacy single-line bash commands in `script:` blocks, and catches structural mistakes like an unindented `exclude:` with exact line numbers and hints.
+* **Real YAML parsing & schema validation:** Supports multiline block scalars (`|`, `|-`, `>`), one-line flow lists (`wrap_bins: [mpv]`), inline `#` comments (preserving URL fragments), legacy single-line bash commands in `script:` blocks, and catches structural mistakes like an unindented `exclude:` with exact line numbers and hints.
 * **Fast in-memory APT resolver:**
   * Decompresses `Packages.xz` (preferred), `Packages.gz`, and uncompressed `Packages` in memory (`lzma`/`gzip`), avoiding noisy 404 round-trips on Debian `security`/`updates`/`backports` suites.
   * Full Debian Policy §5.6.12 version comparison (epochs `1:...` and `~` pre-release sorting).

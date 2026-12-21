@@ -134,5 +134,76 @@ class TestApt(unittest.TestCase):
             self.assertTrue(any("no-op" in m and "not-in-list" in m for m in cm.output))
 
 
+class TestAptV1026(unittest.TestCase):
+    """v1.0.26: shared list reader, GitHub API asset lookup, PPA URLs, network errors."""
+
+    def test_read_list_file_strips_comments_and_blanks(self):
+        from pydeb2ai.apt import read_list_file
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "list"
+            p.write_text("# header\nlibfoo.so.1  # trailing\n\n   \nlibbar.so.2\n", encoding="utf-8")
+            self.assertEqual(read_list_file(p), ["libfoo.so.1", "libbar.so.2"])
+            self.assertEqual(read_list_file(Path(td) / "missing"), [])
+
+    def test_pick_amd64_deb_priority(self):
+        from pydeb2ai.apt import _pick_amd64_deb
+        urls = [
+            "https://x/app_1.0_arm64.deb",
+            "https://x/app_1.0_amd64.deb",
+            "https://x/app-1.0-x86_64.deb",
+            "https://x/app-1.0-x86_64.rpm",
+        ]
+        self.assertEqual(_pick_amd64_deb(urls), "https://x/app-1.0-x86_64.deb")
+        self.assertIsNone(_pick_amd64_deb(["https://x/app_1.0_arm64.deb"]))
+
+    def test_github_releases_prefers_api_then_falls_back_to_html(self):
+        import json
+        from unittest import mock
+        from pydeb2ai import apt
+
+        api_payload = json.dumps([
+            {"assets": [{"browser_download_url": "https://github.com/o/r/releases/download/v2/r_2.0_arm64.deb"}]},
+            {"assets": [{"browser_download_url": "https://github.com/o/r/releases/download/v1/r_1.0_amd64.deb"}]},
+        ]).encode()
+
+        def fake_get(url, timeout=60):
+            return api_payload if url.startswith("https://api.github.com/") else None
+
+        with mock.patch.object(apt, "_http_get_bytes", side_effect=fake_get):
+            urls = apt._github_release_deb_urls("o/r")
+        self.assertEqual(apt._pick_amd64_deb(urls), "https://github.com/o/r/releases/download/v1/r_1.0_amd64.deb")
+
+        html = b'<a href="/o/r/releases/download/v3/r_3.0_amd64.deb">deb</a>'
+
+        def fake_get_html(url, timeout=60):
+            return None if url.startswith("https://api.github.com/") else html
+
+        with mock.patch.object(apt, "_http_get_bytes", side_effect=fake_get_html):
+            urls = apt._github_release_deb_urls("o/r")
+        self.assertEqual(urls, ["https://github.com/o/r/releases/download/v3/r_3.0_amd64.deb"])
+
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(apt, "_http_get_bytes", side_effect=fake_get_html):
+            fetched = apt.acquire_github_releases(["o/r"], Path(td), dry_run=True)
+        self.assertEqual(fetched, ["r_3.0_amd64.deb"])
+
+    def test_ppa_sources_use_https_launchpadcontent(self):
+        from pydeb2ai.apt import build_sources_list
+        from pydeb2ai.recipe import load_recipe_text
+        r = load_recipe_text("app: demo\ningredients:\n  dist: noble\n  ppas:\n    - team/stable\n")
+        self.assertEqual(
+            build_sources_list(r),
+            ["deb https://ppa.launchpadcontent.net/team/stable/ubuntu/ noble main"],
+        )
+
+    def test_http_get_bytes_swallows_truncated_responses(self):
+        import http.client
+        from unittest import mock
+        from pydeb2ai import apt
+        with mock.patch.object(apt, "urlopen", side_effect=http.client.IncompleteRead(b"partial")):
+            self.assertIsNone(apt._http_get_bytes("https://example.invalid/Packages.xz"))
+        with mock.patch.object(apt, "urlopen", side_effect=ConnectionResetError()):
+            self.assertIsNone(apt._http_get_bytes("https://example.invalid/Packages.xz"))
+
+
 if __name__ == "__main__":
     unittest.main()

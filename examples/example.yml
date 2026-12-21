@@ -1,5 +1,5 @@
 # =============================================================================
-# pydeb2ai Example Recipe (v1.0.25)
+# pydeb2ai Example Recipe (v1.0.26)
 # =============================================================================
 # This file is a complete, commented reference showing every supported key in a
 # pydeb2ai YAML recipe. It is valid YAML and passes `pydeb2ai --dry-run`.
@@ -39,12 +39,15 @@ bundle_libc: true
 # [Optional] Helper ELF binaries to auto-wrap with bundled `ld-linux` under `bundle_libc: true`.
 # Accepts bare names (searched in usr/bin, usr/sbin, usr/games, bin, sbin) or AppDir-relative paths.
 # Custom shell scripts created in `script:` (e.g. for argument filtering) are left untouched.
+# Ignored (with a warning) when bundle_libc is not enabled.
+# Block or one-line flow syntax both work: `wrap_bins: [mpv, ffmpeg]`.
 # wrap_bins:
 #   - mpv
 #   - ffmpeg
 
 # [Optional] Declarative environment variables exported in the generated POSIX
 # `/bin/sh` AppRun. `$HERE` expands at runtime to the mounted AppDir root.
+# Keys must be valid shell variable names ([A-Za-z_][A-Za-z0-9_]*).
 env:
   # Qt5 / Qt6 plugin & QML module paths
   QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"

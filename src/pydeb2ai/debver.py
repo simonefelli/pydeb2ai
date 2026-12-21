@@ -52,7 +52,9 @@ def _char_order(ch: str) -> int:
     """
     if ch == "~":
         return -1
-    if ch.isalpha():
+    # Policy says "letters" meaning ASCII A-Za-z; str.isalpha() alone would also
+    # accept non-ASCII letters and rank them below punctuation incorrectly.
+    if ch.isascii() and ch.isalpha():
         return ord(ch)
     return ord(ch) + 256
 

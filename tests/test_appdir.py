@@ -1,3 +1,4 @@
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -506,6 +507,124 @@ class TestAppDir(unittest.TestCase):
         self.assertEqual(_format_duration(59.99), "59.99s")
         self.assertEqual(_format_duration(60.0), "1m 00.0s (60.0s)")
         self.assertEqual(_format_duration(72.44), "1m 12.4s (72.4s)")
+
+
+class TestAppDirV1026(unittest.TestCase):
+    """v1.0.26: exact icon size matching, shims with private libs, robust pruning/packaging."""
+
+    def test_copy_hicolor_icons_matches_whole_sizes_only(self):
+        from pydeb2ai.appdir import copy_hicolor_icons
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            big = appdir / "usr/share/icons/hicolor/1024x1024/apps/demo.png"
+            mid = appdir / "usr/share/icons/hicolor/48x48/apps/demo.png"
+            arch = appdir / "usr/lib/x86_64-linux-gnu/demo/icons/demo-logo.png"
+            for p, data in ((big, b"1024"), (mid, b"48"), (arch, b"arch")):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+            copy_hicolor_icons(appdir, "demo")
+            hicolor = appdir / "usr/share/icons/hicolor"
+            self.assertFalse((hicolor / "24x24").exists(), "1024px icon leaked into 24x24")
+            self.assertFalse((hicolor / "64x64").exists(), "x86_64 path leaked into 64x64")
+            self.assertFalse((hicolor / "22x22").exists(), "empty size dirs must not be created")
+            self.assertEqual((hicolor / "48x48/apps/demo.png").read_bytes(), b"48")
+
+    def test_libc_shims_share_private_lib_dirs_and_loader_guard(self):
+        from pydeb2ai.appdir import install_python3_libc_shim, install_qtwebengine_libc_shim
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            py = appdir / "usr/bin/python3.13"
+            py.parent.mkdir(parents=True)
+            py.write_bytes(b"\x7fELFpy")
+            (appdir / "usr/bin/python3").symlink_to("python3.13")
+            qwe = appdir / "usr/lib/x86_64-linux-gnu/qt6/libexec/QtWebEngineProcess"
+            qwe.parent.mkdir(parents=True)
+            qwe.write_bytes(b"\x7fELFqwe")
+            priv = ["usr/lib/x86_64-linux-gnu/myapp"]
+            install_python3_libc_shim(appdir, bundle_libc=True, extra_lib_dirs=priv)
+            install_qtwebengine_libc_shim(appdir, bundle_libc=True, extra_lib_dirs=priv)
+
+            loader = appdir / "lib64/ld-linux-x86-64.so.2"
+            loader.parent.mkdir(parents=True)
+            loader.write_text('#!/bin/sh\necho "$*"\n')
+            loader.chmod(0o755)
+            res = subprocess.run([str(appdir / "usr/bin/python3"), "-c", "pass"], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn(f"{appdir}/usr/lib/x86_64-linux-gnu/myapp", res.stdout)
+            self.assertIn(f"--argv0 {appdir}/usr/bin/python3 {appdir}/usr/bin/python3.bin -c pass", res.stdout)
+            qwe_text = qwe.read_text(encoding="utf-8")
+            self.assertIn("usr/lib/x86_64-linux-gnu/myapp", qwe_text)
+            self.assertIn("bundled ld-linux not found", qwe_text)
+
+    def test_delete_blacklisted_tolerates_missing_excludelist(self):
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td) / "AppDir"
+            (appdir / "usr/lib").mkdir(parents=True)
+            (appdir / "usr/lib/libfoo.so.1").write_bytes(b"")
+            (appdir / "usr/lib/libfoo.la").write_text("la")
+            with self.assertLogs("pydeb2ai.appdir", level="WARNING") as cm:
+                removed = delete_blacklisted(appdir, Path(td) / "missing", bundle_libc=False, include_libs=[])
+            self.assertEqual(removed, 0)
+            self.assertTrue(any("excludelist not found" in m for m in cm.output))
+            self.assertTrue((appdir / "usr/lib/libfoo.so.1").exists())
+            self.assertFalse((appdir / "usr/lib/libfoo.la").exists())
+
+    def test_extract_deb_ar_fallback_handles_uncompressed_data_tar(self):
+        import shutil as _shutil
+        import tarfile
+        from unittest import mock
+        from pydeb2ai.appdir import extract_deb
+        if not _shutil.which("ar"):
+            self.skipTest("ar not available")
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            payload = tdp / "payload/usr/bin/hello"
+            payload.parent.mkdir(parents=True)
+            payload.write_text("hi")
+            with tarfile.open(tdp / "data.tar", "w") as tf:
+                tf.add(tdp / "payload/usr", arcname="./usr")
+            (tdp / "debian-binary").write_text("2.0\n")
+            deb = tdp / "hello.deb"
+            subprocess.run(["ar", "rc", str(deb), "debian-binary", "data.tar"], cwd=td, check=True)
+            out = tdp / "out"
+            out.mkdir()
+            # Pretend dpkg-deb is missing so the ar + tar fallback path is exercised.
+            with mock.patch("pydeb2ai.appdir.shutil.which", return_value=None):
+                extract_deb(deb, out)
+            self.assertEqual((out / "usr/bin/hello").read_text(), "hi")
+
+    def test_appimagetool_packaging_ignores_stale_artifacts(self):
+        import os
+        from unittest import mock
+        from pydeb2ai.packager import build_type2_appimage
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            appdir = tdp / "work/App.AppDir"
+            appdir.mkdir(parents=True)
+            work_dir = appdir.parent
+            stale = work_dir / "Old-0.9-x86_64.AppImage"
+            stale.write_bytes(b"stale")
+            os.utime(stale, ns=(1_000_000_000, 1_000_000_000))
+
+            def fake_run(cmd, cwd, env):
+                (Path(cwd) / f"Demo-{env['VERSION']}-x86_64.AppImage").write_bytes(b"fresh")
+                return 0, "Success\n"
+
+            with mock.patch("pydeb2ai.packager.ensure_appimagetool", return_value=Path("/bin/true")), \
+                 mock.patch("pydeb2ai.packager._run_appimagetool", side_effect=fake_run):
+                moved = build_type2_appimage(
+                    appdir=appdir, work_dir=work_dir, out_dir=tdp / "out", version="1.0",
+                    system_arch="x86_64", cache_dir=tdp / "cache",
+                )
+            self.assertEqual([p.name for p in moved], ["Demo-1.0-x86_64.AppImage"])
+            self.assertTrue(stale.exists(), "stale artifact must be left in work_dir")
+
+    def test_wrap_bins_warns_when_bundle_libc_disabled(self):
+        from pydeb2ai.appdir import install_wrap_bins_shims
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertLogs("pydeb2ai.appdir", level="WARNING") as cm:
+                self.assertEqual(install_wrap_bins_shims(Path(td), ["mpv"], bundle_libc=False), 0)
+            self.assertTrue(any("bundle_libc is not enabled" in m for m in cm.output))
 
 
 if __name__ == "__main__":
