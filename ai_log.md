@@ -345,5 +345,4 @@
 
   All six now list the missing packages; the change only adds lines. An exclusion is a no-op when a package isn't pulled in, so builds that never bundled Mesa are unchanged.
 * **Guard test (`tests/test_recipe.py`):** Every recipe under `verified_yml/` must exclude all three Mesa packages, so the rule can't regress (111 tests).
-* **Repository housekeeping:** Deleted the five merged branches from GitHub (`chore/untrack-pycache`, `review/code-audit-1.0.26`, `feature/core-folds-1.0.27`, `test/coverage-1.0.28`, `feature/gtk4-gst-1.0.29`).
 
