@@ -979,5 +979,28 @@ class TestRelocateWebkitgtkV1032(unittest.TestCase):
             self.assertEqual(relocate_webkitgtk(Path(tmp)), [])
 
 
+class TestGtk4EnvDefaultsV1032(unittest.TestCase):
+    """Bundled GTK >= 4.20 gets GDK_DISABLE=icon-nodes (blank elementary-xfce icons)."""
+
+    def _defaults_for(self, names):
+        import tempfile
+        from pydeb2ai.appdir import gtk4_env_defaults
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp) / "usr/lib/x86_64-linux-gnu"
+            lib.mkdir(parents=True)
+            for n in names:
+                (lib / n).write_bytes(b"\x7fELF")
+            return gtk4_env_defaults(Path(tmp))
+
+    def test_gtk_4_22_sets_gdk_disable(self):
+        self.assertEqual(self._defaults_for(["libgtk-4.so.1.2200.3"]), {"GDK_DISABLE": "icon-nodes"})
+        self.assertEqual(self._defaults_for(["libgtk-4.so.1.2000.0"]), {"GDK_DISABLE": "icon-nodes"})
+
+    def test_older_or_missing_gtk_sets_nothing(self):
+        self.assertEqual(self._defaults_for(["libgtk-4.so.1.1800.6"]), {})
+        self.assertEqual(self._defaults_for(["libgtk-3.so.0.2409.32"]), {})
+        self.assertEqual(self._defaults_for([]), {})
+
+
 if __name__ == "__main__":
     unittest.main()

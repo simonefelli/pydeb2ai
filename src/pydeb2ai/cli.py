@@ -44,6 +44,7 @@ from .appdir import (
     generate_pixbuf_cache,
     get_initial_icon,
     gstreamer_env_defaults,
+    gtk4_env_defaults,
     install_glycin_bwrap_shim,
     install_gst_plugin_scanner_shim,
     install_python3_libc_shim,
@@ -442,6 +443,13 @@ def run_build(args: argparse.Namespace) -> int:
                 apprun_env["WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"] = "1"
                 log.info("WebKitGTK: AppRun disables the web process sandbox (bwrap cannot "
                          "reach the AppImage mount); set it in env: to override")
+        # Bundled GTK >= 4.20: fall back to the older symbolic-icon loader (see
+        # gtk4_env_defaults); a recipe's own GDK_DISABLE wins.
+        gtk_defaults = {k: v for k, v in gtk4_env_defaults(appdir).items() if k not in apprun_env}
+        if gtk_defaults:
+            log.info("Bundled GTK >= 4.20 detected: AppRun sets GDK_DISABLE=icon-nodes "
+                     "(blank symbolic icons with some icon themes)")
+            apprun_env = {**gtk_defaults, **apprun_env}
         if bundle_libc:
             gst_defaults = {
                 k: v for k, v in gstreamer_env_defaults(appdir, recipe.lowerapp).items() if k not in apprun_env

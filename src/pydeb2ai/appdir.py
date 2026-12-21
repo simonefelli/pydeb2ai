@@ -700,6 +700,28 @@ def gstreamer_env_defaults(appdir: Path, app_name: str) -> Dict[str, str]:
     return env
 
 
+def gtk4_env_defaults(appdir: Path) -> Dict[str, str]:
+    """AppRun environment for a bundled GTK 4.20 or newer; {} when none is bundled.
+
+    GTK 4.20 draws symbolic icons with its own SVG-to-render-node converter. Some
+    third-party themes trip it: with elementary-xfce 0.21, icons such as user-home or
+    the navigation arrows convert without error but draw blank (gthumb 4 and Foliate
+    from Ubuntu resolute on trixie). `GDK_DISABLE=icon-nodes`, read by GDK in release
+    builds, switches back to the pre-4.20 loader, which renders those themes and
+    Adwaita alike. The library name encodes the version: libgtk-4.so.1.<minor*100>.<micro>.
+    """
+    newest = -1
+    usr_lib = appdir / "usr/lib"
+    if usr_lib.is_dir():
+        for lib in usr_lib.glob("*/libgtk-4.so.1.*"):
+            m = re.match(r"libgtk-4\.so\.1\.(\d+)", lib.name)
+            if m:
+                newest = max(newest, int(m.group(1)))
+    if newest >= 2000:
+        return {"GDK_DISABLE": "icon-nodes"}
+    return {}
+
+
 def install_gst_plugin_scanner_shim(
     appdir: Path, bundle_libc: bool, extra_lib_dirs: Optional[Sequence[str]] = None
 ) -> bool:

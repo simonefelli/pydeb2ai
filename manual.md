@@ -429,7 +429,7 @@ script:
 ### D. Ubuntu 26.04 GTK4 App from a PPA, with Video (`Gthumb-resolute.yml`)
 `verified_yml/resolute_on_trixy/Gthumb-resolute.yml` runs gthumb 4 from `ppa:ubuntuhandbook1/gthumb` on trixie. The PPA is just one more `sources:` line, and pydeb2ai's resolver picks its higher-versioned `gthumb`. `wrap_bins:` covers gthumb's own `video-thumbnailer`; the GStreamer playback plugins are listed in `packages:`; the GStreamer settings and scanner wrapper are automatic.
 
-**Known limitation (GTK 4.20+ apps and icon themes):** newer GTK draws symbolic icons with its own SVG renderer. With the elementary-xfce 0.21 icon theme, some icons render blank in the bundled GTK 4.22 (Home, Documents, Downloads, Public, Videos, the Back/Forward/Up arrows). With Adwaita every icon shows. This comes from GTK and the theme, not from the packaging; a GTK 4.22 app installed natively would behave the same.
+**GTK 4.20+ apps and icon themes:** newer GTK draws symbolic icons with its own SVG-to-render-node converter. With the elementary-xfce 0.21 icon theme, some icons render blank in the bundled GTK 4.22 (Home, Documents, Downloads, Public, Videos, the Back/Forward/Up arrows); with Adwaita every icon shows. A GTK 4.22 app installed natively behaves the same. Since v1.0.32, when the AppDir bundles GTK 4.20 or newer, AppRun sets `GDK_DISABLE=icon-nodes`, which makes GTK use its older icon loader and fixes this (verified with Foliate). Set `GDK_DISABLE` in `env:` to override.
 
 ---
 
