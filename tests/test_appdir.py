@@ -893,5 +893,32 @@ class TestGtk4GstV1029(unittest.TestCase):
             self.assertFalse(install_gst_plugin_scanner_shim(appdir, bundle_libc=True))
 
 
+class TestSetuidV1031(unittest.TestCase):
+    """v1.0.31: setuid/setgid bits are cleared because AppImages mount nosuid."""
+
+    def test_normalize_permissions_clears_setuid_and_setgid(self):
+        import stat
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            sbin = appdir / "usr/sbin"
+            sbin.mkdir(parents=True)
+            chkpwd = sbin / "unix_chkpwd"
+            chkpwd.write_bytes(b"\x7fELF")
+            chkpwd.chmod(0o2755)
+            suid = sbin / "helper"
+            suid.write_bytes(b"\x7fELF")
+            suid.chmod(0o4750)
+            plain = sbin / "plain"
+            plain.write_bytes(b"\x7fELF")
+            plain.chmod(0o755)
+            with self.assertLogs("pydeb2ai.appdir", level="INFO") as cm:
+                normalize_permissions(appdir)
+            self.assertEqual(stat.S_IMODE(chkpwd.stat().st_mode), 0o755)
+            # Group-only execute still becomes world-executable, minus the setuid bit.
+            self.assertEqual(stat.S_IMODE(suid.stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE(plain.stat().st_mode), 0o755)
+            self.assertTrue(any("usr/sbin/helper, usr/sbin/unix_chkpwd" in m for m in cm.output))
+
+
 if __name__ == "__main__":
     unittest.main()

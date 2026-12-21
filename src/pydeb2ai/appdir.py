@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -1106,7 +1107,13 @@ def normalize_permissions(appdir: Path) -> None:
 
     Some .debs ship 0700 dirs or 0600 files; SquashFS preserves modes, so without
     this an AppImage run by another user (or under a FUSE mount) could fail to read them.
+
+    Also clears setuid/setgid bits on files. AppImages are mounted `nosuid`, so the bits
+    never grant privileges, and appimagetool warns about every such file (and says the
+    warning may become a build error). They arrive via dependency chains such as
+    polkit -> PAM (`usr/sbin/unix_chkpwd`, `pam_extrausers_chkpwd`, seen in Kate).
     """
+    cleared: List[str] = []
     for dirpath, _dirnames, filenames in os.walk(appdir):
         dp = Path(dirpath)
         try:
@@ -1121,6 +1128,11 @@ def normalize_permissions(appdir: Path) -> None:
             try:
                 mode = fp.stat().st_mode
                 extra = 0o444 | (0o111 if (mode & 0o111) else 0)
-                os.chmod(fp, mode | extra)
+                new_mode = (mode | extra) & ~(stat.S_ISUID | stat.S_ISGID)
+                if mode & (stat.S_ISUID | stat.S_ISGID):
+                    cleared.append(fp.relative_to(appdir).as_posix())
+                os.chmod(fp, new_mode)
             except OSError:
                 pass
+    if cleared:
+        log.info("Cleared setuid/setgid bits (AppImages mount nosuid): %s", ", ".join(sorted(cleared)))
