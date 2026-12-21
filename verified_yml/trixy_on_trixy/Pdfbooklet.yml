@@ -23,6 +23,9 @@ ingredients:
     - dirmngr
     - pinentry-curses
     - procps
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
 
 script:
   - |

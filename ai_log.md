@@ -338,3 +338,11 @@
 * **Known limitation: GTK 4.20+ symbolic icons with elementary-xfce:** `GTK_DEBUG=icontheme` showed GTK 4.22 drawing symbolic SVGs with its own renderer. It rejects many files (`Failed to convert ... to node`), but those still display; the blank icons are ones that convert without an error, from elementary-xfce 0.21. With the Adwaita theme every icon shows, and no glycin/`bwrap`/library error appeared, so this is a GTK 4.22 + theme incompatibility, not packaging. A hicolor fallback linking the bundled Adwaita symbolic icons was tried in this release and removed: the theme already has these icon names, so GTK never reaches hicolor for them.
 * **Docs & Tests:** Updated `README.md`, `manual.md` (build lifecycle, bundle_libc helpers, pairing rules, `--draft` PPA example, new recipe pattern D) and `examples/example.yml`. Added 8 tests (110 total), including an end-to-end pipeline check that a bundled plugin and scanner produce the GST_* AppRun settings and a wrapped scanner, and that a recipe's own `GST_*` values win.
 
+## v1.0.30 (2026-12-21)
+* **Mesa exclusions in all verified recipes:** A full check of `main` after v1.0.29 found 6 of the 31 verified recipes not excluding all three host-GPU-stack packages the project rule requires (`mesa-libgallium`, `libegl-mesa0`, `libglx-mesa0`):
+  * `Font-Manager.yml` (forky, `bundle_libc`, GTK4) lacked `libglx-mesa0`, so it could bundle Forky's GLX Mesa driver instead of using the host's.
+  * `Htmldoc.yml`, `Hexchat.yml`, `Pdfbooklet.yml`, `Weasis.yml` and `WebHTTrack.yml` had none of them.
+
+  All six now list the missing packages; the change only adds lines. An exclusion is a no-op when a package isn't pulled in, so builds that never bundled Mesa are unchanged.
+* **Guard test (`tests/test_recipe.py`):** Every recipe under `verified_yml/` must exclude all three Mesa packages, so the rule can't regress (111 tests).
+

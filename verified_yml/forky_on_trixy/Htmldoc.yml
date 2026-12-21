@@ -11,6 +11,10 @@ ingredients:
     - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
   packages:
     - htmldoc
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
 
 script:
   - find usr/share/doc -mindepth 1 -maxdepth 1 ! -name htmldoc -exec rm -rf {} +

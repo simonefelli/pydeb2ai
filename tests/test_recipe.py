@@ -290,5 +290,22 @@ class TestVerifiedGthumbResolute(unittest.TestCase):
         self.assertEqual(recipe.script, [])
 
 
+class TestVerifiedRecipesExcludeMesa(unittest.TestCase):
+    """v1.0.30: every verified recipe must keep the host GPU driver stack (project rule)."""
+
+    def test_every_verified_recipe_excludes_mesa(self):
+        from pathlib import Path
+        # Bundling these replaces the host's Mesa/radeonsi drivers with mismatched copies.
+        required = {"mesa-libgallium", "libegl-mesa0", "libglx-mesa0"}
+        verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
+        missing = {}
+        for yml in sorted(verified_dir.rglob("*.yml")):
+            recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
+            gap = required - set(recipe.ingredients.exclude)
+            if gap:
+                missing[yml.relative_to(verified_dir).as_posix()] = sorted(gap)
+        self.assertEqual(missing, {})
+
+
 if __name__ == "__main__":
     unittest.main()

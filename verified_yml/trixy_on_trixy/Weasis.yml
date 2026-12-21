@@ -12,6 +12,10 @@ ingredients:
     - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
   debs:
     - ./weasis_4.8.1-1_amd64.deb
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
 
 script:
   - mkdir -p usr/bin usr/lib usr/share
