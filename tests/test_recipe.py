@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 34)
+        self.assertEqual(len(ymls), 35)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -356,6 +356,27 @@ class TestVerifiedAudacityResolute(unittest.TestCase):
         self.assertEqual(len('"%s" %s %d'), len("%s-h %s %d"))
         self.assertIn("""sed -i 's/"%s" %s %d/%s-h %s %d/' usr/lib/audacity/lib-module-manager.so""", script)
         self.assertIn("ln -sf ../../../AppRun usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2-h", script)
+
+
+
+class TestVerifiedKdenliveResolute(unittest.TestCase):
+    """v1.0.34: Kdenlive-resolute = --draft + wrapped helpers, MLT paths and the KDE platform theme."""
+
+    def test_recipe(self):
+        from pathlib import Path
+        path = Path(__file__).resolve().parent.parent / "verified_yml/resolute_on_trixy/Kdenlive-resolute.yml"
+        recipe = load_recipe_text(path.read_text(encoding="utf-8"))
+        self.assertTrue(recipe.bundle_libc)
+        self.assertEqual(recipe.ingredients.dist, "resolute")
+        # melt is a symlink (skipped by wrap_bins), so the real ELF melt-7 is wrapped.
+        self.assertEqual(recipe.wrap_bins, ["melt-7", "kdenlive_render", "ffmpeg", "ffprobe",
+                                            "mediainfo", "update-mime-database"])
+        self.assertEqual(recipe.env["QML_IMPORT_PATH"], "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml")
+        self.assertEqual(recipe.env["QT_QPA_PLATFORMTHEME"], "kde")
+        self.assertEqual(recipe.env["MLT_REPOSITORY"], "$HERE/usr/lib/x86_64-linux-gnu/mlt-7")
+        for pkg in ("plasma-integration", "qt6-image-formats-plugins", "frei0r-plugins"):
+            self.assertIn(pkg, recipe.ingredients.packages)
+        self.assertIn("breeze-wallpaper", recipe.ingredients.exclude)
 
 
 if __name__ == "__main__":

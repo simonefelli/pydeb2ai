@@ -535,5 +535,31 @@ class TestDrafterAudacityV1033(unittest.TestCase):
         self.assertIn("Runtime-loaded (dlopen) libraries added: libavformat62.", res.yaml_text)
 
 
+
+class TestDrafterQmlV1034(unittest.TestCase):
+    """v1.0.34: Qt6 apps with a QML UI get QML_IMPORT_PATH (Kdenlive)."""
+
+    def _draft(self, with_qml):
+        from pydeb2ai.apt import AptIndex, PackageEntry
+        from pydeb2ai.drafter import draft_recipe_from_index
+        deps = [["libqt6core6t64"]] + ([["libqt6qml6"]] if with_qml else [])
+        idx = AptIndex()
+        idx.add_entries([
+            PackageEntry(name="kdenlive", version="4:25.12.3-0ubuntu1.1",
+                         filename="pool/universe/k/kdenlive/kdenlive_25.12.3-0ubuntu1.1_amd64.deb",
+                         depends=deps),
+            PackageEntry(name="libqt6core6t64", version="6.10.2-1", filename="pool/main/q/libqt6core6t64_6.10.2-1_amd64.deb"),
+            PackageEntry(name="libqt6qml6", version="6.10.2-1", filename="pool/main/q/libqt6qml6_6.10.2-1_amd64.deb"),
+        ])
+        return draft_recipe_from_index(
+            index=idx, package_name="kdenlive", dist="resolute", host_dist="trixie",
+            sources=["deb http://archive.ubuntu.com/ubuntu resolute main"],
+        )
+
+    def test_qml_import_path_only_for_qml_apps(self):
+        line = 'QML_IMPORT_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml"'
+        self.assertIn(line, self._draft(True).yaml_text)
+        self.assertNotIn("QML_IMPORT_PATH", self._draft(False).yaml_text)
+
 if __name__ == "__main__":
     unittest.main()
