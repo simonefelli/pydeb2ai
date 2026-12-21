@@ -1,5 +1,5 @@
 # =============================================================================
-# pydeb2ai Example Recipe (v1.0.32)
+# pydeb2ai Example Recipe (v1.0.33)
 # =============================================================================
 # This file is a complete, commented reference showing every supported key in a
 # pydeb2ai YAML recipe. It is valid YAML and passes `pydeb2ai --dry-run`.
@@ -69,6 +69,10 @@ prune_docs: true
 # [Optional] Declarative environment variables exported in the generated POSIX
 # `/bin/sh` AppRun. `$HERE` expands at runtime to the mounted AppDir root.
 # Keys must be valid shell variable names ([A-Za-z_][A-Za-z0-9_]*).
+# These win over AppRun's automatic defaults and over `Exec=env NAME=VALUE app`
+# assignments in the .desktop file, which AppRun applies itself (since v1.0.33).
+# An app that finds its data relative to its own executable needs a path here
+# under bundle_libc, where that executable is ld-linux (Audacity: AUDACITY_PATH).
 env:
   # Qt5 / Qt6 plugin & QML module paths
   QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"

@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.32`  
+**Version:** `1.0.33`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.32.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.33.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.32` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.33` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -122,6 +122,8 @@ pydeb2ai [OPTIONS] RECIPE
 ```
 
 For KDE apps that use the Sonnet spell checker, `--draft` adds its backend plugins (`sonnet6-plugins` for KF6, `sonnet-plugins` for KF5), which apps only recommend; the dictionaries come from the host. Under `bundle_libc`, `--draft` also lists the ELF helper programs the app ships in `usr/libexec/` (except glycin loaders) under `wrap_bins:`. If the app links GStreamer directly but depends on no plugin packages, it adds the common playback set: `gstreamer1.0-plugins-base`, `-good`, `-libav`, `-gl`, `-pulseaudio`, plus `-gtk4` or `-gtk3` for the toolkit. It then notes this in the draft header.
+
+`--draft` also looks for libraries the app loads at runtime with `dlopen()`, which are never package dependencies. It collects the library names (`libmp3lame.so.0`, or `libavformat.so.%d` for "any major version") written as strings in the app's own binaries and modules, including the UTF-32 strings wxWidgets uses. It then adds the matching packages that are not already in the dependency tree and are not left to the host by the exclude lists. For Audacity this adds `libavformat62` (FFmpeg import/export) and notes it in the draft header. The `/usr/lib/debug/.dwz/...` debug link that Ubuntu and Debian binaries carry no longer counts as a hardcoded `/usr` path for `binpatch_files:`.
 
 ### Runtime Environment Variables (When Running the Built AppImage)
 * `APPIMAGE_DEBUG_LOG=/tmp/app.log` — Supported by `bundle_libc` `AppRun` scripts; logs `HERE`, `LOADER`, `LIB_PATH`, `TARGET_BIN`, `SCRIPT_INTERP`, arguments, and full stdout/stderr to the specified file.
@@ -240,6 +242,8 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
   ```
 * Automatically exports `GCONV_PATH`, `GSETTINGS_SCHEMA_DIR`, relocatable `GDK_PIXBUF_MODULE_FILE`, `PYTHONHOME`/`PYTHONPATH`/`PYTHONDONTWRITEBYTECODE=1`, `GI_TYPELIB_PATH`, and `LIBHEIF_PLUGIN_PATH`. `GI_TYPELIB_PATH` also lists private typelib dirs such as gjs's `usr/lib/<triplet>/gjs/girepository-1.0` (`GjsPrivate`), after the public ones.
 * Detects `#!` script entrypoints (Python, gjs, shell launchers) and runs them through the bundled interpreter, keeping the shebang's options (`#!/usr/bin/gjs -m`, `#!/usr/bin/env -S gjs -m`). An ELF interpreter such as `gjs` is started through the bundled `ld-linux`; a shim such as the bundled `python3` is run directly.
+* Handles `Exec=env NAME=VALUE ... prog` launchers (Audacity: `env GDK_BACKEND=x11 audacity %F`). AppRun sets the variables itself and runs `prog` through the bundled loader; before v1.0.33, `env` started `prog` with the host's loader and the bundled libraries were never found. A variable that is already set (by the recipe's `env:` or the user) keeps its value. `env` with options (`-u`, `-i`, `-S`) is left as it is.
+* The loader is found by the name `ld-linux*.so.<digit>`, so an alias such as Audacity's `ld-linux-x86-64.so.2-h` symlink to AppRun is never picked by mistake.
 * `--draft` also scans script launchers in `usr/bin/` for hardcoded `/usr/share` / `/usr/lib` paths (including a bare `'/usr/share'` prefix, as in Foliate) and lists them in `binpatch_files:`. Patching a launcher's shebang is safe: AppRun picks the interpreter by its basename.
 
 ### Important Pairing Rules for `bundle_libc: true`
@@ -431,6 +435,13 @@ script:
 
 **GTK 4.20+ apps and icon themes:** newer GTK draws symbolic icons with its own SVG-to-render-node converter. With the elementary-xfce 0.21 icon theme, some icons render blank in the bundled GTK 4.22 (Home, Documents, Downloads, Public, Videos, the Back/Forward/Up arrows); with Adwaita every icon shows. A GTK 4.22 app installed natively behaves the same. Since v1.0.32, when the AppDir bundles GTK 4.20 or newer, AppRun sets `GDK_DISABLE=icon-nodes`, which makes GTK use its older icon loader and fixes this (verified with Foliate). Set `GDK_DISABLE` in `env:` to override.
 
+### E. An App That Restarts Itself (`Audacity-resolute.yml`)
+`verified_yml/resolute_on_trixy/Audacity-resolute.yml` runs Audacity 3.7.7 (wxWidgets on GTK3) from Ubuntu 26.04 on trixie. It is the `--draft` output plus two additions, both caused by the same fact: under `bundle_libc` the process's own executable (`/proc/self/exe`) is the bundled `ld-linux`, not the app.
+* Audacity derives its data prefix from its executable's location, so it would look for `/usr/share/audacity` on the host. `AUDACITY_PATH` in `env:` points it at the bundled data (Nyquist effects, presets, translations).
+* Audacity checks newly found plugins in a child process started as `"<own executable>" --host <port>`. `ld-linux` rejects `--host`, so each check timed out after about 15 seconds and the plugin was disabled as incompatible. The recipe's `script:` changes that command in `lib-module-manager.so`, keeping its length, to `<ld-linux>-h --host <port>`, and makes `ld-linux-x86-64.so.2-h` a symlink to AppRun, which starts Audacity properly.
+
+Audio comes from the host: `libasound` and `libjack` are excluded, so ALSA uses the host's PipeWire/PulseAudio plugins, and `libjack.so.0` must be installed on the host (`libjack-jackd2-0`).
+
 ---
 
 ## 11. Debugging, Logging & Troubleshooting
@@ -478,5 +489,6 @@ All tests use Python's built-in `unittest` module and verify:
 * `.desktop` normalization, library blacklisting, `.DirIcon` selection, exact hicolor icon size matching, ELF `GLIBC_2.x` scanning, permission normalization, `python3`/`QtWebEngineProcess`/`wrap_bins:` shims, the `ar`+`tar` extraction fallback, stale-artifact handling during packaging, runtime execution of the glycin `bwrap` shim, icon preference order, relocatable `loaders.cache` generation, `-o` output/`.zsync` naming, uruntime update-info embedding and tool-failure reporting (`tests/test_appdir.py`)
 * setuid/setgid bits cleared during permission normalization (`tests/test_appdir.py`); Sonnet plugins in `--draft` (`tests/test_drafter.py`)
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
+* `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes
