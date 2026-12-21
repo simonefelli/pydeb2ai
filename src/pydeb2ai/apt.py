@@ -1,12 +1,12 @@
 """In-memory Debian APT Packages indexer and dependency resolver for pydeb2ai.
 
-Replaces the bash/awk/sed cache.txt pipeline with a fast in-memory index:
-  - Supports Packages.gz (gzip), Packages.xz (lzma), and uncompressed Packages
-  - Indexes local .deb files via dpkg-deb -f
-  - Compares versions using full Debian Policy section 5.6.12 rules (epochs & ~)
-  - Resolves both Pre-Depends and Depends, strips :any/:arch qualifiers
-  - Supports virtual packages via Provides and smart '|' alternative fallback
-  - Respects excludedeblist, recipe exclude, bundle_libc, include_debs, pretend
+Replaces legacy bash/awk/sed cache.txt pipelines with a fast in-memory index:
+  - Supports Packages.xz (preferred, smaller download), Packages.gz, and plain Packages
+  - Indexes local .deb files directly via `dpkg-deb -f`
+  - Compares versions using full Debian Policy §5.6.12 rules (epochs and `~`)
+  - Resolves both Pre-Depends and Depends, stripping `:any` / `:arch` qualifiers
+  - Resolves virtual packages via `Provides` and picks the first available `|` alternative
+  - Honors `data/excludedeblist`, recipe `exclude:`, `bundle_libc:`, `include_debs:`, `pretend:`
 """
 
 from dataclasses import dataclass, field
@@ -26,14 +26,16 @@ from .recipe import Recipe
 
 log = logging.getLogger("pydeb2ai.apt")
 
+# Core glibc packages unblocked automatically when `bundle_libc: true` is active.
 LIBC_DEBS = {"libc6", "libc-bin"}
 _USER_AGENT = "pydeb2ai/1.0"
+# Strips APT source options such as `[arch=amd64 signed-by=...]` from `deb ...` lines.
 _BRACKET_OPT_RE = re.compile(r"\[[^\]]*\]")
 
 
 @dataclass
 class PackageEntry:
-    """Metadata for a single Debian binary package (from Packages index or local .deb)."""
+    """Metadata for a single Debian binary package (remote Packages index or local .deb)."""
     name: str
     version: str
     filename: str
@@ -42,16 +44,22 @@ class PackageEntry:
 
 
 def parse_dep_field(raw: str) -> List[List[str]]:
-    """Parse a Depends/Pre-Depends string into a list of OR-alternative groups."""
+    """Parse a Depends/Pre-Depends field into a list of OR-alternative groups.
+
+    Example: "mpv | mplayer, libc6 (>= 2.38), python3:any"
+             -> [["mpv", "mplayer"], ["libc6"], ["python3"]]
+    """
     groups: List[List[str]] = []
     if not raw:
         return groups
     for part in raw.split(","):
         alts: List[str] = []
         for alt in part.split("|"):
+            # Drop version constraints like `(>= 2.38)` because APT suites carry one target ABI.
             item = re.sub(r"\([^)]*\)", "", alt).strip()
             if not item:
                 continue
+            # Strip multi-arch qualifiers (`:any`, `:native`, `:amd64`).
             item = item.split(":", 1)[0].strip()
             if item and item not in alts:
                 alts.append(item)
@@ -61,11 +69,12 @@ def parse_dep_field(raw: str) -> List[List[str]]:
 
 
 def parse_provides_field(raw: str) -> List[str]:
-    """Parse a Provides string into clean virtual package names."""
+    """Parse a deb822 Provides field into clean, deduplicated virtual package names."""
     out: List[str] = []
     if not raw:
         return out
     for part in raw.split(","):
+        # Drop versioned provides constraints like `(= 6.8.2)`.
         item = re.sub(r"\([^)]*\)", "", part).strip()
         if not item:
             continue
@@ -76,7 +85,12 @@ def parse_provides_field(raw: str) -> List[str]:
 
 
 def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[PackageEntry]:
-    """Parse deb822 Packages index content into PackageEntry objects."""
+    """Parse deb822 `Packages` index content into PackageEntry objects.
+
+    Only retains the fields needed for resolution (`Package`, `Version`, `Filename`,
+    `Pre-Depends`, `Depends`, `Provides`) to keep memory usage low even on Debian's
+    ~70,000-entry `main` index.
+    """
     entries: List[PackageEntry] = []
     cur: Dict[str, str] = {}
 
@@ -107,6 +121,8 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
             flush()
             last_key = None
             continue
+        # RFC-822 / deb822 continuation lines start with space or tab and belong
+        # to the previous field header (common for long Depends lists).
         if raw_line[0] in (" ", "\t") and last_key:
             if last_key in ("Depends", "Pre-Depends", "Provides"):
                 cur[last_key] = cur.get(last_key, "") + " " + raw_line.strip()
@@ -122,7 +138,7 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
 
 
 def _http_get_bytes(url: str, timeout: int = 60) -> Optional[bytes]:
-    """Fetch raw bytes from an HTTP/HTTPS URL with a pydeb2ai User-Agent."""
+    """Fetch raw bytes from an HTTP/HTTPS URL, returning None on network/HTTP error."""
     req = Request(url, headers={"User-Agent": _USER_AGENT})
     try:
         with urlopen(req, timeout=timeout) as resp:
@@ -133,7 +149,11 @@ def _http_get_bytes(url: str, timeout: int = 60) -> Optional[bytes]:
 
 
 def download_file(url: str, dest: Path, timeout: int = 120) -> Path:
-    """Download a remote URL to dest via atomic .part rename."""
+    """Download a remote URL to `dest` atomically via a `.part` temporary file.
+
+    Using `.part` + `Path.replace()` guarantees interrupted downloads never leave
+    behind a truncated `.deb` or runtime binary that future cached builds would trust.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     req = Request(url, headers={"User-Agent": _USER_AGENT})
@@ -151,7 +171,11 @@ def download_file(url: str, dest: Path, timeout: int = 120) -> Path:
 def load_excludedeblist(
     list_path: Path, bundle_libc: bool, include_debs: Sequence[str]
 ) -> Set[str]:
-    """Read excludedeblist honoring bundle_libc and recipe include_debs overrides."""
+    """Load `data/excludedeblist`, honoring `bundle_libc` and recipe `include_debs` overrides.
+
+    Logs an INFO line when an override actively unblocks an excluded package, and
+    a DEBUG notice if an `include_debs` entry wasn't excluded in the first place.
+    """
     excluded: Set[str] = set()
     keep = set(include_debs)
     if not list_path.is_file():
@@ -163,6 +187,7 @@ def load_excludedeblist(
         pkg = raw.split("#", 1)[0].strip()
         if not pkg:
             continue
+        # Never block libc6 / libc-bin when bundling the target distro's glibc.
         if bundle_libc and pkg in LIBC_DEBS:
             continue
         if pkg in keep:
@@ -176,7 +201,7 @@ def load_excludedeblist(
 
 
 def index_local_deb(deb_path: Path) -> Optional[PackageEntry]:
-    """Extract control metadata from a local .deb using dpkg-deb -f."""
+    """Extract control metadata from a local `.deb` file using `dpkg-deb -f`."""
     res = subprocess.run(
         [
             "dpkg-deb",
@@ -199,6 +224,8 @@ def index_local_deb(deb_path: Path) -> Optional[PackageEntry]:
     if not stanza:
         log.warning("Empty control metadata from %s", deb_path.name)
         return None
+    # Synthesize a Filename: line pointing to the resolved local path so the resolver
+    # treats cached local .debs uniformly alongside remote pool URLs.
     entries = parse_packages_text(f"{stanza}\nFilename: {deb_path.resolve()}\n")
     if not entries:
         log.warning("Failed to parse control metadata from %s", deb_path.name)
@@ -207,7 +234,7 @@ def index_local_deb(deb_path: Path) -> Optional[PackageEntry]:
 
 
 def deb_arch_from_system(arch: str) -> str:
-    """Map a Linux uname/AppImage arch (e.g. x86_64) to Debian arch (e.g. amd64)."""
+    """Map a Linux uname/AppImage arch (e.g. `x86_64`) to its Debian name (`amd64`)."""
     mapping = {
         "x86_64": "amd64",
         "amd64": "amd64",
@@ -224,7 +251,10 @@ def deb_arch_from_system(arch: str) -> str:
 
 
 def parse_source_line(line: str) -> Optional[Tuple[str, str, List[str]]]:
-    """Parse an APT 'deb [opts] URL dist comp1 comp2...' line."""
+    """Parse an APT `deb [opts] URL dist comp1 comp2...` source line.
+
+    Returns None for comments, blank lines, `deb-src` entries, or `file:` URLs.
+    """
     clean = line.strip()
     if not clean or clean.startswith("#"):
         return None
@@ -244,23 +274,29 @@ def parse_source_line(line: str) -> Optional[Tuple[str, str, List[str]]]:
 
 
 class AptIndex:
-    """In-memory index of Debian packages and virtual Provides."""
+    """In-memory index of Debian binary packages and virtual `Provides` mappings."""
 
     def __init__(self) -> None:
         self.by_name: Dict[str, List[PackageEntry]] = {}
         self.by_provides: Dict[str, List[PackageEntry]] = {}
 
     def add_entry(self, entry: PackageEntry) -> None:
+        """Register `entry` under its real package name and any virtual names it provides."""
         self.by_name.setdefault(entry.name, []).append(entry)
         for prov in entry.provides:
             self.by_provides.setdefault(prov, []).append(entry)
 
     def add_entries(self, entries: Sequence[PackageEntry]) -> None:
+        """Bulk-register multiple PackageEntry objects."""
         for entry in entries:
             self.add_entry(entry)
 
     def fetch_index_dir(self, idx_dir: str, base_url: str) -> int:
-        """Fetch Packages.xz -> Packages.gz -> Packages from idx_dir and index entries."""
+        """Fetch `Packages.xz` -> `Packages.gz` -> `Packages` from `idx_dir` and index them.
+
+        Tries `.xz` first because modern Debian/Ubuntu repos publish `.xz` and it is
+        substantially smaller than `.gz` (avoiding extra 404 round-trips on security/updates).
+        """
         candidates = [
             (f"{idx_dir}/Packages.xz", "xz"),
             (f"{idx_dir}/Packages.gz", "gz"),
@@ -288,7 +324,7 @@ class AptIndex:
         return 0
 
     def update_from_sources(self, sources: Sequence[str], deb_arch: str) -> int:
-        """Download and index all remote APT sources."""
+        """Download and index all remote APT source lines for `deb_arch`."""
         total = 0
         for line in sources:
             parsed = parse_source_line(line)
@@ -296,6 +332,7 @@ class AptIndex:
                 continue
             base_url, dist_name, components = parsed
             if dist_name == "/":
+                # Flat APT repository layout (e.g. third-party repos with Packages at root).
                 log.info("Caching %s / ...", base_url)
                 total += self.fetch_index_dir(base_url.rstrip("/"), base_url)
             else:
@@ -308,7 +345,10 @@ class AptIndex:
     def select_best(
         self, pkg_name: str, exact_version: Optional[str] = None
     ) -> Tuple[Optional[PackageEntry], bool]:
-        """Return (best PackageEntry, is_virtual) for pkg_name."""
+        """Return `(best PackageEntry, is_virtual)` for `pkg_name`.
+
+        Prefers exact package names over virtual `Provides` providers, matching APT.
+        """
         direct = self.by_name.get(pkg_name, [])
         if direct:
             return self._pick_version(direct, exact_version), False
@@ -321,7 +361,7 @@ class AptIndex:
     def _pick_version(
         candidates: Sequence[PackageEntry], exact_version: Optional[str]
     ) -> Optional[PackageEntry]:
-        """Select the exact or highest-versioned PackageEntry for `name` using debver."""
+        """Select the exact pinned version or the highest Debian version using `debver`."""
         if not candidates:
             return None
         if exact_version:
@@ -333,7 +373,12 @@ class AptIndex:
 
 
 class AptResolver:
-    """Recursive dependency resolver and caching .deb downloader."""
+    """Recursive dependency resolver and caching `.deb` downloader.
+
+    Maintains `active_debs` as an ordered, deduplicated list of `.deb` filenames
+    belonging to the current build so stale `.deb`s sitting in `work_dir` from an
+    older recipe never leak into the freshly built AppDir.
+    """
 
     def __init__(
         self,
@@ -352,13 +397,13 @@ class AptResolver:
         self.unresolved: List[str] = []
 
     def mark_active_deb(self, deb_filename: str) -> None:
-        """Record a .deb path in the ordered, deduplicated active extraction list."""
+        """Record a `.deb` filename in the ordered, deduplicated active extraction list."""
         if deb_filename and deb_filename not in self._active_set:
             self._active_set.add(deb_filename)
             self.active_debs.append(deb_filename)
 
     def resolve_and_download(self, raw_pkg: str) -> None:
-        """Resolve raw_pkg (supports 'name=version' and ':arch') and its transitive deps."""
+        """Resolve `raw_pkg` (supports `name=version` and `:arch`) and its transitive deps."""
         if "=" in raw_pkg:
             pkg_name, exact_ver = raw_pkg.split("=", 1)
         else:
@@ -379,16 +424,23 @@ class AptResolver:
 
         if is_virtual:
             log.info("RESOLVED VIRTUAL: %s -> %s (%s)", pkg_name, entry.name, entry.version)
+            # Guard against downloading/recursing twice if the real provider was already handled.
             if entry.name in self.excluded or entry.name in self.visited:
                 return
             self.visited.add(entry.name)
 
         self._acquire_entry(entry)
 
+        # Depth-first traversal of Pre-Depends + Depends OR-groups.
         for alt_group in entry.depends:
             self._resolve_alt_group(alt_group)
 
     def _resolve_alt_group(self, alts: List[str]) -> None:
+        """Satisfy an OR-alternative group (`a | b | c`).
+
+        If ANY alternative is already excluded (assumed supplied by host) or already
+        visited, the group is considered satisfied—matching pkg2appimage/APT semantics.
+        """
         for alt in alts:
             if alt in self.excluded or alt in self.visited:
                 return
@@ -397,10 +449,12 @@ class AptResolver:
             if entry is not None:
                 self.resolve_and_download(alt)
                 return
+        # None found in index: emit the unresolved warning against the primary alternative.
         if alts:
             self.resolve_and_download(alts[0])
 
     def _acquire_entry(self, entry: PackageEntry) -> None:
+        """Download `entry` into `work_dir` if not already cached locally, and mark it active."""
         deb_filename = Path(entry.filename).name
         log.info("PACKAGE: %s (%s)", entry.name, entry.version)
         local_dest = self.work_dir / deb_filename
@@ -418,7 +472,7 @@ class AptResolver:
 
 
 def acquire_github_releases(ghreleases: Sequence[str], work_dir: Path, dry_run: bool = False) -> List[str]:
-    """Fetch matching x86_64/amd64 .deb assets from GitHub release pages."""
+    """Fetch matching x86_64/amd64 `.deb` assets from GitHub release HTML pages."""
     fetched: List[str] = []
     for repo in ghreleases:
         url = f"https://github.com/{repo}/releases/"
@@ -452,11 +506,10 @@ def acquire_github_releases(ghreleases: Sequence[str], work_dir: Path, dry_run: 
 def acquire_recipe_debs(
     debs: Sequence[str], work_dir: Path, start_dir: Path, dry_run: bool = False
 ) -> List[Path]:
-    """Resolve/copy local .deb files or download remote .deb URLs in ingredients.debs.
+    """Resolve/copy local `.deb` files or download remote `.deb` URLs in `ingredients.debs`.
 
-    Returns Paths pointing to the readable .deb file on disk (during --dry-run,
-    local .deb paths point directly to their original location so they can be
-    indexed read-only without copying or creating work_dir).
+    During `--dry-run`, local `.deb` paths point directly to their original location
+    so they can be inspected read-only without copying or creating `work_dir`.
     """
     acquired: List[Path] = []
     for item in debs:
@@ -488,7 +541,7 @@ def acquire_recipe_debs(
 
 
 def build_sources_list(recipe: Recipe) -> List[str]:
-    """Expand PPAs and sources into a unified list of deb source lines."""
+    """Expand Ubuntu PPAs (`ingredients.ppas`) and raw `ingredients.sources` into `deb ...` lines."""
     sources: List[str] = []
     for ppa in recipe.ingredients.ppas:
         sources.append(f"deb http://ppa.launchpad.net/{ppa}/ubuntu/ {recipe.ingredients.dist} main")

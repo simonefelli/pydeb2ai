@@ -1,7 +1,4 @@
-"""pydeb2ai - Modular Python builder converting Debian packages into AppImages.
+"""pydeb2ai — Convert Debian packages and YAML recipes into portable AppImages."""
 
-Derived from AppImageCommunity/pkg2appimage (v16 parity baseline).
-"""
-
-__version__ = "1.0.23"
 __app_name__ = "pydeb2ai"
+__version__ = "1.0.25"

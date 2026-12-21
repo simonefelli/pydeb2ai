@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.23`  
+**Version:** `1.0.25`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.23.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.25.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.23` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.25` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -137,6 +137,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `app` | string *(required)* | — | Application name. Used for the build directory (`./<app>/`), AppDir (`./<app>/<app>.AppDir`), and default package name. |
 | `lowerapp` | string | `app.lower()` | Lowercase identifier used to match `.deb` version, `.desktop`, and icon files. |
 | `bundle_libc` | bool | `false` | Bundle target `libc6` / `ld-linux` and generate a loader-aware `AppRun`. |
+| `wrap_bins` | list | `[]` | Helper ELF binaries (bare name like `mpv`/`ffmpeg` or AppDir-relative path) to auto-wrap with a bundled `ld-linux --library-path` POSIX `/bin/sh` shim under `bundle_libc: true`. Skips symlinks and non-ELF scripts (such as custom arg-filtering wrappers). |
 | `runtime` | string | `appimagetool` | Optional packaging backend: `appimagetool` (SquashFS, default) or `uruntime` (DwarFS via `VHSgunzo/uruntime`). Overridden by `--runtime` / `--dwarfs`. |
 | `output` | string | `""` | Default output file path or directory (overridden by CLI `-o` / `--output`). |
 | `env` | mapping | `{}` | Declarative environment variables exported in the generated POSIX `/bin/sh` `AppRun`. `$HERE` is expanded at runtime to the mounted AppDir path. |
@@ -262,6 +263,7 @@ Once your host itself is upgraded to **stable Debian Forky**, the host already p
 `pydeb2ai` automatically handles several notoriously tricky Debian packaging details so recipes stay concise:
 
 * **Private Library Directory Detection (`apprun.py`):** Scans immediate subdirectories of `usr/lib*` and `lib*` multiarch bases for package-private shared libraries (`lib*.so*`, such as `usr/lib/x86_64-linux-gnu/font-manager`), ignoring standard multiarch dirs and plugin directories (`gstreamer-1.0`, `gio`, `gdk-pixbuf-2.0`, `qt6`, `sane`, `python3.*`, etc.), and appends them to `LIB_PATH` / `LD_LIBRARY_PATH`.
+* **Declarative Helper-Binary Wrapping (`wrap_bins:` under `bundle_libc: true`):** Moves each listed ELF binary to `<name>.bin` and creates an executable POSIX `/bin/sh` wrapper invoking the bundled `ld-linux` with `--library-path` (including detected private library dirs) and `--argv0 "$0"`. Already-wrapped or custom shell wrappers created in `script:` are safely skipped.
 * **`glycin` `bwrap` Shim (`bundle_libc: true`):** When `usr/libexec/glycin-loaders/` is present (modern GTK 3/4 / `gdk-pixbuf`), installs a `/bin/sh` shim at `usr/bin/bwrap` that launches the bundled glycin loader directly through the bundled `ld-linux`.
 * **`python3` `--argv0` Shim (`bundle_libc: true`):** Renames the bundled `usr/bin/python3.<minor>` to `usr/bin/python3.bin` and wraps `usr/bin/python3` with `$LOADER --library-path "$LIB_PATH" --argv0 "$HERE/usr/bin/python3"` so `sys.executable` and `multiprocessing.spawn` work inside the AppImage.
 * **`QtWebEngineProcess` Shim (`bundle_libc: true`):** Scans `usr/lib/**/QtWebEngineProcess` (Qt5 and Qt6), moves it to `QtWebEngineProcess.bin`, and wraps it with a bundled `ld-linux` `/bin/sh` shim so child WebEngine render processes don't crash on the host's older glibc.

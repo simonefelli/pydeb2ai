@@ -1,4 +1,18 @@
-"""Command-line interface and build orchestrator for pydeb2ai."""
+"""Command-line interface and build orchestrator for pydeb2ai.
+
+Coordinates the end-to-end pipeline in order:
+  1. Load and validate the YAML recipe (`recipe.py`).
+  2. Acquire `.deb`s from GitHub releases, local/remote `debs:`, and APT repos (`apt.py`).
+  3. Extract active `.deb`s into `<app>/<app>.AppDir` (`appdir.py`).
+  4. Copy icons/.desktop, auto-detect private library dirs, and generate `AppRun` (`apprun.py`).
+  5. Run recipe `script:` hooks inside `<app>.AppDir`.
+  6. Normalize & validate `.desktop`, compile schemas/MIME/pixbuf caches, and install shims
+     (`glycin bwrap`, `python3`, `QtWebEngineProcess`, and declarative `wrap_bins:`).
+  7. Detect app version, apply optional `binpatch:`/`union:`, prune `excludelist` libs,
+     resolve `.DirIcon`, run `post_script:`, normalize permissions, and pack via
+     `appimagetool` (SquashFS) or `uruntime` (DwarFS) (`packager.py`).
+  8. Emit a concise phase-by-phase build timing summary to the terminal and debug log.
+"""
 
 import argparse
 from datetime import datetime, timezone
@@ -10,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from typing import List, Optional, Sequence
 
 from . import __app_name__, __version__
@@ -29,12 +44,13 @@ from .appdir import (
     install_glycin_bwrap_shim,
     install_python3_libc_shim,
     install_qtwebengine_libc_shim,
+    install_wrap_bins_shims,
     normalize_and_validate_desktop,
     normalize_permissions,
     run_recipe_script,
     strip_desktop_icon_extensions,
 )
-from .apprun import write_apprun
+from .apprun import detect_private_lib_dirs, write_apprun
 from .apt import (
     AptIndex,
     AptResolver,
@@ -51,11 +67,21 @@ from .recipe import RecipeError, load_recipe_file
 
 log = logging.getLogger("pydeb2ai")
 
+# Host binaries strictly required for non-dry-run builds.
 REQUIRED_TOOLS = ("dpkg-deb", "desktop-file-validate")
 
 
+def _format_duration(seconds: float) -> str:
+    """Format an elapsed monotonic duration nicely (e.g. `4.12s` or `1m 12.4s (72.4s)`)."""
+    s = max(0.0, seconds)
+    if s < 60.0:
+        return f"{s:.2f}s"
+    mins, rem = divmod(s, 60.0)
+    return f"{int(mins)}m {rem:04.1f}s ({s:.1f}s)"
+
+
 def _detect_host_os() -> str:
-    """Return the host OS pretty name from /etc/os-release (or platform fallback)."""
+    """Return the host OS pretty name from `/etc/os-release` (or `platform.platform()` fallback)."""
     os_release = Path("/etc/os-release")
     if os_release.is_file():
         for line in os_release.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -75,7 +101,7 @@ def _detect_host_glibc() -> str:
 
 
 def _detect_system_arch(override: Optional[str] = None) -> str:
-    """Return the target architecture from $ARCH or host platform.machine()."""
+    """Normalize target architecture from `--arch` / `$ARCH` or host `platform.machine()`."""
     if override:
         return override
     m = platform.machine()
@@ -89,7 +115,7 @@ def _detect_system_arch(override: Optional[str] = None) -> str:
 
 
 def _setup_logging(logfile: Optional[Path], verbose: bool, stream=None) -> None:
-    """Configure console (INFO/DEBUG) and optional file (DEBUG) logging handlers."""
+    """Configure console (`INFO`/`DEBUG`) and optional file (`DEBUG`) logging handlers."""
     root_logger = logging.getLogger("pydeb2ai")
     root_logger.setLevel(logging.DEBUG)
     root_logger.handlers.clear()
@@ -108,7 +134,7 @@ def _setup_logging(logfile: Optional[Path], verbose: bool, stream=None) -> None:
 
 
 def _check_dependencies() -> None:
-    """Verify required host tools (dpkg-deb, desktop-file-validate, etc.) are on PATH."""
+    """Verify required host tools (`dpkg-deb`, `desktop-file-validate`) are on `PATH`."""
     missing = [t for t in REQUIRED_TOOLS if not shutil.which(t)]
     if missing:
         raise RuntimeError(f"Missing required host tool(s): {', '.join(missing)}")
@@ -129,7 +155,7 @@ def _default_logfile(start_dir: Path, recipe_arg: str) -> Path:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Construct the CLI argument parser for pydeb2ai."""
+    """Construct the CLI argument parser for `pydeb2ai`."""
     p = argparse.ArgumentParser(
         prog=__app_name__,
         description="Convert Debian packages and YAML recipes into portable Type 2 AppImages.",
@@ -176,6 +202,7 @@ def run_build(args: argparse.Namespace) -> int:
         print(f"ERROR: Recipe file not found: {args.recipe}", file=sys.stderr)
         return 1
 
+    # Resolve debug log destination before validating so YAML errors are logged too.
     logfile: Optional[Path] = None
     if not args.no_log:
         if args.log_file:
@@ -199,7 +226,10 @@ def run_build(args: argparse.Namespace) -> int:
         return 1
 
     bundle_libc = bool(args.bundle_libc or recipe.bundle_libc)
+    # CLI flags (--dwarfs / --runtime) override the recipe's `runtime:` key.
+    effective_runtime = "uruntime" if args.dwarfs else (args.runtime or recipe.runtime or "appimagetool")
 
+    # Emit reproducible environment diagnostics at the top of every build log.
     log.info("==================== %s debug header ====================", __app_name__)
     log.info("Version     : %s v%s", __app_name__, __version__)
     log.info("Timestamp   : %s", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"))
@@ -210,7 +240,6 @@ def run_build(args: argparse.Namespace) -> int:
     log.info("Kernel      : %s", " ".join(platform.uname()[:3]))
     host_glibc = _detect_host_glibc()
     log.info("Host glibc  : %s", host_glibc)
-    effective_runtime = "uruntime" if args.dwarfs else (args.runtime or recipe.runtime or "appimagetool")
     log.info(
         "Options     : APP=%s BUNDLE_LIBC=%s BINPATCH=%s UNION=%s RUNTIME=%s ARCH=%s(%s) DRY_RUN=%s",
         recipe.app,
@@ -227,6 +256,9 @@ def run_build(args: argparse.Namespace) -> int:
     log.info("==============================================================")
     log.debug("Recipe (%s):\n%s", recipe.source_path, recipe.raw_text.rstrip())
 
+    # Use monotonic clock for accurate elapsed timing immune to NTP jumps.
+    build_start = time.monotonic()
+
     try:
         if not args.dry_run:
             _check_dependencies()
@@ -236,12 +268,15 @@ def run_build(args: argparse.Namespace) -> int:
         out_dir = start_dir / "out"
         if not args.dry_run:
             work_dir.mkdir(parents=True, exist_ok=True)
+            # Always rebuild AppDir from scratch while retaining cached .debs in work_dir.
             if appdir.exists():
                 shutil.rmtree(appdir)
 
         active_debs: List[str] = []
         extra_local_debs: List[Path] = []
 
+        # --- Phase 1: Acquisition & APT dependency resolution ---
+        t_apt_start = time.monotonic()
         if recipe.ingredients.ghreleases:
             active_debs.extend(
                 acquire_github_releases(recipe.ingredients.ghreleases, work_dir, dry_run=args.dry_run)
@@ -266,6 +301,7 @@ def run_build(args: argparse.Namespace) -> int:
                 include_debs=recipe.all_include_debs,
             )
             excluded.update(recipe.ingredients.exclude)
+            # `pretend:` tells the resolver to assume these packages are supplied by host.
             for pretend_item in recipe.ingredients.pretend:
                 parts = pretend_item.split()
                 if parts:
@@ -310,19 +346,29 @@ def run_build(args: argparse.Namespace) -> int:
                 resolver.resolve_and_download(pkg)
 
             active_debs = resolver.active_debs
+            apt_sec = time.monotonic() - t_apt_start
 
             if args.dry_run:
                 log.info(
-                    "Dry-run complete: %d active .deb(s) resolved, %d unresolved.",
+                    "Dry-run complete: %d active .deb(s) resolved, %d unresolved (APT %s).",
                     len(active_debs),
                     len(resolver.unresolved),
+                    _format_duration(apt_sec),
                 )
                 return 0
+        else:
+            apt_sec = time.monotonic() - t_apt_start
 
         if args.dry_run:
-            log.info("Dry-run complete: %d active .deb(s).", len(active_debs))
+            log.info(
+                "Dry-run complete: %d active .deb(s) (APT %s).",
+                len(active_debs),
+                _format_duration(apt_sec),
+            )
             return 0
 
+        # --- Phase 2: Extraction into fresh AppDir ---
+        t_extract_start = time.monotonic()
         if recipe.ingredients.post_script:
             run_recipe_script(recipe.ingredients.post_script, cwd=work_dir, label="ingredients.post_script")
 
@@ -330,6 +376,7 @@ def run_build(args: argparse.Namespace) -> int:
         (appdir / "usr/lib").mkdir(parents=True, exist_ok=True)
 
         if active_debs:
+            # Extract strictly the deduplicated active set resolved for this build.
             log.info("Extracting %d active .deb package(s) into %s...", len(active_debs), appdir.name)
             for deb_name in dict.fromkeys(active_debs):
                 deb_path = work_dir / deb_name
@@ -340,7 +387,10 @@ def run_build(args: argparse.Namespace) -> int:
             log.info("Extracting %d local .deb package(s) into %s...", len(all_debs), appdir.name)
             for deb_path in all_debs:
                 extract_deb(deb_path, appdir)
+        extract_sec = time.monotonic() - t_extract_start
 
+        # --- Phase 3: AppDir assembly, recipe script, shims & library pruning ---
+        t_prepare_start = time.monotonic()
         copy_hicolor_icons(appdir, recipe.lowerapp)
         get_initial_icon(appdir, recipe.lowerapp)
         write_apprun(
@@ -356,6 +406,8 @@ def run_build(args: argparse.Namespace) -> int:
         configure_qt_conf(appdir)
         flatten_aux_lib_dirs(appdir)
 
+        # Run user `script:` BEFORE desktop validation and shims so recipes can copy/fix
+        # `.desktop` files or install custom arg-filtering wrappers before auto-shims run.
         if recipe.script:
             run_recipe_script(recipe.script, cwd=appdir, label="script")
 
@@ -366,7 +418,15 @@ def run_build(args: argparse.Namespace) -> int:
         install_glycin_bwrap_shim(appdir, bundle_libc=bundle_libc)
         install_python3_libc_shim(appdir, bundle_libc=bundle_libc)
         install_qtwebengine_libc_shim(appdir, bundle_libc=bundle_libc)
+        # Re-scan private lib dirs after `script:` in case the script rearranged libs.
+        install_wrap_bins_shims(
+            appdir=appdir,
+            wrap_bins=recipe.wrap_bins,
+            bundle_libc=bundle_libc,
+            extra_lib_dirs=detect_private_lib_dirs(appdir),
+        )
 
+        # Detect version before pruning/patching so .deb filename matching stays exact.
         version = detect_version(work_dir, recipe.lowerapp, active_debs)
 
         if recipe.binpatch:
@@ -384,10 +444,15 @@ def run_build(args: argparse.Namespace) -> int:
         strip_desktop_icon_extensions(appdir)
         ensure_diricon(appdir, desktop)
 
+        # `post_script:` runs immediately before packaging, after excludelist pruning.
         if recipe.post_script:
             run_recipe_script(recipe.post_script, cwd=appdir, label="post_script")
 
         normalize_permissions(appdir)
+        prepare_sec = time.monotonic() - t_prepare_start
+
+        # --- Phase 4: SquashFS (appimagetool) or DwarFS (uruntime) packaging ---
+        t_pack_start = time.monotonic()
         effective_output = args.output or recipe.output or None
         resolved_out_dir, resolved_out_file = resolve_output_target(
             effective_output, default_out_dir=out_dir, start_dir=start_dir
@@ -405,16 +470,28 @@ def run_build(args: argparse.Namespace) -> int:
             host_glibc=host_glibc,
             runtime=effective_runtime,
         )
+        package_sec = time.monotonic() - t_pack_start
+        total_sec = time.monotonic() - build_start
 
         log.info("============================================================")
         log.info("%s (v%s) finished successfully (exit code: 0)", __app_name__, __version__)
+        log.info(
+            "  Timing    : total %s (APT %s | extract %s | prepare %s | package [%s] %s)",
+            _format_duration(total_sec),
+            _format_duration(apt_sec),
+            _format_duration(extract_sec),
+            _format_duration(prepare_sec),
+            effective_runtime,
+            _format_duration(package_sec),
+        )
         if logfile:
             log.info("  Debug log : %s", logfile)
         log.info("============================================================")
         return 0
 
     except Exception as exc:
-        log.error("%s (v%s) FAILED: %s", __app_name__, __version__, exc)
+        elapsed = time.monotonic() - build_start
+        log.error("%s (v%s) FAILED after %s: %s", __app_name__, __version__, _format_duration(elapsed), exc)
         log.debug("Traceback:", exc_info=True)
         if logfile:
             log.info("  Debug log : %s", logfile)
@@ -422,7 +499,7 @@ def run_build(args: argparse.Namespace) -> int:
 
 
 def run_draft(args: argparse.Namespace) -> int:
-    """Query Debian APT indexes and write/print a starter YAML recipe."""
+    """Query Debian/Ubuntu APT indexes and write or print a starter YAML recipe."""
     start_dir = Path.cwd().resolve()
     logfile: Optional[Path] = None
     if not args.no_log:
@@ -432,6 +509,7 @@ def run_draft(args: argparse.Namespace) -> int:
         else:
             logfile = _default_logfile(start_dir, f"draft-{args.draft}")
 
+    # Send progress logs to stderr during --draft so stdout stays clean YAML for piping.
     _setup_logging(logfile=logfile, verbose=args.verbose, stream=sys.stderr)
     repo_root = _repo_root()
     data_dir = repo_root / "data"
@@ -456,6 +534,7 @@ def run_draft(args: argparse.Namespace) -> int:
         log.info("Log file    : %s", logfile)
     log.info("==============================================================")
 
+    t0 = time.monotonic()
     try:
         result = draft_recipe(
             package_name=args.draft,
@@ -467,7 +546,7 @@ def run_draft(args: argparse.Namespace) -> int:
             inspect_deb=not args.no_inspect,
         )
     except Exception as exc:
-        log.error("%s --draft FAILED: %s", __app_name__, exc)
+        log.error("%s --draft FAILED after %s: %s", __app_name__, _format_duration(time.monotonic() - t0), exc)
         log.debug("Traceback:", exc_info=True)
         if logfile:
             log.info("  Debug log : %s", logfile)
@@ -487,7 +566,7 @@ def run_draft(args: argparse.Namespace) -> int:
         else:
             out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(result.yaml_text, encoding="utf-8")
-        log.info("Wrote draft recipe: %s", out_path)
+        log.info("Wrote draft recipe: %s (%s)", out_path, _format_duration(time.monotonic() - t0))
     else:
         sys.stdout.write(result.yaml_text)
     if logfile:
@@ -496,7 +575,7 @@ def run_draft(args: argparse.Namespace) -> int:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """CLI entry point: parse arguments and invoke run_draft() or run_build()."""
+    """CLI entry point: parse arguments and dispatch to `run_draft()` or `run_build()`."""
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.version:

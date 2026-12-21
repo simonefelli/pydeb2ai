@@ -120,7 +120,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 29)
+        self.assertEqual(len(ymls), 30)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -144,6 +144,42 @@ script:
         self.assertTrue(args_dwarfs.dwarfs)
         args_rt = parser.parse_args(["--runtime", "uruntime", "Sigil.yml"])
         self.assertEqual(args_rt.runtime, "uruntime")
+
+
+
+    def test_wrap_bins_key_parsing(self):
+        r_empty = load_recipe_text("app: demo\ningredients:\n  dist: trixie\n")
+        self.assertEqual(r_empty.wrap_bins, [])
+
+        r_list = load_recipe_text(
+            "app: demo\nbundle_libc: true\nwrap_bins:\n  - mpv\n  - usr/libexec/helper\n"
+        )
+        self.assertEqual(r_list.wrap_bins, ["mpv", "usr/libexec/helper"])
+
+        r_scalar = load_recipe_text("app: demo\nwrap_bins: ffmpeg\n")
+        self.assertEqual(r_scalar.wrap_bins, ["ffmpeg"])
+
+    def test_verified_yml_no_collapsed_backslash_continuations(self):
+        import re
+        from pathlib import Path
+
+        verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
+        for yml in sorted(verified_dir.rglob("*.yml")):
+            text = yml.read_text(encoding="utf-8")
+            for lineno, line in enumerate(text.splitlines(), 1):
+                stripped = line.lstrip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                code_part = re.split(r"\s+#", stripped, maxsplit=1)[0]
+                self.assertIsNone(
+                    re.search(r"\S {3,}\S", code_part),
+                    f"Suspicious collapsed multi-space line in {yml.name}:{lineno}: {line!r}",
+                )
+
+        smplayer = verified_dir / "forky_on_trixy" / "Smplayer-forky.yml"
+        sm_text = smplayer.read_text(encoding="utf-8")
+        self.assertIn('ld-linux-x86-64.so.2" \\\n', sm_text)
+        self.assertIn('lib/x86_64-linux-gnu" \\\n', sm_text)
 
 
 if __name__ == "__main__":

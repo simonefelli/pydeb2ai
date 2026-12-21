@@ -1,5 +1,5 @@
 # =============================================================================
-# pydeb2ai Example Recipe (v1.0.23)
+# pydeb2ai Example Recipe (v1.0.25)
 # =============================================================================
 # This file is a complete, commented reference showing every supported key in a
 # pydeb2ai YAML recipe. It is valid YAML and passes `pydeb2ai --dry-run`.
@@ -35,6 +35,13 @@ bundle_libc: true
 # - `uruntime`: DwarFS compression via VHSgunzo/uruntime + automatic FUSE-less fallback.
 # - Overridden by CLI `--runtime` or `--dwarfs`.
 # runtime: uruntime
+
+# [Optional] Helper ELF binaries to auto-wrap with bundled `ld-linux` under `bundle_libc: true`.
+# Accepts bare names (searched in usr/bin, usr/sbin, usr/games, bin, sbin) or AppDir-relative paths.
+# Custom shell scripts created in `script:` (e.g. for argument filtering) are left untouched.
+# wrap_bins:
+#   - mpv
+#   - ffmpeg
 
 # [Optional] Declarative environment variables exported in the generated POSIX
 # `/bin/sh` AppRun. `$HERE` expands at runtime to the mounted AppDir root.

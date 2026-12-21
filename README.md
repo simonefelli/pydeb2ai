@@ -17,11 +17,11 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
   * Full Debian Policy §5.6.12 version comparison (epochs `1:...` and `~` pre-release sorting).
   * Resolves `Pre-Depends`, `Depends`, `Provides` virtual packages, multi-arch `:any` qualifiers, and `|` alternatives.
   * Tracks active `.deb`s in a deduplicated set so stale cached `.deb`s never leak into fresh AppDirs.
-* **Opt-in `glibc` bundling (`--bundle-libc` / `bundle_libc: true`):** Generates a loader-aware POSIX `/bin/sh` `AppRun` using `ld-linux --library-path` plus automated `glycin` `bwrap`, `python3` `--argv0`, and `QtWebEngineProcess` shims (enabling Debian Forky apps to run on Debian Trixie).
+* **Opt-in `glibc` bundling (`--bundle-libc` / `bundle_libc: true`) & `wrap_bins:`:** Generates a loader-aware POSIX `/bin/sh` `AppRun` using `ld-linux --library-path` plus automated `glycin` `bwrap`, `python3` `--argv0`, `QtWebEngineProcess`, and declarative `wrap_bins:` helper-ELF shims (enabling Debian Forky/Ubuntu apps to run on Debian Trixie).
 * **Declarative `env:` & private library auto-detection:** Optional top-level `env:` key injects environment variables into generated POSIX `/bin/sh` `AppRun` scripts, while `detect_private_lib_dirs()` automatically adds package-private shared-library directories (e.g. `usr/lib/x86_64-linux-gnu/font-manager`) to `LIB_PATH` / `LD_LIBRARY_PATH`.
 * **Custom output path & runtime backend:** Override the output path via `-o` / `--output PATH` or `output:` in the recipe, and optionally switch from the default `appimagetool` (SquashFS) backend to **`--runtime uruntime` / `--dwarfs`** (or `runtime: uruntime` in YAML) for DwarFS compression and automatic FUSE-less fallback.
 * **Automated AppDir polish & safety checks:** Compiles GLib schemas and MIME databases, preserves isolated `gstreamer-1.0/` plugin directories, builds relocatable `gdk-pixbuf` `loaders.cache`, normalizes `.desktop` files (CRLF stripping, invalid `Version=` removal, relative `Icon=` extension stripping, trailing semicolons, `Exec=` path cleanup), resolves `.DirIcon` PNG/SVG fallbacks, warns at build time if the AppDir requires a newer `glibc` than the host without `bundle_libc: true`, and streams live `mksquashfs` progress bars during `appimagetool` packaging.
-* **Structured logging & recipe drafting (`--draft`):** Prints concise `INFO` output (plus live `mksquashfs` progress) to the terminal, writes compact `DEBUG` traces (filtering noisy `curl` TLS headers on success while keeping full logs on failure) to `./pydeb2ai-<recipe>-<timestamp>.log`, and includes a `--draft` generator with automatic GTK/Qt/Python/GStreamer/PipeWire detection.
+* **Structured logging, timing summary & recipe drafting (`--draft`):** Prints concise `INFO` output, a fixed 70-character live progress bar (`mksquashfs` / `mkdwarfs`), and a phase-by-phase build timing summary (`APT | extract | prepare | package`) to the terminal, writes compact `DEBUG` traces (filtering noisy `curl`/TUI frames on success while keeping full logs on failure) to `./pydeb2ai-<recipe>-<timestamp>.log`, and includes a `--draft` generator with automatic GTK/Qt/Python/GStreamer/PipeWire detection.
 
 ---
 
@@ -95,7 +95,7 @@ pydeb2ai/
 │   ├── excludedeblist       # Base Debian packages excluded by default
 │   └── excludelist          # Base shared libraries excluded by default
 ├── tests/                   # Automated unittest suite
-├── verified_yml/            # 29 verified recipes (18 Trixie-on-Trixie, 9 Forky-on-Trixie, 2 Ubuntu Stonking-on-Trixie)
+├── verified_yml/            # 30 verified recipes (18 Trixie-on-Trixie, 10 Forky-on-Trixie, 2 Ubuntu Stonking-on-Trixie)
 ├── examples/
 │   └── example.yml          # Commented reference recipe template
 ├── manual.md                # Comprehensive user & recipe authoring manual

@@ -1,0 +1,60 @@
+app: smplayer
+bundle_libc: true
+
+env:
+  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt5/plugins"
+
+ingredients:
+  dist: forky
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+  packages:
+    - smplayer
+    - mpv
+    - smplayer-themes
+    - smplayer-l10n
+    - libqt5svg5
+  include_debs:
+    - libstdc++6
+    - libfontconfig1
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+    - libfontconfig.so.1
+    - libwayland-client.so.0
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+
+script:
+  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
+  # Relocate hardcoded /usr paths in app binary (without touching bundled libc)
+  - sed -i 's|/usr|././|g' usr/bin/smplayer
+  - sed -i '/^EXEC_LINE=/i cd "$HERE/usr"' ./AppRun
+  # Wrap child mpv binary (bundled Forky ld-linux + strip option removed in mpv 0.42).
+  # Note: For plain ld-linux wrapping without argument filtering, use `wrap_bins: [mpv]` instead.
+  - |
+    if [ -f usr/bin/mpv ] && [ ! -L usr/bin/mpv ]; then
+      mv usr/bin/mpv usr/bin/mpv.bin
+      cat << 'EOF' > usr/bin/mpv
+    #!/bin/sh
+    USR="$(dirname "$(dirname "$(readlink -f "$0")")")"
+    first=1
+    for arg in "$@"; do
+      if [ "$first" -eq 1 ]; then
+        set --
+        first=0
+      fi
+      case "$arg" in
+        --input-x11-keyboard|--input-x11-keyboard=*) continue ;;
+      esac
+      set -- "$@" "$arg"
+    done
+    exec "$USR/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2" \
+      --library-path "$USR/lib/x86_64-linux-gnu:$USR/lib/x86_64-linux-gnu/pulseaudio:$USR/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu" \
+      "$USR/bin/mpv.bin" "$@"
+    EOF
+      chmod +x usr/bin/mpv
+    fi

@@ -222,21 +222,51 @@ def run_recipe_script(script_lines: Sequence[str], cwd: Path, label: str = "scri
             tmp_path.unlink()
 
 
+_DESKTOP_GROUP_RE = re.compile(r"^\[([^\]]+)\]$")
+
+
 def fix_desktop_file(desktop_path: Path) -> None:
-    """Normalize CRLF endings, invalid Version=, relative Icon= extensions, and trailing semicolons."""
+    """Normalize a .desktop file so it passes FreeDesktop `desktop-file-validate`.
+
+    Handles five common packaging issues found in Debian/Ubuntu .deb files:
+      1. CRLF line endings (converted to Unix LF).
+      2. Non-standard custom group headers (e.g. legacy Unity `[Mini Shortcut Group]`)
+         that do not start with `X-` — automatically prefixed with `X-`.
+      3. Non-spec `Version=` values (the spec only allows 1.0–1.5, not app versions).
+      4. Relative `Icon=` values with file extensions (`.png`, `.svg`, `.svgz`, `.xpm`),
+         which `appimagetool` / `desktop-file-validate` reject unless absolute paths.
+      5. Semicolon-delimited list keys (`Categories=`, `MimeType=`, etc.) missing
+         their required trailing `;`.
+    """
     raw = desktop_path.read_text(encoding="utf-8", errors="replace")
     lines = [line.rstrip("\r") for line in raw.splitlines()]
     out: List[str] = []
     for line in lines:
+        # Auto-prefix non-standard custom group headers with "X-" per FreeDesktop spec.
+        # Standard groups are [Desktop Entry] and [Desktop Action <name>].
+        gm = _DESKTOP_GROUP_RE.match(line.strip())
+        if gm:
+            group_name = gm.group(1)
+            if (
+                group_name != "Desktop Entry"
+                and not group_name.startswith("Desktop Action ")
+                and not group_name.startswith("X-")
+            ):
+                new_group = f"[X-{group_name}]"
+                log.debug("Prefixing non-standard desktop group header: [%s] -> %s", group_name, new_group)
+                line = new_group
+        # Strip invalid Version= lines (e.g. "Version=2.4.2" instead of spec "1.0"-"1.5")
         if line.startswith("Version=") and not _VALID_DESKTOP_VERSION_RE.match(line):
             log.debug("Stripping non-spec desktop entry line: %s", line)
             continue
+        # Strip file extension from relative Icon= names (keep absolute paths untouched)
         if line.startswith("Icon=") and not line[5:].startswith("/"):
             for ext in (".png", ".svgz", ".svg", ".xpm"):
                 if line.endswith(ext):
                     log.debug("Stripping icon extension from desktop entry: %s", line)
                     line = line[: -len(ext)]
                     break
+        # Ensure list-type keys end with a trailing semicolon
         for key in DESKTOP_LIST_KEYS:
             if line.startswith(f"{key}=") and line != f"{key}=" and not line.endswith(";"):
                 line += ";"
@@ -589,6 +619,108 @@ def install_qtwebengine_libc_shim(appdir: Path, bundle_libc: bool) -> None:
         )
         os.chmod(qwe, 0o755)
         log.info("Wrapped %s with ld-linux shim", qwe.relative_to(appdir))
+
+
+
+_WRAP_BIN_SEARCH_DIRS = ("usr/bin", "usr/sbin", "usr/games", "bin", "sbin")
+
+
+def _locate_wrap_target(appdir: Path, entry: str) -> Optional[Path]:
+    """Resolve a `wrap_bins:` entry (bare name or AppDir-relative path) inside `appdir`."""
+    cleaned = entry.strip().lstrip("/")
+    if not cleaned:
+        return None
+    if "/" in cleaned:
+        candidate = appdir / cleaned
+        return candidate if candidate.exists() or candidate.is_symlink() else None
+    for rel_dir in _WRAP_BIN_SEARCH_DIRS:
+        candidate = appdir / rel_dir / cleaned
+        if candidate.exists() or candidate.is_symlink():
+            return candidate
+    return None
+
+
+def install_wrap_bins_shims(
+    appdir: Path,
+    wrap_bins: Sequence[str],
+    bundle_libc: bool,
+    extra_lib_dirs: Optional[Sequence[str]] = None,
+) -> int:
+    """Wrap declared helper ELF binaries with bundled `ld-linux --library-path` shims.
+
+    Under `bundle_libc: true`, child processes spawned by the main app (for example
+    `mpv`, `ffmpeg`, `gs`, or CLI helpers) are executed by the host kernel loader
+    by default, which crashes against an older host glibc. Listing them in `wrap_bins:`
+    moves each ELF binary to `<name>.bin` and replaces `<name>` with a pure POSIX
+    `/bin/sh` wrapper pointing at the AppDir's bundled `ld-linux` and library paths
+    (including detected private library directories such as `pulseaudio`).
+
+    Skips gracefully when `bundle_libc` is False, when the target is missing (logs a
+    warning), when it is a symlink, when `<name>.bin` already exists, or when it is
+    already a script (e.g. a custom arg-filtering wrapper created in `script:`).
+    Returns the number of binaries wrapped.
+    """
+    if not bundle_libc or not wrap_bins:
+        return 0
+
+    from .apprun import _format_extra_lib_suffix, detect_private_lib_dirs
+
+    if extra_lib_dirs is None:
+        extra_lib_dirs = detect_private_lib_dirs(appdir)
+    extra_suffix = _format_extra_lib_suffix(extra_lib_dirs, "$HERE")
+
+    wrapped = 0
+    seen = set()
+    for raw_entry in wrap_bins:
+        target = _locate_wrap_target(appdir, raw_entry)
+        if target is None:
+            log.warning("wrap_bins entry not found in AppDir (skipping): %s", raw_entry)
+            continue
+        if target in seen:
+            continue
+        seen.add(target)
+
+        if target.is_symlink() or not target.is_file():
+            log.debug("Skipping non-regular wrap_bins target: %s", target.relative_to(appdir))
+            continue
+
+        backup = target.with_name(f"{target.name}.bin")
+        if backup.exists():
+            log.debug("wrap_bins target already wrapped (%s exists): %s", backup.name, target.relative_to(appdir))
+            continue
+
+        # Read only the first 4 bytes to confirm the file is an ELF executable.
+        try:
+            with open(target, "rb") as fh:
+                magic = fh.read(4)
+        except OSError:
+            continue
+        if magic != b"\x7fELF":
+            log.debug("Skipping non-ELF wrap_bins target (already a script?): %s", target.relative_to(appdir))
+            continue
+
+        shutil.move(str(target), str(backup))
+        depth = len(target.parent.relative_to(appdir).parts)
+        rel_up = "/".join([".."] * depth) if depth > 0 else "."
+        lib_path = (
+            "$HERE/lib:$HERE/lib64:$HERE/usr/lib"
+            ":$HERE/usr/lib/x86_64-linux-gnu:$HERE/usr/lib/aarch64-linux-gnu:$HERE/usr/lib/i386-linux-gnu"
+            ":$HERE/lib/x86_64-linux-gnu:$HERE/lib/aarch64-linux-gnu:$HERE/lib/i386-linux-gnu"
+            f"{extra_suffix}"
+        )
+        wrapper = (
+            "#!/bin/sh\n"
+            'SELF_DIR="$(dirname "$(readlink -f "$0")")"\n'
+            f'HERE="$(cd "$SELF_DIR/{rel_up}" && pwd)"\n'
+            'LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.*\' 2>/dev/null | head -n 1)"\n'
+            f'LIB_PATH="{lib_path}"\n'
+            f'exec "$LOADER" --library-path "$LIB_PATH" --argv0 "$0" "$SELF_DIR/{backup.name}" "$@"\n'
+        )
+        target.write_text(wrapper, encoding="utf-8")
+        os.chmod(target, 0o755)
+        log.info("Wrapped %s -> %s with ld-linux shim", target.relative_to(appdir), backup.name)
+        wrapped += 1
+    return wrapped
 
 
 def apply_binpatch(appdir: Path) -> int:

@@ -250,3 +250,23 @@
 ## v1.0.23 (2026-12-20)
 * **Real-time `mkdwarfs` progress bar & cleaner DwarFS debug logs (`src/pydeb2ai/packager.py`):** Fixed `_PROGRESS_RE` to match spaced `=   = NN% |` `mkdwarfs` progress lines (previously it only matched the filled `100%` bar), and filtered `mkdwarfs` per-tick `dirs,`, `scanning:`, `writing:`, `waiting for block compression`, and per-file speed lines from successful debug logs.
 * **Example recipe (`examples/example.yml`):** Added a commented `runtime: uruntime` section documenting `appimagetool` vs `uruntime` (DwarFS).
+
+---
+
+## v1.0.24 (2026-12-21)
+* **Auto-prefix non-standard `.desktop` groups (`src/pydeb2ai/appdir.py`):** Updated `fix_desktop_file()` to automatically prefix non-standard custom group headers (anything other than `[Desktop Entry]`, `[Desktop Action ...]`, or `[X-...]`, such as legacy Unity `[Mini Shortcut Group]` in SMPlayer) with `X-` so `desktop-file-validate` succeeds automatically.
+* **Fixed 70-character progress bar (`src/pydeb2ai/packager.py`):** Added `_format_fixed_progress_bar(raw_line, width=70)` so both `mksquashfs` and `mkdwarfs` render a uniform 70-character `[===...   ] 100%` progress bar in-place regardless of terminal width.
+* **Broader cross-release ABI heuristics in `--draft` (`src/pydeb2ai/drafter.py`):** Under `bundle_libc: true`, `--draft` now auto-adds `libwayland-client.so.0` whenever `libwayland-client0` is in the dependency tree (covering `mpv` and non-GTK4 apps) and auto-adds `libfontconfig1` / `libfontconfig.so.1` whenever `libfontconfig1` is in the dependency tree (preventing `FcConfigSetDefaultSubstitute` errors in `libass`).
+* **Added 1 verified Forky-on-Trixie recipe (30 total — 18 Trixie-on-Trixie, 10 Forky-on-Trixie, 2 Stonking-on-Trixie):** `verified_yml/forky_on_trixy/Smplayer-forky.yml` (`smplayer` 25.6.0 + `mpv` 0.42.0, `bundle_libc: true`, DwarFS verified).
+* **Comments & Tests:** Added inline explanatory comments in `appdir.py`, `packager.py`, and `drafter.py`; updated `tests/test_recipe.py` (30 verified recipes) and added unit tests in `tests/test_appdir.py` for non-standard `.desktop` group prefixing and exact 70-char progress bar rendering.
+
+---
+
+## v1.0.25 (2026-12-21)
+* **Recipe backslash continuation audit & fix (`verified_yml/forky_on_trixy/Smplayer-forky.yml`):** Audited all 31 YAML recipes (`verified_yml/` + `examples/example.yml`) for accidentally collapsed `\` line continuations and restored literal `\` continuations in `Smplayer-forky.yml`'s `mpv` wrapper `exec` block.
+* **Declarative helper-binary wrapping (`wrap_bins:` in `recipe.py`, `appdir.py`, `cli.py`):**
+  * Added validated top-level YAML key `wrap_bins:` accepting bare binary names or AppDir-relative paths.
+  * Implemented `install_wrap_bins_shims()` in `src/pydeb2ai/appdir.py` to move ELF helpers to `<name>.bin` and emit POSIX `/bin/sh` `ld-linux --library-path --argv0 "$0"` wrappers (automatically including detected private library directories) under `bundle_libc: true`, while safely skipping symlinks, non-ELF scripts, and already-wrapped binaries.
+* **Build timing summary (`src/pydeb2ai/cli.py`):** Added `time.monotonic()` phase timing (`APT`, `extract`, `prepare`, `package [runtime]`, and `total`) printed on build completion, `--dry-run`, `--draft`, and failure logs via `_format_duration()`.
+* **Code documentation pass (`debver.py`, `recipe.py`, `apt.py`, `apprun.py`, `cli.py`):** Added comprehensive inline comments explaining Debian Policy §5.6.12 version comparison, zero-dependency YAML parsing, deb822 indexing/resolution, AppRun runtime setup, and build pipeline stage ordering (also fixed a stale docstring on `debver._cmp_part.normalize`).
+* **Docs & Tests (`README.md`, `manual.md`, `examples/example.yml`, `tests/test_recipe.py`, `tests/test_appdir.py`):** Documented `wrap_bins:` and build timing summaries, and added unit tests for `wrap_bins:` YAML parsing, `install_wrap_bins_shims()` (including `/bin/sh -n` validation), `_format_duration()`, and automated YAML continuation hygiene across all `verified_yml/` recipes.

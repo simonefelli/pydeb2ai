@@ -217,6 +217,26 @@ def _filter_appimagetool_debug_lines(raw_output: str) -> List[str]:
     return cleaned
 
 
+_PERCENT_RE = re.compile(r"(\d{1,3})%")
+
+
+def _format_fixed_progress_bar(raw_line: str, width: int = 70) -> str:
+    """Render a uniform, fixed-width progress bar (default 70 chars) from a tool progress line.
+
+    Extracts the integer percentage (0..100) from either mksquashfs or mkdwarfs
+    output and formats `[===...   ] 100%` to exactly `width` characters so the
+    bar never wraps or shifts regardless of terminal width.
+    """
+    m = _PERCENT_RE.search(raw_line)
+    if not m:
+        return raw_line[:width].ljust(width)
+    pct = max(0, min(100, int(m.group(1))))
+    suffix = f"] {pct:3d}%"
+    inner_width = max(1, width - 1 - len(suffix))  # 1 for leading "["
+    filled = int(round(inner_width * pct / 100.0))
+    return "[" + ("=" * filled) + (" " * (inner_width - filled)) + suffix
+
+
 def _run_appimagetool(
     cmd: Sequence[str],
     cwd: Path,
@@ -235,10 +255,13 @@ def _run_appimagetool(
         combined = "\n".join(s.strip() for s in (res.stdout, res.stderr) if s and s.strip())
         return res.returncode, combined
 
+    # Allocate a pseudo-terminal (PTY) so mksquashfs and mkdwarfs detect an
+    # interactive TTY and emit live progress updates instead of buffering silently.
     master_fd, slave_fd = pty.openpty()
     try:
-        term_size = shutil.get_terminal_size(fallback=(80, 24))
-        winsize = struct.pack("HHHH", term_size.lines, term_size.columns, 0, 0)
+        # Set a standard 80x24 PTY window size (pty.openpty() defaults to 0x0,
+        # which causes mksquashfs to suppress its progress bar completely).
+        winsize = struct.pack("HHHH", 24, 80, 0, 0)
         fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsize)
     except OSError:
         pass
@@ -255,6 +278,7 @@ def _run_appimagetool(
             stderr=slave_fd,
             close_fds=True,
         )
+        # Close the slave end in the parent so reading master_fd sees EOF/EIO on exit.
         os.close(slave_fd)
         slave_fd = -1
 
@@ -262,6 +286,7 @@ def _run_appimagetool(
             try:
                 data = os.read(master_fd, 4096)
             except OSError as exc:
+                # Linux PTYs raise EIO when the child closes the slave end.
                 if exc.errno == errno.EIO:
                     break
                 raise
@@ -274,12 +299,14 @@ def _run_appimagetool(
             for seg in parts[:-1]:
                 clean_seg = _strip_ansi(seg).strip()
                 if _PROGRESS_RE.search(clean_seg):
-                    sys.stdout.write(f"\r{clean_seg}")
+                    bar = _format_fixed_progress_bar(clean_seg, width=70)
+                    sys.stdout.write(f"\r{bar}")
                     sys.stdout.flush()
                     saw_progress = True
             clean_pending = _strip_ansi(pending).strip()
             if _PROGRESS_RE.search(clean_pending):
-                sys.stdout.write(f"\r{clean_pending}")
+                bar = _format_fixed_progress_bar(clean_pending, width=70)
+                sys.stdout.write(f"\r{bar}")
                 sys.stdout.flush()
                 saw_progress = True
 

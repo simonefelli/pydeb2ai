@@ -2,27 +2,32 @@
 
 Supports:
   - Standard nested YAML mappings and lists with exact line-number tracking
-  - Inline '#' comment stripping on non-script keys (preserving URL fragments)
+  - Inline '#' comment stripping on non-script keys (preserving URL#fragment)
   - Multiline YAML block scalars (|, |-, |+, >, >-, >+) for scripts and values
   - 100% compatibility with legacy pkg2appimage raw bash lines in script: blocks
     (which may contain ': ', '#', or unescaped quotes without YAML quoting)
   - Optional top-level 'env:' mapping for declarative AppRun environment vars
+  - Optional top-level 'runtime:' backend selector ('appimagetool' or 'uruntime')
+  - Optional top-level 'wrap_bins:' list for auto-wrapping helper ELF binaries
   - Strict schema validation catching mistakes like unindented 'exclude:'
 """
 
-import logging
 from dataclasses import dataclass, field
+import logging
 from pathlib import Path
-
-log = logging.getLogger("pydeb2ai.recipe")
 import re
 from typing import Any, Dict, List, Optional, Tuple
+
+log = logging.getLogger("pydeb2ai.recipe")
 
 
 class RecipeError(Exception):
     """Raised when a recipe YAML file is malformed or fails schema validation."""
 
 
+# YAML key paths whose values are executed as raw bash commands. Inside these
+# paths, inline '#' comments and ': ' colons are left untouched so shell lines
+# such as `printf '#!/bin/sh\n'` or `sed 's|a: b|c|'` work without YAML quoting.
 SCRIPT_SECTIONS = {
     ("script",),
     ("post_script",),
@@ -30,6 +35,7 @@ SCRIPT_SECTIONS = {
     ("ingredients", "post_script"),
 }
 
+# Allowed top-level recipe keys enforced when allow_unknown_keys=False.
 VALID_TOP_KEYS = {
     "app",
     "lowerapp",
@@ -40,6 +46,7 @@ VALID_TOP_KEYS = {
     "updateinformation",
     "output",
     "runtime",
+    "wrap_bins",
     "ingredients",
     "env",
     "script",
@@ -48,8 +55,10 @@ VALID_TOP_KEYS = {
     "include_libs",
 }
 
+# Supported packaging runtimes (SquashFS via appimagetool or DwarFS via uruntime).
 VALID_RUNTIMES = ("appimagetool", "uruntime")
 
+# Allowed keys nested beneath `ingredients:`.
 VALID_INGREDIENTS_KEYS = {
     "dist",
     "sources",
@@ -66,18 +75,26 @@ VALID_INGREDIENTS_KEYS = {
     "post_script",
 }
 
+# Matches YAML block-scalar headers like `|`, `|-`, `|+`, `>`, `>-`, `>2`.
 _BLOCK_SCALAR_RE = re.compile(r"^([|>])([-+])?(\d+)?$")
+# Matches a YAML mapping line `key: value` or `key:` while allowing dots/hyphens.
 _KEY_VAL_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(?:\s+(.*)|\s*)$")
 
 
 def _strip_inline_comment(val: str) -> str:
-    """Strip YAML inline comments (' # ...') outside quotes while preserving URL#frag."""
+    """Strip YAML inline comments (' # ...') outside quotes while preserving URL#frag.
+
+    YAML only treats `#` as a comment starter when it is at column 0 or preceded
+    by whitespace (` ` or `\t`). URLs like `https://example.com/repo#frag` are
+    therefore preserved intact.
+    """
     in_single = False
     in_double = False
     i = 0
     n = len(val)
     while i < n:
         ch = val[i]
+        # Skip escaped characters inside double-quoted strings (e.g. `\"`, `\\`).
         if ch == "\\" and in_double and i + 1 < n:
             i += 2
             continue
@@ -93,13 +110,14 @@ def _strip_inline_comment(val: str) -> str:
 
 
 def _unquote(val: str) -> str:
-    """Unquote a YAML single- or double-quoted scalar if fully wrapped."""
+    """Unquote a YAML single- or double-quoted scalar if wrapped on both ends."""
     val = val.strip()
     if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
         inner = val[1:-1]
         inner = inner.replace('\\"', '"').replace("\\\\", "\\")
         return inner
     if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
+        # In YAML single-quoted strings, '' represents a literal single quote.
         return val[1:-1].replace("''", "'")
     return val
 
@@ -116,7 +134,12 @@ def _parse_bool(val: Any) -> bool:
 def _parse_block_scalar(
     lines: List[str], start_idx: int, parent_indent: int, style: str, chomp: str
 ) -> Tuple[str, int]:
-    """Read a YAML literal (|) or folded (>) block scalar starting at start_idx."""
+    """Read a YAML literal (|) or folded (>) block scalar starting at start_idx.
+
+    Determines the content indentation from the first non-blank line strictly
+    more indented than `parent_indent`, collects lines until indentation drops
+    below that level, and applies chomping (`-` strip, `+` keep, `` clip).
+    """
     collected: List[Tuple[int, str]] = []
     block_indent: Optional[int] = None
     idx = start_idx
@@ -125,6 +148,7 @@ def _parse_block_scalar(
         raw = lines[idx].rstrip("\r\n")
         stripped = raw.lstrip(" ")
         if stripped == "":
+            # Sentinel (-1, "") lets us distinguish trailing blank lines for `+` chomp.
             collected.append((-1, ""))
             idx += 1
             continue
@@ -138,6 +162,7 @@ def _parse_block_scalar(
         collected.append((indent, raw[block_indent:]))
         idx += 1
 
+    # Pop trailing blank lines so we can handle chomp indicators uniformly below.
     trailing_blanks = 0
     while collected and collected[-1][0] == -1:
         collected.pop()
@@ -145,8 +170,10 @@ def _parse_block_scalar(
 
     text_lines = [content for _, content in collected]
     if style == "|":
+        # Literal block: preserve every newline verbatim.
         result = "\n".join(text_lines)
     else:
+        # Folded block: join consecutive non-indented text lines with spaces.
         out_parts: List[str] = []
         for i, line in enumerate(text_lines):
             if i == 0:
@@ -157,16 +184,22 @@ def _parse_block_scalar(
                 out_parts.append(" " + line)
         result = "".join(out_parts)
 
+    # Apply YAML chomping indicator to trailing newlines.
     if chomp == "+":
         result += "\n" * (trailing_blanks + (1 if text_lines else 0))
     elif chomp == "":
+        # Default "clip" keeps exactly one trailing newline if content is non-empty.
         if result:
             result += "\n"
     return result, idx
 
 
 def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...], int]]:
-    """Parse a recipe YAML document into (data_dict, line_number_map)."""
+    """Parse a recipe YAML document into (data_dict, line_number_map).
+
+    `line_number_map` maps each key path tuple (e.g. `("ingredients", "exclude")`)
+    to its 1-based source line number for actionable validation errors.
+    """
     lines = text.splitlines()
     for lineno, raw in enumerate(lines, 1):
         if raw.startswith("\t"):
@@ -199,6 +232,7 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
         in_script = path in SCRIPT_SECTIONS
 
         if is_seq:
+            # Parse a YAML sequence (`- item`).
             items: List[str] = []
             while idx < len(lines):
                 raw = lines[idx]
@@ -226,6 +260,7 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
                     continue
 
                 if in_script:
+                    # Keep raw bash lines verbatim (do not strip `#` or outer quotes).
                     if after_dash != "":
                         items.append(after_dash)
                 else:
@@ -236,6 +271,7 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
                 idx += 1
             return items, idx
 
+        # Parse a YAML mapping (`key: value`).
         mapping: Dict[str, Any] = {}
         while idx < len(lines):
             raw = lines[idx]
@@ -272,6 +308,7 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
                 continue
 
             if val_no_comment == "":
+                # Empty RHS: look ahead for a nested mapping or sequence block.
                 next_idx = idx + 1
                 while next_idx < len(lines):
                     ns = lines[next_idx].strip()
@@ -283,6 +320,7 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
                     next_indent = len(lines[next_idx]) - len(lines[next_idx].lstrip(" "))
                     next_cur = lines[next_idx][next_indent:]
                     is_nested_seq = next_cur == "-" or next_cur.startswith("- ")
+                    # YAML allows sequences under a mapping key at the same indent level.
                     if next_indent > indent or (next_indent == indent and is_nested_seq):
                         nested_val, idx = parse_block(next_idx, next_indent, key_path)
                         mapping[key] = nested_val
@@ -318,7 +356,11 @@ def _as_list(val: Any) -> List[str]:
 
 
 def _as_script_lines(val: Any) -> List[str]:
-    """Normalize `script:` / `post_script:` entries into raw bash command blocks."""
+    """Normalize `script:` / `post_script:` entries into raw bash command blocks.
+
+    Emits a helpful warning when a single-line entry looks wrapped in outer YAML
+    quotes, since pkg2appimage/pydeb2ai executes single-line entries as raw bash.
+    """
     if val is None:
         return []
     if isinstance(val, list):
@@ -369,6 +411,7 @@ class Recipe:
     updateinformation: str = ""
     output: str = ""
     runtime: str = ""
+    wrap_bins: List[str] = field(default_factory=list)
     ingredients: Ingredients = field(default_factory=Ingredients)
     env: Dict[str, str] = field(default_factory=dict)
     script: List[str] = field(default_factory=list)
@@ -380,12 +423,12 @@ class Recipe:
 
     @property
     def all_include_debs(self) -> List[str]:
-        """Return merged top-level and `ingredients.include_debs` package overrides."""
+        """Return deduplicated merge of `ingredients.include_debs` and top-level `include_debs`."""
         return list(dict.fromkeys(self.ingredients.include_debs + self.include_debs))
 
     @property
     def all_include_libs(self) -> List[str]:
-        """Return merged top-level and `ingredients.include_libs` library overrides."""
+        """Return deduplicated merge of `ingredients.include_libs` and top-level `include_libs`."""
         return list(dict.fromkeys(self.ingredients.include_libs + self.include_libs))
 
 
@@ -401,6 +444,7 @@ def load_recipe_text(
                 lineno = line_map.get((key,), "?")
                 hint = ""
                 if key in VALID_INGREDIENTS_KEYS:
+                    # Common copy-paste error: forgetting 2 spaces under `ingredients:`.
                     hint = f" (did you mean to indent '{key}:' under 'ingredients:'?)"
                 raise RecipeError(f"Line {lineno}: Unknown top-level key '{key}'{hint}")
 
@@ -460,6 +504,7 @@ def load_recipe_text(
         updateinformation=str(data.get("updateinformation") or "").strip(),
         output=str(data.get("output") or "").strip(),
         runtime=runtime,
+        wrap_bins=_as_list(data.get("wrap_bins")),
         ingredients=ingredients,
         env=env,
         script=_as_script_lines(data.get("script")),
@@ -473,5 +518,6 @@ def load_recipe_text(
 
 def load_recipe_file(path: Path, allow_unknown_keys: bool = False) -> Recipe:
     """Read, parse, and validate a YAML recipe file from disk."""
+    # `surrogateescape` preserves any non-UTF-8 bytes embedded in raw bash script lines.
     text = path.read_text(encoding="utf-8", errors="surrogateescape")
     return load_recipe_text(text, source_path=path.resolve(), allow_unknown_keys=allow_unknown_keys)

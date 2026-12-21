@@ -455,8 +455,15 @@ def draft_recipe_from_index(
                 "libpangoft2-1.0.so.0",
                 "libfontconfig.so.1",
             ])
-        if has_gtk4:
+        # Any cross-release app pulling libwayland-client0 (GTK4, mpv, etc.) needs
+        # the newer Wayland client library kept so symbols like wl_fixes_interface resolve.
+        if has_gtk4 or "libwayland-client0" in deps:
             include_libs.append("libwayland-client.so.0")
+        # Any cross-release app pulling libfontconfig1 (GTK, libass/mpv, Qt) needs
+        # Fontconfig 2.17+ kept so newer symbols like FcConfigSetDefaultSubstitute resolve.
+        if "libfontconfig1" in deps:
+            include_debs.append("libfontconfig1")
+            include_libs.append("libfontconfig.so.1")
 
     # Prune bloat packages if present in tree (or standard GUI Mesa exclusions)
     if has_gui or any(p in deps for p in _MESA_EXCLUDES):

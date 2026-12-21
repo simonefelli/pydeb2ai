@@ -394,5 +394,119 @@ class TestAppDir(unittest.TestCase):
         )
 
 
+
+    def test_fix_desktop_prefixes_non_standard_groups_with_x(self):
+        from pydeb2ai.appdir import fix_desktop_file
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "smplayer.desktop"
+            p.write_text(
+                "[Desktop Entry]\n"
+                "Name=SMPlayer\n"
+                "[Desktop Action Play]\n"
+                "Name=Play\n"
+                "[X-Already-Prefixed]\n"
+                "Name=Keep\n"
+                "[Mini Shortcut Group]\n"
+                "Name=Mini\n"
+                "[mpc Shortcut Group]\n"
+                "Name=MPC\n",
+                encoding="utf-8",
+            )
+            fix_desktop_file(p)
+            out = p.read_text(encoding="utf-8")
+            self.assertIn("[Desktop Entry]", out)
+            self.assertIn("[Desktop Action Play]", out)
+            self.assertIn("[X-Already-Prefixed]", out)
+            self.assertIn("[X-Mini Shortcut Group]", out)
+            self.assertIn("[X-mpc Shortcut Group]", out)
+            self.assertNotIn("\n[Mini Shortcut Group]\n", out)
+
+    def test_fixed_70_char_progress_bar(self):
+        from pydeb2ai.packager import _format_fixed_progress_bar
+
+        for raw, expected_pct in (
+            ("[====|   ] 100/1000  10%", " 10%"),
+            ("======================================= =  54% /", " 54%"),
+            ("========================================100% /", "100%"),
+        ):
+            bar = _format_fixed_progress_bar(raw, width=70)
+            self.assertEqual(len(bar), 70)
+            self.assertTrue(bar.startswith("["))
+            self.assertTrue(bar.endswith(f"] {expected_pct}"))
+
+
+
+    def test_install_wrap_bins_shims_and_guards(self):
+        import subprocess
+        from pydeb2ai.appdir import install_wrap_bins_shims
+
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td) / "demo.AppDir"
+            (appdir / "usr/bin").mkdir(parents=True)
+            (appdir / "usr/libexec").mkdir(parents=True)
+            (appdir / "usr/lib/x86_64-linux-gnu/pulseaudio").mkdir(parents=True)
+            (appdir / "usr/lib/x86_64-linux-gnu/pulseaudio/libpulsecommon-17.0.so").write_bytes(b"\x7fELF")
+
+            # Regular ELF binaries (bare name + relative path)
+            mpv = appdir / "usr/bin/mpv"
+            mpv.write_bytes(b"\x7fELF_MPV")
+            mpv.chmod(0o755)
+            helper = appdir / "usr/libexec/my-helper"
+            helper.write_bytes(b"\x7fELF_HELPER")
+            helper.chmod(0o755)
+
+            # Non-ELF script (should be skipped so custom script: wrappers are preserved)
+            custom_sh = appdir / "usr/bin/custom-wrap"
+            custom_sh.write_text("#!/bin/sh\necho custom\n", encoding="utf-8")
+            custom_sh.chmod(0o755)
+
+            # Symlink (should be skipped)
+            link_bin = appdir / "usr/bin/mpv-link"
+            link_bin.symlink_to("mpv")
+
+            # Disabled when bundle_libc=False
+            self.assertEqual(install_wrap_bins_shims(appdir, ["mpv"], bundle_libc=False), 0)
+            self.assertFalse((appdir / "usr/bin/mpv.bin").exists())
+
+            with self.assertLogs("pydeb2ai.appdir", level="WARNING") as cm:
+                count = install_wrap_bins_shims(
+                    appdir,
+                    ["mpv", "usr/libexec/my-helper", "custom-wrap", "mpv-link", "nonexistent-tool"],
+                    bundle_libc=True,
+                )
+            self.assertEqual(count, 2)
+            self.assertTrue(any("nonexistent-tool" in m for m in cm.output))
+
+            # Verify moved ELF backups and generated wrappers
+            self.assertEqual((appdir / "usr/bin/mpv.bin").read_bytes(), b"\x7fELF_MPV")
+            self.assertEqual((appdir / "usr/libexec/my-helper.bin").read_bytes(), b"\x7fELF_HELPER")
+            self.assertEqual(custom_sh.read_text(encoding="utf-8"), "#!/bin/sh\necho custom\n")
+            self.assertFalse((appdir / "usr/bin/custom-wrap.bin").exists())
+
+            mpv_script = mpv.read_text(encoding="utf-8")
+            self.assertTrue(mpv_script.startswith("#!/bin/sh\n"))
+            self.assertIn("usr/lib/x86_64-linux-gnu/pulseaudio", mpv_script)
+            self.assertIn('--argv0 "$0" "$SELF_DIR/mpv.bin"', mpv_script)
+            self.assertIn('HERE="$(cd "$SELF_DIR/../.." && pwd)"', mpv_script)
+
+            # Shell syntax check on both generated wrappers
+            for w in (mpv, helper):
+                res = subprocess.run(["/bin/sh", "-n", str(w)], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, f"sh -n failed for {w}: {res.stderr}")
+
+            # Idempotent on second call
+            self.assertEqual(install_wrap_bins_shims(appdir, ["mpv"], bundle_libc=True), 0)
+
+    def test_format_duration_helper(self):
+        from pydeb2ai.cli import _format_duration
+
+        self.assertEqual(_format_duration(0.0), "0.00s")
+        self.assertEqual(_format_duration(4.126), "4.13s")
+        self.assertEqual(_format_duration(59.99), "59.99s")
+        self.assertEqual(_format_duration(60.0), "1m 00.0s (60.0s)")
+        self.assertEqual(_format_duration(72.44), "1m 12.4s (72.4s)")
+
+
 if __name__ == "__main__":
     unittest.main()
