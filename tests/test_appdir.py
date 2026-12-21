@@ -852,38 +852,7 @@ class TestPackagerV1028(unittest.TestCase):
 
 
 class TestGtk4GstV1029(unittest.TestCase):
-    """v1.0.29: Adwaita symbolic fallback in hicolor, bundled GStreamer defaults and scanner shim."""
-
-    def test_symbolic_icon_fallback_fills_only_gaps(self):
-        import os
-        from pydeb2ai.appdir import add_symbolic_icon_fallback
-        with tempfile.TemporaryDirectory() as td:
-            appdir = Path(td)
-            self.assertEqual(add_symbolic_icon_fallback(appdir), 0)  # no Adwaita bundled
-            adw = appdir / "usr/share/icons/Adwaita/symbolic"
-            for rel in ("places/user-home-symbolic.svg", "places/folder-videos-symbolic.svg",
-                        "ui/pan-down-symbolic.svg", "status/not-an-icon.txt"):
-                (adw / rel).parent.mkdir(parents=True, exist_ok=True)
-                (adw / rel).write_text(rel)
-            # Adwaita's own aliases are symlinks; they must be linked too.
-            os.symlink("folder-videos-symbolic.svg", adw / "places/folder-video-symbolic.svg")
-            hicolor = appdir / "usr/share/icons/hicolor"
-            existing = hicolor / "scalable/places/folder-videos-symbolic.svg"
-            existing.parent.mkdir(parents=True)
-            existing.write_text("app's own icon")
-            (hicolor / "icon-theme.cache").write_bytes(b"stale")
-
-            self.assertEqual(add_symbolic_icon_fallback(appdir), 3)
-            self.assertEqual(existing.read_text(), "app's own icon")
-            self.assertEqual((hicolor / "scalable/places/user-home-symbolic.svg").read_text(),
-                             "places/user-home-symbolic.svg")
-            self.assertEqual((hicolor / "scalable/places/folder-video-symbolic.svg").read_text(),
-                             "places/folder-videos-symbolic.svg")
-            # `ui` is not a hicolor context, so it is filed under actions.
-            self.assertTrue((hicolor / "scalable/actions/pan-down-symbolic.svg").is_symlink())
-            self.assertFalse((hicolor / "icon-theme.cache").exists())
-            # Idempotent: nothing new on a second run.
-            self.assertEqual(add_symbolic_icon_fallback(appdir), 0)
+    """v1.0.29: bundled GStreamer defaults and gst-plugin-scanner shim."""
 
     def test_gstreamer_env_defaults_need_real_plugins(self):
         from pydeb2ai.appdir import gstreamer_env_defaults

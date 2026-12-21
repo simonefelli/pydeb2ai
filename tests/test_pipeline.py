@@ -92,8 +92,6 @@ def build_demo_deb(dest_dir: Path) -> Path:
     _write(root / "usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstcoreelements.so", b"\x7fELF")
     _write(root / "usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner",
            b"\x7fELF scanner", 0o755)
-    # Bundled Adwaita symbolic icon that hicolor must expose as a fallback.
-    _write(root / "usr/share/icons/Adwaita/symbolic/places/user-home-symbolic.svg", "<svg/>")
     # 0600 file: normalize_permissions must make it world-readable.
     _write(root / "usr/share/demo/private.conf", "secret", 0o600)
 
@@ -209,7 +207,7 @@ class TestBuildPipeline(unittest.TestCase):
         ):
             self.assertIn(needle, log_text)
 
-    def test_bundled_gstreamer_and_icon_fallback_are_automatic(self):
+    def test_bundled_gstreamer_is_automatic(self):
         rc, _ = self._run("--log", "build.log", "Demo.yml")
         self.assertEqual(rc, 0, (self.tmp / "build.log").read_text())
         appdir = self.tmp / "demo/demo.AppDir"
@@ -220,13 +218,8 @@ class TestBuildPipeline(unittest.TestCase):
         scanner_dir = appdir / "usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0"
         self.assertEqual((scanner_dir / "gst-plugin-scanner.bin").read_bytes(), b"\x7fELF scanner")
         self.assertTrue((scanner_dir / "gst-plugin-scanner").read_text().startswith("#!/bin/sh\n"))
-        link = appdir / "usr/share/icons/hicolor/scalable/places/user-home-symbolic.svg"
-        self.assertTrue(link.is_symlink())
-        self.assertEqual(link.read_text(), "<svg/>")
-        self.assertFalse(os.path.isabs(os.readlink(link)))
         log_text = (self.tmp / "build.log").read_text(encoding="utf-8")
         self.assertIn("Bundled GStreamer detected: AppRun sets GST_PLUGIN_SCANNER_1_0", log_text)
-        self.assertIn("Added 1 Adwaita symbolic icon fallback(s) to hicolor", log_text)
 
     def test_recipe_env_overrides_gstreamer_defaults(self):
         recipe = RECIPE.replace('  DEMO_HOME: "$HERE/usr/share/demo"\n',

@@ -719,50 +719,6 @@ def install_gst_plugin_scanner_shim(
     return install_wrap_bins_shims(appdir, [rel], bundle_libc=True, extra_lib_dirs=extra_lib_dirs) > 0
 
 
-# hicolor contexts whose `scalable/<context>` dirs hicolor's index.theme declares. GTK only
-# searches dirs listed in index.theme, so Adwaita contexts outside this set (e.g. `ui`,
-# `legacy`) are filed under `actions`; the context never affects icon lookup by name.
-_HICOLOR_SCALABLE_CONTEXTS = {
-    "actions", "animations", "apps", "categories", "devices", "emblems",
-    "emotes", "filesystems", "intl", "mimetypes", "places", "status",
-}
-
-
-def add_symbolic_icon_fallback(appdir: Path) -> int:
-    """Expose bundled Adwaita symbolic icons through hicolor, the universal fallback theme.
-
-    GTK4 apps request names like `user-home-symbolic`. GTK searches the desktop's icon
-    theme, its `Inherits=` chain, then hicolor, but never Adwaita unless the theme inherits
-    it. Many themes (e.g. elementary-xfce: `Inherits=hicolor`) lack these names, so icons
-    vanish even though Adwaita is bundled. Relative symlinks under
-    `hicolor/scalable/<context>/` fill only the gaps: the user's theme still wins whenever
-    it has the icon, and existing hicolor files are never replaced. Returns links added.
-    """
-    adwaita = appdir / "usr/share/icons/Adwaita/symbolic"
-    if not adwaita.is_dir():
-        return 0
-    hicolor = appdir / "usr/share/icons/hicolor"
-    added = 0
-    for src in sorted(adwaita.rglob("*-symbolic.*")):
-        if src.suffix not in (".svg", ".png") or not (src.is_file() or src.is_symlink()):
-            continue
-        rel_parts = src.parent.relative_to(adwaita).parts
-        context = rel_parts[0] if rel_parts and rel_parts[0] in _HICOLOR_SCALABLE_CONTEXTS else "actions"
-        dest = hicolor / "scalable" / context / src.name
-        if dest.exists() or dest.is_symlink():
-            continue
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        os.symlink(os.path.relpath(src, dest.parent), dest)
-        added += 1
-    if added:
-        # A prebuilt cache would not list the new links; GTK then trusts the stale cache.
-        cache = hicolor / "icon-theme.cache"
-        if cache.exists():
-            cache.unlink()
-        log.info("Added %d Adwaita symbolic icon fallback(s) to hicolor", added)
-    return added
-
-
 def install_python3_libc_shim(
     appdir: Path, bundle_libc: bool, extra_lib_dirs: Optional[Sequence[str]] = None
 ) -> None:

@@ -30,7 +30,6 @@ from typing import List, Optional, Sequence, Tuple
 
 from . import __app_name__, __version__
 from .appdir import (
-    add_symbolic_icon_fallback,
     apply_binpatch,
     apply_binpatch_files,
     build_union_preload,
@@ -466,7 +465,6 @@ def run_build(args: argparse.Namespace) -> int:
 
         compile_schemas_and_mime(appdir)
         generate_pixbuf_cache(appdir, bundle_libc=bundle_libc)
-        add_symbolic_icon_fallback(appdir)
         # Re-scan private lib dirs after `script:` (it may have moved libraries) and
         # give every loader shim the same search path as AppRun.
         shim_lib_dirs = detect_private_lib_dirs(appdir)
