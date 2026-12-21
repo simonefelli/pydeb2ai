@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 33)
+        self.assertEqual(len(ymls), 34)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -335,6 +335,27 @@ class TestVerifiedFoliateResolute(unittest.TestCase):
         # No hand-written workarounds: WebKit and gjs handling live in the core.
         self.assertEqual(recipe.script, [])
         self.assertEqual(recipe.wrap_bins, [])
+
+
+class TestVerifiedAudacityResolute(unittest.TestCase):
+    """v1.0.33: Audacity-resolute = --draft + AUDACITY_PATH + the plugin-host relaunch script."""
+
+    def test_recipe(self):
+        from pathlib import Path
+        path = Path(__file__).resolve().parent.parent / "verified_yml/resolute_on_trixy/Audacity-resolute.yml"
+        recipe = load_recipe_text(path.read_text(encoding="utf-8"))
+        self.assertTrue(recipe.bundle_libc)
+        self.assertEqual(recipe.ingredients.dist, "resolute")
+        # dlopen()ed FFmpeg, added by --draft.
+        self.assertIn("libavformat62", recipe.ingredients.packages)
+        # Only the dwz debug link matched before v1.0.33, so no relocation is needed.
+        self.assertEqual(recipe.binpatch_files, [])
+        self.assertEqual(recipe.env["AUDACITY_PATH"], "$HERE/usr/share/audacity:$HERE/usr/share/locale")
+        script = "\n".join(recipe.script)
+        # The rewrite must keep the format string's length (10 bytes) to patch in place.
+        self.assertEqual(len('"%s" %s %d'), len("%s-h %s %d"))
+        self.assertIn("""sed -i 's/"%s" %s %d/%s-h %s %d/' usr/lib/audacity/lib-module-manager.so""", script)
+        self.assertIn("ln -sf ../../../AppRun usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2-h", script)
 
 
 if __name__ == "__main__":

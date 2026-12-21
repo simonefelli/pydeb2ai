@@ -466,5 +466,74 @@ class TestDrafterScriptBinpatchV1032(unittest.TestCase):
             self.assertEqual(found, ["usr/bin/foliate"])
 
 
+class TestDrafterAudacityV1033(unittest.TestCase):
+    """Audacity 3.7.7 (resolute): dwz debug links and dlopen()ed libraries."""
+
+    def _index(self, extra=()):
+        from pydeb2ai.apt import PackageEntry
+        names = ["libavformat61", "libavformat62", "libfoo0t64", "libasound2t64", "libbar2-3", "libgl1"]
+        entries = [PackageEntry(name="audacity", version="3.7.7+dfsg-1",
+                                filename="pool/universe/a/audacity/audacity_3.7.7+dfsg-1_amd64.deb",
+                                depends=[["libgtk-3-0t64"], ["libstdc++6"]] + [[d] for d in extra])]
+        entries += [PackageEntry(name=n, version="1.0-1", filename=f"pool/main/x/{n}_1.0-1_amd64.deb")
+                    for n in names + ["libgtk-3-0t64", "libstdc++6"]]
+        idx = AptIndex()
+        idx.add_entries(entries)
+        return idx
+
+    def test_dwz_debug_link_is_not_a_hardcoded_path(self):
+        from pydeb2ai.drafter import inspect_extracted_deb
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "usr/lib/audacity").mkdir(parents=True)
+            (root / "usr/bin").mkdir(parents=True)
+            debuglink = b"\x00/usr/lib/debug/.dwz/x86_64-linux-gnu/audacity.debug\x00"
+            (root / "usr/bin/audacity").write_bytes(b"\x7fELF" + debuglink)
+            (root / "usr/lib/audacity/lib-files.so").write_bytes(b"\x7fELF" + debuglink + b"/usr/share/audacity\x00")
+            insp = inspect_extracted_deb(root, "audacity")
+        self.assertEqual(insp.hardcoded_usr_paths, ["usr/lib/audacity/lib-files.so"])
+
+    def test_inspection_finds_plain_and_utf32_sonames(self):
+        from pydeb2ai.drafter import inspect_extracted_deb
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "usr/lib/audacity/modules").mkdir(parents=True)
+            (root / "usr/lib/audacity/lib-ffmpeg-support.so").write_bytes(
+                b"\x7fELF\x00libc.so.6\x00libavformat.so.%d\x00")
+            # wxWidgets L"..." literal: UTF-32LE, as in Audacity's mod-mp3.so.
+            (root / "usr/lib/audacity/modules/mod-mp3.so").write_bytes(
+                b"\x7fELF\x00" + "Only libmp3lame.so.0".encode("utf-32-le") + b"\x00" * 4)
+            insp = inspect_extracted_deb(root, "audacity")
+        self.assertEqual(insp.sonames, ["libavformat.so.%d", "libc.so.6", "libmp3lame.so.0"])
+
+    def test_runtime_library_packages_mapping(self):
+        from pydeb2ai.drafter import _runtime_library_packages
+        sonames = ["libavformat.so.%d", "libfoo.so.0", "libbar2.so.3", "libasound.so.2",
+                   "libGL.so.1", "libgtk-3.so.0", "libnothere.so.9"]
+        got = _runtime_library_packages(self._index(), sonames, {"libgtk-3-0t64"},
+                                        excl_debs={"libgl1"}, excl_libs={"libasound.so.2"})
+        # Newest FFmpeg major, t64 and `-` naming; host-provided and unknown ones skipped.
+        self.assertEqual(got, ["libavformat62", "libfoo0t64", "libbar2-3"])
+        # An avformat already in the dependency tree is enough.
+        got = _runtime_library_packages(self._index(), ["libavformat.so.%d"], {"libavformat61"}, None, None)
+        self.assertEqual(got, [])
+
+    def test_draft_adds_runtime_libraries_and_no_debuglink_binpatch(self):
+        from pydeb2ai.drafter import DebInspection
+        insp = DebInspection(sonames=["libavformat.so.%d", "libasound.so.2", "libstdc++.so.6"])
+        res = draft_recipe_from_index(
+            index=self._index(), package_name="audacity", dist="resolute", host_dist="trixie",
+            sources=["deb http://archive.ubuntu.com/ubuntu resolute main universe"],
+            excludedeblist_path=Path(__file__).resolve().parent.parent / "data/excludedeblist",
+            excludelist_path=Path(__file__).resolve().parent.parent / "data/excludelist",
+            inspection=insp,
+        )
+        recipe = load_recipe_text(res.yaml_text)
+        self.assertIn("libavformat62", recipe.ingredients.packages)
+        self.assertNotIn("libasound2t64", recipe.ingredients.packages)
+        self.assertFalse(recipe.binpatch_files)
+        self.assertIn("Runtime-loaded (dlopen) libraries added: libavformat62.", res.yaml_text)
+
+
 if __name__ == "__main__":
     unittest.main()

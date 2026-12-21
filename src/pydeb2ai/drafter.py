@@ -216,7 +216,70 @@ def _load_list_entries(path: Optional[Path]) -> Optional[Set[str]]:
 
 # Absolute `/usr/share/<x>` or `/usr/lib/<x>` strings compiled into binaries; their
 # presence means the app will not find its data inside the AppDir without relocation.
-_HARDCODED_USR_RE = re.compile(rb"/usr/(?:share|lib)/[A-Za-z0-9._+-]+")
+# `/usr/lib/debug/...` is skipped: Ubuntu/Debian binaries built with dwz carry a
+# `.gnu_debugaltlink` to `/usr/lib/debug/.dwz/<triplet>/<pkg>.debug`, which only a
+# debugger reads. Audacity 3.7.7 had nothing else, yet every one of its 60+ libraries
+# matched and the draft listed them all in binpatch_files.
+_HARDCODED_USR_RE = re.compile(rb"/usr/(?:share/|lib/(?!debug/))[A-Za-z0-9._+-]+")
+
+# Library sonames named as strings in the app's own ELF files. A library the app
+# loads with dlopen() at runtime is never a package dependency, so it is missing from
+# the AppDir unless the recipe lists it: Audacity 3.7.7 opens `libavformat.so.%d`
+# (FFmpeg import/export, trying each supported major version) and `libmp3lame.so.0`
+# (MP3 export). Also searched as UTF-32LE, the wchar_t encoding of wxWidgets' L"..."
+# literals, where Audacity keeps `libmp3lame.so.0`.
+_SONAME_RE = re.compile(rb"\blib[A-Za-z0-9_.+-]+?\.so\.(?:[0-9]+|%d)\b")
+_UTF32_RUN_RE = re.compile(rb"(?:[\x21-\x7e]\x00\x00\x00){8,}")
+
+
+def _find_sonames(data: bytes) -> Set[str]:
+    """Return library sonames named in `data`, as plain or UTF-32LE strings."""
+    found = {m.group().decode("ascii") for m in _SONAME_RE.finditer(data)}
+    for run in _UTF32_RUN_RE.finditer(data):
+        text = run.group().decode("utf-32-le").encode("ascii")
+        found.update(m.group().decode("ascii") for m in _SONAME_RE.finditer(text))
+    return found
+
+
+def _runtime_library_packages(
+    index: AptIndex,
+    sonames: Sequence[str],
+    deps: Set[str],
+    excl_debs: Optional[Set[str]],
+    excl_libs: Optional[Set[str]],
+) -> List[str]:
+    """Map sonames the app names but does not depend on to their packages in `index`.
+
+    Debian names a shared-library package after its soname: `libmp3lame.so.0` is
+    `libmp3lame0`, `libfoo2.so.3` is `libfoo2-3`, plus the `t64` suffix of the 64-bit
+    time_t transition. `libavformat.so.%d` (any major version) picks the newest
+    `libavformatNN` in the index. Sonames already covered by the dependency tree, and
+    host libraries that the exclude lists leave to the host (libasound, libGL, ...),
+    are skipped, so the result is only what the app would dlopen() and not find.
+    """
+    names = set(index.by_name)
+    out: List[str] = []
+    for soname in sonames:
+        m = re.fullmatch(r"(lib[A-Za-z0-9_.+-]+?)\.so\.([0-9]+|%d)", soname)
+        if not m or (excl_libs is not None and soname in excl_libs):
+            continue
+        stem, major = m.group(1).lower(), m.group(2)
+        sep = "-" if stem[-1].isdigit() else ""
+        if major == "%d":
+            family = re.compile(re.escape(stem + sep) + r"([0-9]+)(?:t64)?")
+            versions = [(int(fm.group(1)), n) for n in names if (fm := family.fullmatch(n))]
+            if not versions or any(n in deps for _, n in versions):
+                continue
+            pkg = max(versions)[1]
+        else:
+            pkg = next((c for c in (f"{stem}{sep}{major}", f"{stem}{sep}{major}t64") if c in names), "")
+            if not pkg or pkg in deps:
+                continue
+        if excl_debs is not None and pkg in excl_debs:
+            continue
+        if pkg not in out:
+            out.append(pkg)
+    return out
 # Interpreted launchers (gjs/Python/shell) in usr/bin often build their data paths
 # from a bare `/usr/share` prefix, e.g. Foliate's `build_filenamev(['/usr/share',
 # pkg.name, ...])`, so for scripts any `/usr/share` or `/usr/lib` component counts.
@@ -231,12 +294,16 @@ class DebInspection:
     desktop_icons: List[str] = field(default_factory=list)
     # ELF helper programs under usr/libexec/ that the app starts as separate processes.
     libexec_helpers: List[str] = field(default_factory=list)
+    # Library sonames named in the app's ELF files (dlopen() candidates), e.g.
+    # `libmp3lame.so.0`, or `libavformat.so.%d` for "any major version".
+    sonames: List[str] = field(default_factory=list)
 
 
 def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
     """Scan extracted root .deb for hardcoded /usr/share or /usr/lib paths in ELF binaries/modules and usr/bin scripts."""
     matched_paths: List[str] = []
     desktop_icons: List[str] = []
+    found: Set[str] = set()
 
     candidates: List[Path] = []
     usr_bin = root_dir / "usr/bin"
@@ -271,6 +338,8 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             continue
         if pattern.search(data):
             matched_paths.append(cand.relative_to(root_dir).as_posix())
+        if pattern is _HARDCODED_USR_RE:
+            found.update(_find_sonames(data))
 
     apps_dir = root_dir / "usr/share/applications"
     if apps_dir.is_dir():
@@ -305,6 +374,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         hardcoded_usr_paths=matched_paths,
         desktop_icons=desktop_icons,
         libexec_helpers=libexec_helpers,
+        sonames=sorted(found),
     )
 
 
@@ -514,6 +584,21 @@ def draft_recipe_from_index(
             f"$HERE/usr/lib/{triplet}/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
         )
         env["GST_REGISTRY_1_0"] = f"/tmp/{target_pkg}-gst-registry.bin"
+
+    # Libraries the app loads with dlopen() are not dependencies, so add their packages.
+    if inspection and inspection.sonames:
+        runtime_pkgs = _runtime_library_packages(
+            index,
+            inspection.sonames,
+            deps,
+            _load_list_entries(excludedeblist_path),
+            _load_list_entries(excludelist_path),
+        )
+        if runtime_pkgs:
+            packages.extend(runtime_pkgs)
+            notes.append(
+                "Runtime-loaded (dlopen) libraries added: " + ", ".join(runtime_pkgs) + "."
+            )
 
     # Cross-release ABI overrides
     if bundle_libc:

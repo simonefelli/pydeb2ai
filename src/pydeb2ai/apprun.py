@@ -165,9 +165,11 @@ def bundled_lib_path(var_ref: str = "$HERE", extra_lib_dirs: Optional[Sequence[s
 
 # Shell snippet locating the bundled dynamic linker. `-maxdepth 4` covers
 # `lib64/ld-linux-x86-64.so.2` and `usr/lib/<triplet>/ld-linux-*.so.*` without
-# walking the whole (possibly very large) AppDir on every launch.
+# walking the whole (possibly very large) AppDir on every launch. The name must end
+# in `.so.<digit>`: Audacity's recipe adds `ld-linux-x86-64.so.2-h`, a symlink to
+# AppRun, and the old `ld-linux*.so.*` pattern could pick that as the loader.
 _SH_FIND_LOADER = (
-    'LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.*\' 2>/dev/null | head -n 1)"\n'
+    'LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.[0-9]\' 2>/dev/null | head -n 1)"\n'
 )
 
 
@@ -277,11 +279,38 @@ _SH_LIBHEIF = (
     "fi\n"
 )
 
+# `Exec=env NAME=VALUE ... prog args`: Audacity ships `Exec=env GDK_BACKEND=x11
+# audacity %F`. Launched as-is, `env` itself runs through the bundled loader but then
+# execs `prog` from PATH, so the kernel starts it with the HOST ld-linux and glibc and
+# the bundled libraries are never searched ("libsuil-0.so.0: cannot open shared
+# object file"). AppRun applies the assignments itself and launches `prog` directly.
+# Only plain NAME=VALUE words are handled; `env` with options (-u, -i, -S) is left
+# untouched. A variable that is already set (a recipe's env:, exported earlier, or
+# the user's own environment) keeps its value, as with every automatic default.
+_SH_EXEC_ENV_PREFIX = r"""# `Exec=env NAME=VALUE ... prog`: apply the assignments here and run prog itself,
+# so it starts through AppRun's loader instead of being exec'd by `env` from PATH.
+_ENV_RE='^[A-Za-z_][A-Za-z0-9_]*='
+if [ "$(echo "$EXEC_LINE" | awk -v re="$_ENV_RE" '{n = split($1, p, "/"); print (p[n] == "env" && NF >= 3 && $2 ~ re) ? 1 : 0}')" = "1" ]; then
+  _EXEC_ASSIGNS="$(echo "$EXEC_LINE" | awk -v re="$_ENV_RE" '{for (i = 2; i <= NF && $i ~ re; i++) print $i}')"
+  while IFS= read -r _EXEC_ASSIGN; do
+    [ -n "$_EXEC_ASSIGN" ] || continue
+    _EXEC_VAR="${_EXEC_ASSIGN%%=*}"
+    # Safe eval: _EXEC_VAR matched [A-Za-z_][A-Za-z0-9_]* above.
+    eval "_EXEC_SET=\${$_EXEC_VAR+x}"
+    if [ -z "$_EXEC_SET" ]; then export "$_EXEC_ASSIGN"; fi
+  done <<EOF
+$_EXEC_ASSIGNS
+EOF
+  EXEC_LINE="$(echo "$EXEC_LINE" | awk -v re="$_ENV_RE" '{i = 2; while (i <= NF && $i ~ re) i++; s = ""; for (j = i; j <= NF; j++) s = s (s == "" ? "" : " ") $j; print s}')"
+fi
+"""
+
 # Parse Exec= from the root .desktop file, strip field codes (%u, %F, ...), and split
 # it into the program name and any fixed arguments.
 _SH_PARSE_EXEC = (
     "# Parse Exec= from the root .desktop file and strip field codes (%u, %F, etc.).\n"
     'EXEC_LINE="$(grep -e \'^Exec=.*\' "$HERE"/*.desktop | head -n 1 | cut -d \'=\' -f 2- | sed -e \'s|%.||g\')"\n'
+    + _SH_EXEC_ENV_PREFIX +
     'BIN_NAME="$(echo "$EXEC_LINE" | awk \'{print $1}\')"\n'
     'BIN_ARGS="$(echo "$EXEC_LINE" | cut -s -d \' \' -f 2-)"\n'
 )
@@ -324,7 +353,7 @@ def render_libc_apprun(
     """Render the loader-aware POSIX `/bin/sh` AppRun for `bundle_libc: true`.
 
     Key runtime behaviors:
-      - Locates the bundled `ld-linux*.so.*` dynamic linker inside the mounted AppDir.
+      - Locates the bundled `ld-linux*.so.<N>` dynamic linker inside the mounted AppDir.
       - Rewrites relative `gdk-pixbuf` `loaders.cache` into `${XDG_RUNTIME_DIR:-/tmp}`
         so read-only SquashFS/DwarFS mounts work at any mount path. The per-launch
         copy is named after the PID (which `exec` keeps), so copies left by earlier

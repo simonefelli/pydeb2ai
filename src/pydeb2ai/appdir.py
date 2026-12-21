@@ -528,8 +528,8 @@ def compile_schemas_and_mime(appdir: Path) -> None:
 
 
 def _find_bundled_loader(appdir: Path) -> Optional[Path]:
-    """Locate the bundled dynamic linker (ld-linux*.so.*) inside AppDir."""
-    for p in appdir.rglob("ld-linux*.so.*"):
+    """Locate the bundled dynamic linker (ld-linux*.so.<N>, not a `...so.2-h` alias) inside AppDir."""
+    for p in appdir.rglob("ld-linux*.so.[0-9]"):
         if len(p.relative_to(appdir).parts) <= 4:
             return p
     return None
@@ -642,7 +642,7 @@ def install_glycin_bwrap_shim(
         '    /usr/libexec/glycin-loaders/*)\n'
         '      BIN="$HERE$1"\n'
         '      shift\n'
-        '      LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.*\' 2>/dev/null | head -n 1)"\n'
+        '      LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.[0-9]\' 2>/dev/null | head -n 1)"\n'
         f'      LIB_PATH="{lib_path}"\n'
         '      exec "$LOADER" --library-path "$LIB_PATH" "$BIN" "$@"\n'
         '      ;;\n'
