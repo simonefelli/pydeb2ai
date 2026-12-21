@@ -165,9 +165,11 @@ def bundled_lib_path(var_ref: str = "$HERE", extra_lib_dirs: Optional[Sequence[s
 
 # Shell snippet locating the bundled dynamic linker. `-maxdepth 4` covers
 # `lib64/ld-linux-x86-64.so.2` and `usr/lib/<triplet>/ld-linux-*.so.*` without
-# walking the whole (possibly very large) AppDir on every launch.
+# walking the whole (possibly very large) AppDir on every launch. The name must end
+# in `.so.<digit>`: Audacity's recipe adds `ld-linux-x86-64.so.2-h`, a symlink to
+# AppRun, and the old `ld-linux*.so.*` pattern could pick that as the loader.
 _SH_FIND_LOADER = (
-    'LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.*\' 2>/dev/null | head -n 1)"\n'
+    'LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.[0-9]\' 2>/dev/null | head -n 1)"\n'
 )
 
 
@@ -351,7 +353,7 @@ def render_libc_apprun(
     """Render the loader-aware POSIX `/bin/sh` AppRun for `bundle_libc: true`.
 
     Key runtime behaviors:
-      - Locates the bundled `ld-linux*.so.*` dynamic linker inside the mounted AppDir.
+      - Locates the bundled `ld-linux*.so.<N>` dynamic linker inside the mounted AppDir.
       - Rewrites relative `gdk-pixbuf` `loaders.cache` into `${XDG_RUNTIME_DIR:-/tmp}`
         so read-only SquashFS/DwarFS mounts work at any mount path. The per-launch
         copy is named after the PID (which `exec` keeps), so copies left by earlier

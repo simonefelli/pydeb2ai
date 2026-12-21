@@ -365,5 +365,37 @@ class TestExecEnvPrefixV1033(unittest.TestCase):
         self.assertEqual(lines[1:], ["ARGS=song.flac", "GDK=", "FOO="])
 
 
+class TestLoaderPatternV1033(unittest.TestCase):
+    """A `<loader>-h` symlink to AppRun (Audacity's plugin host) must never be taken as LOADER."""
+
+    def test_libc_apprun_ignores_loader_aliases(self):
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td) / "App.AppDir"
+            libdir = appdir / "usr/lib/x86_64-linux-gnu"
+            _write_exec(libdir / "ld-linux-x86-64.so.2", '#!/bin/sh\necho "REAL LOADER"\n')
+            _write_exec(appdir / "usr/bin/demo", "#!/bin/false\n")
+            (appdir / "demo.desktop").write_text("[Desktop Entry]\nExec=demo\n")
+            _write_exec(appdir / "AppRun", render_libc_apprun())
+            # Several aliases, so `find | head -n 1` would meet one of them first.
+            for suffix in ("-h", "-a", ".bak", "-z"):
+                (libdir / f"ld-linux-x86-64.so.2{suffix}").symlink_to("../../../AppRun")
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+            res = subprocess.run([str(appdir / "AppRun")], capture_output=True, text=True, env=env, timeout=20)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout.strip(), "REAL LOADER")
+
+    def test_find_bundled_loader_ignores_aliases(self):
+        from pydeb2ai.appdir import _find_bundled_loader
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            libdir = appdir / "usr/lib/x86_64-linux-gnu"
+            libdir.mkdir(parents=True)
+            (appdir / "AppRun").write_text("#!/bin/sh\n")
+            (libdir / "ld-linux-x86-64.so.2-h").symlink_to("../../../AppRun")
+            self.assertIsNone(_find_bundled_loader(appdir))
+            (libdir / "ld-linux-x86-64.so.2").write_text("")
+            self.assertEqual(_find_bundled_loader(appdir), libdir / "ld-linux-x86-64.so.2")
+
+
 if __name__ == "__main__":
     unittest.main()
