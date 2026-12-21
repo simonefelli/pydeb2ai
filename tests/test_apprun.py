@@ -266,5 +266,40 @@ class TestAppRunV1027(unittest.TestCase):
             self.assertNotIn("GDK_PIXBUF_MODULE_FILE", text, "host pixbuf override is binpatch-only")
 
 
+class TestAppRunScriptInterpV1032(unittest.TestCase):
+    """v1.0.32: #! entrypoints keep interpreter options; ELF interpreters use the bundled loader."""
+
+    def _run(self, shebang, interp_name, interp_body):
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td) / "App.AppDir"
+            _write_exec(appdir / "lib64/ld-linux-x86-64.so.2", '#!/bin/sh\necho "LOADER $*"\n')
+            _write_exec(appdir / "usr/bin/app", shebang + "\nimport x\n")
+            interp = appdir / "usr/bin" / interp_name
+            if isinstance(interp_body, bytes):
+                interp.write_bytes(interp_body)
+                interp.chmod(0o755)
+            else:
+                _write_exec(interp, interp_body)
+            (appdir / "app.desktop").write_text("[Desktop Entry]\nExec=app %F\n")
+            _write_exec(appdir / "AppRun", render_libc_apprun())
+            res = subprocess.run([str(appdir / "AppRun"), "book.epub"], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            return res.stdout.strip(), str(appdir)
+
+    def test_elf_interpreter_runs_through_loader_with_its_options(self):
+        # Foliate: `#!/usr/bin/gjs -m`; gjs is a plain ELF with no shim of its own.
+        for shebang in ("#!/usr/bin/gjs -m", "#!/usr/bin/env -S gjs -m"):
+            out, appdir = self._run(shebang, "gjs", b"\x7fELF fake gjs")
+            self.assertTrue(out.startswith("LOADER --library-path "), out)
+            self.assertTrue(out.endswith(f" {appdir}/usr/bin/gjs -m {appdir}/usr/bin/app book.epub"), out)
+
+    def test_script_interpreter_shim_is_run_directly_with_options(self):
+        # python3 under bundle_libc is a /bin/sh shim that calls the loader itself.
+        out, appdir = self._run("#!/usr/bin/python3 -s", "python3", '#!/bin/sh\necho "SHIM $*"\n')
+        self.assertEqual(out, f"SHIM -s {appdir}/usr/bin/app book.epub")
+        out, appdir = self._run("#!/usr/bin/env python3", "python3", '#!/bin/sh\necho "SHIM $*"\n')
+        self.assertEqual(out, f"SHIM {appdir}/usr/bin/app book.epub")
+
+
 if __name__ == "__main__":
     unittest.main()
