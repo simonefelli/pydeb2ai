@@ -322,5 +322,48 @@ class TestGiTypelibPrivateDirsV1032(unittest.TestCase):
             self.assertEqual(out, f"{pub}:{priv}")
 
 
+class TestExecEnvPrefixV1033(unittest.TestCase):
+    """Audacity ships `Exec=env GDK_BACKEND=x11 audacity %F`: `env` must not launch the app."""
+
+    _SHOW = '#!/bin/sh\necho "ARGS=$*"\necho "GDK=$GDK_BACKEND"\necho "FOO=$FOO"\n'
+
+    def _run(self, render, exec_line, env_extra=None, with_loader=True):
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td) / "App.AppDir"
+            if with_loader:
+                # Fake loader: prints what it would run, then runs it (a shell script here).
+                _write_exec(appdir / "lib64/ld-linux-x86-64.so.2",
+                            '#!/bin/sh\nshift 2\necho "LOADER $1"\nexec "$@"\n')
+            _write_exec(appdir / "usr/bin/demo", self._SHOW)
+            (appdir / "demo.desktop").write_text(f"[Desktop Entry]\nExec={exec_line}\n")
+            _write_exec(appdir / "AppRun", render)
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+            env.update(env_extra or {})
+            res = subprocess.run([str(appdir / "AppRun"), "song.flac"],
+                                 capture_output=True, text=True, env=env)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            return res.stdout.splitlines(), appdir
+
+    def test_libc_apprun_runs_app_through_loader_and_applies_assignments(self):
+        lines, appdir = self._run(render_libc_apprun(),
+                                  "env GDK_BACKEND=x11 FOO=a=b demo --fast %F")
+        # Before the fix the loader was handed /usr/bin/env, which exec'd demo itself.
+        self.assertEqual(lines[0], f"LOADER {appdir}/usr/bin/demo")
+        self.assertEqual(lines[1:], ["ARGS=--fast song.flac", "GDK=x11", "FOO=a=b"])
+
+    def test_existing_values_win_over_exec_assignments(self):
+        lines, _ = self._run(render_libc_apprun({"GDK_BACKEND": "wayland"}),
+                             "/usr/bin/env GDK_BACKEND=x11 FOO=desk demo", {"FOO": "user"})
+        self.assertEqual(lines[1:], ["ARGS=song.flac", "GDK=wayland", "FOO=user"])
+
+    def test_native_apprun_and_env_with_options_untouched(self):
+        lines, _ = self._run(render_native_apprun(), "env GDK_BACKEND=x11 demo", with_loader=False)
+        self.assertEqual(lines, ["ARGS=song.flac", "GDK=x11", "FOO="])
+        # `env -u VAR prog` is not rewritten: the program run is still `env`.
+        lines, _ = self._run(render_libc_apprun(), "env -u FOO demo", {"FOO": "user"})
+        self.assertTrue(lines[0].startswith("LOADER /") and lines[0].endswith("/env"), lines)
+        self.assertEqual(lines[1:], ["ARGS=song.flac", "GDK=", "FOO="])
+
+
 if __name__ == "__main__":
     unittest.main()
