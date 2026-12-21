@@ -1,4 +1,5 @@
 app: Zoom
+prune_docs: true
 
 env:
   LD_LIBRARY_PATH: "$HERE/usr/bin:$HERE/usr/bin/Qt/lib:$LD_LIBRARY_PATH"
@@ -29,7 +30,6 @@ ingredients:
     - procps
 
 script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
   - ( cd usr/bin/ && rm -f * && mv ../../opt/zoom/* . )
   - sed -i 's|\.\./zoom/translations/|././././translations/|g' usr/bin/zoom
   - sed -i -e 's|^Exec=.*$|Exec=ZoomLauncher %U|g' -e 's|^MimeType=.*$|MimeType=x-scheme-handler/zoommtg;x-scheme-handler/zoomus;x-scheme-handler/tel;|g' Zoom.desktop usr/share/applications/Zoom.desktop

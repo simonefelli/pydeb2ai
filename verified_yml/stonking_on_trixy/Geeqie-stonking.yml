@@ -1,5 +1,6 @@
 app: geeqie
 bundle_libc: true
+prune_docs: true
 
 ingredients:
   dist: stonking
@@ -29,6 +30,3 @@ ingredients:
     - procps
     - systemd
     - dbus-user-session
-
-script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug

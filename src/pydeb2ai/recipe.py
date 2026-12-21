@@ -10,6 +10,9 @@ Supports:
   - Optional top-level 'env:' mapping for declarative AppRun environment vars
   - Optional top-level 'runtime:' backend selector ('appimagetool' or 'uruntime')
   - Optional top-level 'wrap_bins:' list for auto-wrapping helper ELF binaries
+  - Optional 'binpatch_files:' / 'chdir_usr:' / 'prune_docs:' keys that replace the
+    most common boilerplate `script:` lines (targeted /usr relocation, AppRun `cd`,
+    and removing documentation dirs)
   - Strict schema validation catching mistakes like unindented 'exclude:'
 """
 
@@ -42,6 +45,9 @@ VALID_TOP_KEYS = {
     "lowerapp",
     "union",
     "binpatch",
+    "binpatch_files",
+    "chdir_usr",
+    "prune_docs",
     "bundle_libc",
     "enable_di",
     "updateinformation",
@@ -87,7 +93,7 @@ _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _DQ_ESCAPES = {"\\": "\\", '"': '"', "/": "/", "n": "\n", "t": "\t", "r": "\r", "0": "\0"}
 # Top-level / ingredients keys whose value must be a list (or scalar), never a mapping.
 _LIST_KEYS = {
-    "wrap_bins", "include_debs", "include_libs", "sources", "ppas", "packages",
+    "wrap_bins", "binpatch_files", "include_debs", "include_libs", "sources", "ppas", "packages",
     "debs", "ghreleases", "exclude", "pretend",
 }
 
@@ -496,6 +502,9 @@ class Recipe:
     lowerapp: str
     union: bool = False
     binpatch: bool = False
+    binpatch_files: List[str] = field(default_factory=list)
+    chdir_usr: bool = False
+    prune_docs: bool = False
     bundle_libc: bool = False
     enable_di: bool = False
     updateinformation: str = ""
@@ -510,6 +519,15 @@ class Recipe:
     include_libs: List[str] = field(default_factory=list)
     raw_text: str = ""
     source_path: Optional[Path] = None
+
+    @property
+    def effective_chdir_usr(self) -> bool:
+        """True when AppRun must `cd "$HERE/usr"` before launching the app.
+
+        Relocated binaries (global `binpatch:` or targeted `binpatch_files:`) open
+        `././share/...` relative to the working directory, so both imply it.
+        """
+        return self.chdir_usr or self.binpatch or bool(self.binpatch_files)
 
     @property
     def all_include_debs(self) -> List[str]:
@@ -603,6 +621,9 @@ def load_recipe_text(
         lowerapp=lowerapp,
         union=_parse_bool(data.get("union")),
         binpatch=_parse_bool(data.get("binpatch")),
+        binpatch_files=_as_list(data.get("binpatch_files")),
+        chdir_usr=_parse_bool(data.get("chdir_usr")),
+        prune_docs=_parse_bool(data.get("prune_docs")),
         bundle_libc=_parse_bool(data.get("bundle_libc")),
         enable_di=_parse_bool(data.get("enable_di")),
         updateinformation=str(data.get("updateinformation") or "").strip(),

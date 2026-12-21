@@ -280,10 +280,39 @@ _SH_PARSE_EXEC = (
 )
 
 
+def _sh_chdir_usr(var_ref: str = "$HERE") -> str:
+    """Return the POSIX snippet that switches the working directory to `<AppDir>/usr`.
+
+    Relocated binaries (`binpatch:` / `binpatch_files:`) open `././share/...`, which
+    only resolves from inside `usr/`. Before leaving the caller's directory, relative
+    arguments naming existing files (`app ./video.mkv`) and a relative
+    `APPIMAGE_DEBUG_LOG` are made absolute so they keep pointing at the same files.
+    Options (`-x`, `--flag=value`) and non-existent names are passed through untouched.
+    """
+    return (
+        "# chdir_usr: relocated binaries resolve `././share/...` relative to usr/.\n"
+        "# Keep relative file arguments and the debug log path valid after the cd.\n"
+        'for _ARG in "$@"; do\n'
+        "  shift\n"
+        '  case "$_ARG" in\n'
+        "    /*|-*) ;;\n"
+        '    *) if [ -e "$_ARG" ]; then _ARG="$PWD/$_ARG"; fi ;;\n'
+        "  esac\n"
+        '  set -- "$@" "$_ARG"\n'
+        "done\n"
+        'case "${APPIMAGE_DEBUG_LOG:-/}" in\n'
+        "  /*) ;;\n"
+        '  *) APPIMAGE_DEBUG_LOG="$PWD/$APPIMAGE_DEBUG_LOG" ;;\n'
+        "esac\n"
+        f'cd "{var_ref}/usr"\n'
+    )
+
+
 def render_libc_apprun(
     env: Optional[Dict[str, str]] = None,
     extra_lib_dirs: Optional[Sequence[str]] = None,
     binpatch: bool = False,
+    chdir_usr: bool = False,
 ) -> str:
     """Render the loader-aware POSIX `/bin/sh` AppRun for `bundle_libc: true`.
 
@@ -300,8 +329,9 @@ def render_libc_apprun(
       - Honors `APPIMAGE_DEBUG_LOG=/path/to/log` to capture launch diagnostics.
     """
     custom_env = _format_env_exports(env or {})
-    # Under binpatch: true, binaries contain `././` in place of `/usr`, so chdir to `$HERE/usr`.
-    binpatch_cd = 'cd "$HERE/usr"\n' if binpatch else ""
+    # Relocated binaries contain `././` in place of `/usr`, so chdir to `$HERE/usr`
+    # BEFORE the APPIMAGE_DEBUG_LOG branch so traced and normal launches behave alike.
+    cd_usr = _sh_chdir_usr("$HERE") if (binpatch or chdir_usr) else ""
     return (
         '#!/bin/sh\n'
         'set -e\n'
@@ -382,6 +412,7 @@ def render_libc_apprun(
         '  fi\n'
         'fi\n'
         '\n'
+        + cd_usr +
         '# Optional runtime tracing: set APPIMAGE_DEBUG_LOG=/tmp/app.log when diagnosing launches.\n'
         'if [ -n "${APPIMAGE_DEBUG_LOG:-}" ]; then\n'
         '  {\n'
@@ -401,7 +432,6 @@ def render_libc_apprun(
         '  exec "$LOADER" --library-path "$LIB_PATH" "$TARGET_BIN" $BIN_ARGS "$@" >> "$APPIMAGE_DEBUG_LOG" 2>&1\n'
         'fi\n'
         '\n'
-        + binpatch_cd +
         '# $BIN_ARGS is intentionally unquoted so fixed Exec= arguments split into words.\n'
         'if [ -n "$SCRIPT_INTERP" ]; then\n'
         '  exec "$SCRIPT_INTERP" "$TARGET_BIN" $BIN_ARGS "$@"\n'
@@ -435,6 +465,7 @@ def render_union_apprun(
     env: Optional[Dict[str, str]] = None,
     extra_lib_dirs: Optional[Sequence[str]] = None,
     binpatch: bool = False,
+    chdir_usr: bool = False,
 ) -> str:
     """Render the POSIX `/bin/sh` AppRun for legacy `union: true` (`libunionpreload.so`).
 
@@ -443,7 +474,7 @@ def render_union_apprun(
     the current working directory, allowing library hijacking from `$PWD`).
     """
     custom_env = _format_env_exports(env or {})
-    binpatch_cd = 'cd "${HERE}/usr"\n' if binpatch else ""
+    binpatch_cd = _sh_chdir_usr("${HERE}") if (binpatch or chdir_usr) else ""
     lib_path = _join_dirs("${HERE}", _UNION_LIB_DIRS) + _format_extra_lib_suffix(extra_lib_dirs, "${HERE}")
     qt_path = _join_dirs("${HERE}", _UNION_QT_PLUGIN_DIRS)
     return (
@@ -474,11 +505,12 @@ def render_native_apprun(
     env: Optional[Dict[str, str]] = None,
     extra_lib_dirs: Optional[Sequence[str]] = None,
     binpatch: bool = False,
+    chdir_usr: bool = False,
 ) -> str:
     """Render a lightweight POSIX `/bin/sh` AppRun for native recipes (no bundled libc).
 
-    Used when a non-`bundle_libc` recipe specifies `env:`, `binpatch: true`, or has
-    auto-detected private shared-library directories.
+    Used when a non-`bundle_libc` recipe specifies `env:`, `binpatch: true`,
+    `chdir_usr:`/`binpatch_files:`, or has auto-detected private shared-library dirs.
     """
     custom_env = _format_env_exports(env or {})
     # When `binpatch: true` rewrites `/usr` -> `././` on native builds, gdk-pixbuf's
@@ -497,7 +529,7 @@ def render_native_apprun(
         if binpatch
         else ""
     )
-    binpatch_cd = 'cd "$HERE/usr"\n' if binpatch else ""
+    binpatch_cd = _sh_chdir_usr("$HERE") if (binpatch or chdir_usr) else ""
     return (
         '#!/bin/sh\n'
         'set -e\n'
@@ -534,11 +566,13 @@ def write_apprun(
     env: Optional[Dict[str, str]] = None,
     cache_dir: Optional[Path] = None,
     binpatch: bool = False,
+    chdir_usr: bool = False,
 ) -> None:
     """Create the appropriate executable `AppRun` inside `appdir`.
 
     Mode precedence: `union` > `bundle_libc` > generated native script (when `env:`,
-    `binpatch:` or private library dirs need it) > upstream `AppRun-<arch>` binary.
+    `binpatch:`, `chdir_usr:` or private library dirs need it) > upstream
+    `AppRun-<arch>` binary.
     """
     dest = appdir / "AppRun"
     extra_lib_dirs = detect_private_lib_dirs(appdir)
@@ -547,14 +581,16 @@ def write_apprun(
 
     script: Optional[str] = None
     if union:
-        script = render_union_apprun(env, extra_lib_dirs=extra_lib_dirs, binpatch=binpatch)
+        script = render_union_apprun(env, extra_lib_dirs=extra_lib_dirs, binpatch=binpatch, chdir_usr=chdir_usr)
         label = "union AppRun"
     elif bundle_libc:
-        script = render_libc_apprun(env, extra_lib_dirs=extra_lib_dirs, binpatch=binpatch)
+        script = render_libc_apprun(env, extra_lib_dirs=extra_lib_dirs, binpatch=binpatch, chdir_usr=chdir_usr)
         label = "loader-aware bundle_libc AppRun"
-    elif env or extra_lib_dirs or binpatch:
-        script = render_native_apprun(env, extra_lib_dirs=extra_lib_dirs, binpatch=binpatch)
-        label = "native POSIX /bin/sh AppRun" + (" (binpatch: cd $HERE/usr)" if binpatch else "")
+    elif env or extra_lib_dirs or binpatch or chdir_usr:
+        script = render_native_apprun(env, extra_lib_dirs=extra_lib_dirs, binpatch=binpatch, chdir_usr=chdir_usr)
+        label = "native POSIX /bin/sh AppRun"
+    if script is not None and (binpatch or chdir_usr):
+        label += " (cd $HERE/usr)"
 
     if script is not None:
         dest.write_text(script, encoding="utf-8")

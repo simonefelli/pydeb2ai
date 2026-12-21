@@ -1,5 +1,8 @@
 app: smplayer
 bundle_libc: true
+prune_docs: true
+binpatch_files:
+  - usr/bin/smplayer
 
 env:
   QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt5/plugins"
@@ -29,10 +32,6 @@ ingredients:
     - libglx-mesa0
 
 script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
-  # Relocate hardcoded /usr paths in app binary (without touching bundled libc)
-  - sed -i 's|/usr|././|g' usr/bin/smplayer
-  - sed -i '/^EXEC_LINE=/i cd "$HERE/usr"' ./AppRun
   # Wrap child mpv binary (bundled Forky ld-linux + strip option removed in mpv 0.42).
   # Note: For plain ld-linux wrapping without argument filtering, use `wrap_bins: [mpv]` instead.
   - |

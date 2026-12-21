@@ -203,5 +203,68 @@ class TestAppRunV1026(unittest.TestCase):
             self.assertIn(f'"{appdir}/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0', pixbuf_file.read_text())
 
 
+class TestAppRunV1027(unittest.TestCase):
+    """v1.0.27: chdir_usr in every AppRun mode, with relative-argument preservation."""
+
+    def test_all_modes_render_chdir_usr(self):
+        for fn, expected in (
+            (render_libc_apprun, 'cd "$HERE/usr"'),
+            (render_native_apprun, 'cd "$HERE/usr"'),
+            (render_union_apprun, 'cd "${HERE}/usr"'),
+        ):
+            script = fn(chdir_usr=True)
+            self.assertIn(expected, script)
+            self.assertNotIn(expected, fn())
+            res = subprocess.run(["sh", "-n"], input=script, text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_chdir_usr_keeps_relative_file_arguments_valid(self):
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td) / "App.AppDir"
+            caller = Path(td) / "caller"
+            caller.mkdir()
+            (caller / "video.mkv").write_text("x")
+            (appdir / "demo.desktop").parent.mkdir(parents=True)
+            (appdir / "demo.desktop").write_text("[Desktop Entry]\nExec=demo %F\n")
+            _write_exec(appdir / "usr/bin/demo", '#!/bin/sh\necho "PWD=$PWD"\nfor a in "$@"; do echo "ARG=$a"; done\n')
+            _write_exec(appdir / "AppRun", render_native_apprun(chdir_usr=True))
+            res = subprocess.run(
+                [str(appdir / "AppRun"), "video.mkv", "--fullscreen", "missing.mkv", "a b"],
+                cwd=caller, capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            lines = res.stdout.splitlines()
+            self.assertEqual(lines[0], f"PWD={appdir}/usr")
+            self.assertEqual(
+                lines[1:],
+                [f"ARG={caller}/video.mkv", "ARG=--fullscreen", "ARG=missing.mkv", "ARG=a b"],
+            )
+
+    def test_libc_chdir_usr_applies_to_debug_launch_with_relative_log(self):
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td) / "App.AppDir"
+            caller = Path(td) / "caller"
+            caller.mkdir()
+            _write_exec(appdir / "lib64/ld-linux-x86-64.so.2", '#!/bin/sh\necho "LOADER_PWD=$PWD"\n')
+            _write_exec(appdir / "usr/bin/demo", "#!/bin/false\n")
+            (appdir / "demo.desktop").write_text("[Desktop Entry]\nExec=demo\n")
+            _write_exec(appdir / "AppRun", render_libc_apprun(chdir_usr=True))
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "APPIMAGE_DEBUG_LOG": "trace.log"}
+            res = subprocess.run([str(appdir / "AppRun")], cwd=caller, capture_output=True, text=True, env=env)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            log_text = (caller / "trace.log").read_text()
+            self.assertIn(f"LOADER_PWD={appdir}/usr", log_text)
+
+    def test_write_apprun_chdir_usr_alone_generates_native_script(self):
+        from pydeb2ai.apprun import write_apprun
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            write_apprun(appdir=appdir, bundle_libc=False, union=False, arch="x86_64", env={}, chdir_usr=True)
+            text = (appdir / "AppRun").read_text(encoding="utf-8")
+            self.assertTrue(text.startswith("#!/bin/sh\n"))
+            self.assertIn('cd "$HERE/usr"', text)
+            self.assertNotIn("GDK_PIXBUF_MODULE_FILE", text, "host pixbuf override is binpatch-only")
+
+
 if __name__ == "__main__":
     unittest.main()

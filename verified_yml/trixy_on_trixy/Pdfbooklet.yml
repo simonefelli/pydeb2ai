@@ -1,4 +1,5 @@
 app: pdfbooklet
+prune_docs: true
 
 env:
   PYTHONWARNINGS: ignore::SyntaxWarning
@@ -24,7 +25,6 @@ ingredients:
     - procps
 
 script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
   - |
     python3 - <<'EOF'
     import pathlib, re

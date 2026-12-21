@@ -1,5 +1,5 @@
 # =============================================================================
-# pydeb2ai Example Recipe (v1.0.26)
+# pydeb2ai Example Recipe (v1.0.27)
 # =============================================================================
 # This file is a complete, commented reference showing every supported key in a
 # pydeb2ai YAML recipe. It is valid YAML and passes `pydeb2ai --dry-run`.
@@ -23,6 +23,27 @@ lowerapp: example-app
 # Set to `true` when packaging apps from a newer Debian release (e.g. forky)
 # to run on an older host (e.g. trixie). Can also be forced via `--bundle-libc`.
 bundle_libc: true
+
+# [Optional] Remove documentation-only trees (usr/share/doc, man, info, lintian, bug)
+# right after extraction, before `script:` runs. Leave it off when the app reads its
+# built-in help from usr/share/doc (e.g. htmldoc).
+prune_docs: true
+
+# [Optional] Targeted `/usr` -> `././` relocation for the app's OWN binaries/modules
+# (AppDir-relative paths or globs). Safe with `bundle_libc: true` because the
+# bundled glibc is never touched (unlike global `binpatch: true`). Runs right
+# after extraction, before `script:`; a pattern that matches nothing fails the build.
+# Implies `chdir_usr: true`.
+# binpatch_files:
+#   - usr/bin/example-app
+#   - usr/lib/x86_64-linux-gnu/example-app/plugins/*.so
+
+# [Optional] Make AppRun `cd "$HERE/usr"` before launching, so `././share/...`
+# paths in relocated binaries resolve inside the AppDir. Relative file arguments
+# that exist (e.g. `./video.mkv`) are converted to absolute paths first.
+# Implied by `binpatch: true` and `binpatch_files:`; set it alone only when the
+# binaries were relocated some other way.
+# chdir_usr: true
 
 # [Optional] Default output AppImage path or directory.
 # - File path (e.g. ./builds/ExampleApp.AppImage): writes to that exact file.
@@ -143,8 +164,7 @@ ingredients:
 # Note: Single-line entries are executed as raw bash (do NOT wrap in outer
 # YAML quotes). Use `- |` for multi-line shell blocks or heredocs.
 script:
-  # Trim documentation and unused Python stdlib test suites to save space
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
+  # Trim unused Python stdlib test suites to save space (docs: see `prune_docs:`)
   - rm -rf usr/lib/python3.14/test usr/lib/python3.14/idlelib usr/lib/python3.14/turtledemo
   # Example multi-line shell block using YAML literal block scalar (`- |`)
   - |

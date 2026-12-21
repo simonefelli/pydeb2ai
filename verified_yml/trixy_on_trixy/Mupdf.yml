@@ -1,4 +1,5 @@
 app: mupdf
+prune_docs: true
 
 ingredients:
   dist: trixie
@@ -25,7 +26,6 @@ ingredients:
     - procps
 
 script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
   - sed -i 's|/usr/lib/mupdf|${APPDIR}/usr/lib/mupdf|g' usr/bin/mupdf
   - |
     sed -i '2i\

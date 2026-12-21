@@ -1,5 +1,6 @@
 app: dvdstyler
 binpatch: true
+prune_docs: true
 
 ingredients:
   dist: trixie
@@ -32,6 +33,3 @@ ingredients:
     - dirmngr
     - pinentry-curses
     - procps
-
-script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug

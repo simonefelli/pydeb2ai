@@ -1,4 +1,5 @@
 app: vlc
+prune_docs: true
 
 env:
   VLC_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/vlc/plugins"
@@ -29,6 +30,3 @@ ingredients:
     - dirmngr
     - pinentry-curses
     - procps
-
-script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug

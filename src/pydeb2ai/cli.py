@@ -4,7 +4,8 @@ Coordinates the end-to-end pipeline in order:
   1. Load and validate the YAML recipe (`recipe.py`).
   2. Acquire `.deb`s from GitHub releases, local/remote `debs:`, and APT repos (`apt.py`).
   3. Extract active `.deb`s into `<app>/<app>.AppDir` (`appdir.py`).
-  4. Copy icons/.desktop, auto-detect private library dirs, and generate `AppRun` (`apprun.py`).
+  4. Copy icons, flatten aux lib dirs, auto-detect private library dirs, generate `AppRun`
+     (`apprun.py`), copy `.desktop`, then apply `prune_docs:` / `binpatch_files:`.
   5. Run recipe `script:` hooks inside `<app>.AppDir`.
   6. Normalize & validate `.desktop`, compile schemas/MIME/pixbuf caches, and install shims
      (`glycin bwrap`, `python3`, `QtWebEngineProcess`, and declarative `wrap_bins:`).
@@ -30,6 +31,7 @@ from typing import List, Optional, Sequence, Tuple
 from . import __app_name__, __version__
 from .appdir import (
     apply_binpatch,
+    apply_binpatch_files,
     build_union_preload,
     compile_schemas_and_mime,
     configure_qt_conf,
@@ -47,6 +49,7 @@ from .appdir import (
     install_wrap_bins_shims,
     normalize_and_validate_desktop,
     normalize_permissions,
+    prune_doc_dirs,
     run_recipe_script,
     strip_desktop_icon_extensions,
 )
@@ -268,6 +271,7 @@ def run_build(args: argparse.Namespace) -> int:
         (
             "Options",
             f"APP={recipe.app} BUNDLE_LIBC={bundle_libc} BINPATCH={recipe.binpatch} "
+            f"CHDIR_USR={recipe.effective_chdir_usr} PRUNE_DOCS={recipe.prune_docs} "
             f"UNION={recipe.union} RUNTIME={effective_runtime} ARCH={system_arch}({deb_arch}) "
             f"DRY_RUN={args.dry_run}",
         ),
@@ -414,6 +418,9 @@ def run_build(args: argparse.Namespace) -> int:
         t_prepare_start = time.monotonic()
         copy_hicolor_icons(appdir, recipe.lowerapp)
         get_initial_icon(appdir, recipe.lowerapp)
+        # Flatten private lib dirs BEFORE generating AppRun so its library path only
+        # lists directories that still exist (e.g. pulseaudio/ is merged into its parent).
+        flatten_aux_lib_dirs(appdir)
         write_apprun(
             appdir=appdir,
             bundle_libc=bundle_libc,
@@ -422,10 +429,16 @@ def run_build(args: argparse.Namespace) -> int:
             env=recipe.env,
             cache_dir=cache_dir,
             binpatch=recipe.binpatch,
+            chdir_usr=recipe.effective_chdir_usr,
         )
         copy_desktop_files(appdir, recipe.lowerapp)
         configure_qt_conf(appdir)
-        flatten_aux_lib_dirs(appdir)
+
+        # Declarative replacements for the most common first lines of `script:`.
+        if recipe.prune_docs:
+            prune_doc_dirs(appdir)
+        if recipe.binpatch_files:
+            apply_binpatch_files(appdir, recipe.binpatch_files)
 
         # Run user `script:` BEFORE desktop validation and shims so recipes can copy/fix
         # `.desktop` files or install custom arg-filtering wrappers before auto-shims run.

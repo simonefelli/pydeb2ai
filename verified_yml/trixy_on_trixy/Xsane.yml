@@ -1,4 +1,7 @@
 app: xsane
+prune_docs: true
+binpatch_files:
+  - usr/bin/xsane
 
 env:
   SANE_CONFIG_DIR: "$HERE/etc/sane.d:/etc/sane.d"
@@ -36,9 +39,6 @@ ingredients:
     - procps
 
 script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
-  - sed -i 's|/usr|././|g' usr/bin/xsane
-  - sed -i '/^EXEC_LINE=/i cd "$HERE/usr"' ./AppRun
   - |
     cat <<'EOF' > usr/bin/xsane-tesseract
     #!/bin/sh
