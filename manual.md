@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.28`  
+**Version:** `1.0.29`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.28.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.29.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.28` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.29` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -116,7 +116,12 @@ pydeb2ai [OPTIONS] RECIPE
 
 # Draft a starter Forky-on-Trixie recipe by querying Debian APT indexes
 ./pydeb2ai --draft hardinfo --dist forky --host trixie -o Hardinfo.yml
+
+# Draft an Ubuntu recipe that pulls the app from a PPA
+./pydeb2ai --draft gthumb --dist resolute --source "deb https://ppa.launchpadcontent.net/ubuntuhandbook1/gthumb/ubuntu resolute main" -o Gthumb-resolute.yml
 ```
+
+Under `bundle_libc`, `--draft` also lists the ELF helper programs the app ships in `usr/libexec/` (except glycin loaders) under `wrap_bins:`. If the app links GStreamer directly but depends on no plugin packages, it adds the common playback set: `gstreamer1.0-plugins-base`, `-good`, `-libav`, `-gl`, `-pulseaudio`, plus `-gtk4` or `-gtk3` for the toolkit. It then notes this in the draft header.
 
 ### Runtime Environment Variables (When Running the Built AppImage)
 * `APPIMAGE_DEBUG_LOG=/tmp/app.log` — Supported by `bundle_libc` `AppRun` scripts; logs `HERE`, `LOADER`, `LIB_PATH`, `TARGET_BIN`, `SCRIPT_INTERP`, arguments, and full stdout/stderr to the specified file.
@@ -212,7 +217,7 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
 8. **Caches & Automatic Shims:**
    * Compiles GLib schemas (`glib-compile-schemas`) and MIME DB (`update-mime-database`).
    * Generates relocatable `gdk-pixbuf` `loaders.cache`.
-   * Under `bundle_libc: true`, installs shims for `glycin` (`usr/bin/bwrap`), `python3` (`--argv0`), and `QtWebEngineProcess` when present.
+   * Under `bundle_libc: true`, installs shims for `glycin` (`usr/bin/bwrap`), `python3` (`--argv0`), `QtWebEngineProcess` and GStreamer's `gst-plugin-scanner` when present.
 9. **Version Detection & Library Pruning:**
    * Detects app version from `VERSION` file or `<lowerapp>_*.deb`.
    * Applies optional `binpatch` / `union`.
@@ -239,6 +244,7 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
 * **C++ / Qt / Rust apps:** Add `libstdc++6` to `include_debs` and `libstdc++.so.6`, `libgcc_s.so.1`, `libharfbuzz.so.0` to `include_libs` so the newer GCC runtime matches the bundled glibc.
 * **GTK 3/4 / Pango / Fontconfig apps:** Add `libpango-1.0-0`, `libpangocairo-1.0-0`, `libpangoft2-1.0-0`, `libfontconfig1` to `include_debs` and their `.so` names (plus `libharfbuzz.so.0`, and optionally `libfreetype.so.6`) to `include_libs`.
 * **GPU drivers:** Always exclude `mesa-libgallium`, `libegl-mesa0`, and `libglx-mesa0` so the app uses the host's GPU driver stack rather than bundling hundreds of megabytes of mismatched Mesa drivers.
+* **Helper programs and media:** List the app's own helper programs (typically under `usr/libexec/<app>/`) in `wrap_bins:`; `--draft` does this automatically. Media playback needs the GStreamer plugin packages in `packages:`; the plugins that `data/excludedeblist` blocks (`-base`, `-good`, `-ugly`, `-pulseaudio`) also need `include_debs:`. The `GST_*` settings and the scanner wrapper are automatic.
 * **Hardcoded `/usr` paths:** Never use global `binpatch: true` (it would rewrite the bundled glibc). List the app's own binaries/modules in `binpatch_files:` instead; this replaces the older `sed -i 's|/usr|././|g' ...` + `sed -i '/^EXEC_LINE=/i cd "$HERE/usr"' ./AppRun` script pair, which `--draft` no longer emits.
 
 ---
@@ -270,6 +276,7 @@ Once your host itself is upgraded to **stable Debian Forky**, the host already p
 * **Private Library Directory Detection (`apprun.py`):** Scans immediate subdirectories of `usr/lib*` and `lib*` multiarch bases for package-private shared libraries (`lib*.so*`, such as `usr/lib/x86_64-linux-gnu/font-manager`), ignoring standard multiarch dirs and plugin directories (`gstreamer-1.0`, `gio`, `gdk-pixbuf-2.0`, `qt6`, `sane`, `python3.*`, etc.), and appends them to `LIB_PATH` / `LD_LIBRARY_PATH`. Since v1.0.26 the same directories are also added to every `bundle_libc` helper shim (`python3`, `QtWebEngineProcess`, glycin `bwrap`, `wrap_bins:`), which all share one search path (`BUNDLED_LIB_DIRS`) and exit with a clear error (code 127) if the bundled `ld-linux` is missing.
 * **Declarative Helper-Binary Wrapping (`wrap_bins:` under `bundle_libc: true`):** Moves each listed ELF binary to `<name>.bin` and creates an executable POSIX `/bin/sh` wrapper invoking the bundled `ld-linux` with `--library-path` (including detected private library dirs) and `--argv0 "$0"`. Already-wrapped or custom shell wrappers created in `script:` are safely skipped.
 * **`glycin` `bwrap` Shim (`bundle_libc: true`):** When `usr/libexec/glycin-loaders/` is present (modern GTK 3/4 / `gdk-pixbuf`), installs a `/bin/sh` shim at `usr/bin/bwrap` that launches the bundled glycin loader directly through the bundled `ld-linux`.
+* **Bundled GStreamer (`bundle_libc: true`):** When `usr/lib/<triplet>/gstreamer-1.0/` holds plugins, AppRun sets `GST_PLUGIN_SYSTEM_PATH_1_0` (bundled plugins only), `GST_PLUGIN_SCANNER_1_0` (bundled scanner) and `GST_REGISTRY_1_0` (`/tmp/<app>-gst-registry.bin`, so the host's `~/.cache/gstreamer-1.0` registry is never touched). `gst-plugin-scanner` is wrapped like a `wrap_bins:` entry, because GStreamer starts it as a separate program that would otherwise load the host's older libgstreamer (`undefined symbol: gst_state_get_name` with Ubuntu 26.04's GStreamer 1.28 on trixie's 1.26). Any `GST_*` value set in the recipe's `env:` wins.
 * **`python3` `--argv0` Shim (`bundle_libc: true`):** Renames the bundled `usr/bin/python3.<minor>` to `usr/bin/python3.bin` and wraps `usr/bin/python3` with `$LOADER --library-path "$LIB_PATH" --argv0 "$HERE/usr/bin/python3"` so `sys.executable` and `multiprocessing.spawn` work inside the AppImage.
 * **`QtWebEngineProcess` Shim (`bundle_libc: true`):** Scans `usr/lib/**/QtWebEngineProcess` (Qt5 and Qt6), moves it to `QtWebEngineProcess.bin`, and wraps it with a bundled `ld-linux` `/bin/sh` shim so child WebEngine render processes don't crash on the host's older glibc.
 * **Relocatable `gdk-pixbuf` Cache:** Runs `gdk-pixbuf-query-loaders` (via bundled `ld-linux` when `bundle_libc: true`) to produce a relative `loaders.cache`, which `AppRun` rewrites into `${XDG_RUNTIME_DIR:-/tmp}/appimage-pixbuf-loaders-<PID>.cache` at launch. Copies whose PID is no longer running are removed on the next launch, so they no longer pile up.
@@ -417,6 +424,11 @@ script:
   - sed -i '1s|^#!.*python3|#!/usr/bin/env python3|' usr/bin/pdfbooklet
 ```
 
+### D. Ubuntu 26.04 GTK4 App from a PPA, with Video (`Gthumb-resolute.yml`)
+`verified_yml/resolute_on_trixy/Gthumb-resolute.yml` runs gthumb 4 from `ppa:ubuntuhandbook1/gthumb` on trixie. The PPA is just one more `sources:` line, and pydeb2ai's resolver picks its higher-versioned `gthumb`. `wrap_bins:` covers gthumb's own `video-thumbnailer`; the GStreamer playback plugins are listed in `packages:`; the GStreamer settings and scanner wrapper are automatic.
+
+**Known limitation (GTK 4.20+ apps and icon themes):** newer GTK draws symbolic icons with its own SVG renderer. With the elementary-xfce 0.21 icon theme, some icons render blank in the bundled GTK 4.22 (Home, Documents, Downloads, Public, Videos, the Back/Forward/Up arrows). With Adwaita every icon shows. This comes from GTK and the theme, not from the packaging; a GTK 4.22 app installed natively would behave the same.
+
 ---
 
 ## 11. Debugging, Logging & Troubleshooting
@@ -462,4 +474,5 @@ All tests use Python's built-in `unittest` module and verify:
 * APT index parsing, virtual `Provides`, `excludedeblist` overrides, `--dry-run` local `.deb` indexing, real `dpkg-deb` integration, GitHub release asset selection, and PPA source expansion, plus offline `Packages.xz` -> `.gz` -> plain fallback (including corrupt downloads) and component/flat-repository URL expansion (`tests/test_apt.py`)
 * POSIX `/bin/sh` syntax validation (`sh -n`) for all `AppRun` templates, environment exports, private library directory detection, and runtime execution of AppRun/shims against a fake `ld-linux` (no empty `LD_LIBRARY_PATH` entries, `loaders.cache` rewriting and cleanup) (`tests/test_apprun.py`)
 * `.desktop` normalization, library blacklisting, `.DirIcon` selection, exact hicolor icon size matching, ELF `GLIBC_2.x` scanning, permission normalization, `python3`/`QtWebEngineProcess`/`wrap_bins:` shims, the `ar`+`tar` extraction fallback, stale-artifact handling during packaging, runtime execution of the glycin `bwrap` shim, icon preference order, relocatable `loaders.cache` generation, `-o` output/`.zsync` naming, uruntime update-info embedding and tool-failure reporting (`tests/test_appdir.py`)
+* Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

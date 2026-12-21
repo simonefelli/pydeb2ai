@@ -348,5 +348,75 @@ Filename: pool/main/p/policykit-1/polkitd_126-2_amd64.deb
         self.assertTrue(all("http://ports.ubuntu.com/ubuntu-ports" in s for s in arm64_srcs))
 
 
+class TestDrafterV1029(unittest.TestCase):
+    """v1.0.29: libexec helpers -> wrap_bins, GStreamer playback plugins for apps without any."""
+
+    def _gthumb_index(self, extra_depends=None):
+        from pydeb2ai.apt import AptIndex, PackageEntry
+        names = ["libgtk-4-1", "libstdc++6", "libgstreamer1.0-0", "gstreamer1.0-plugins-base",
+                 "gstreamer1.0-plugins-good", "gstreamer1.0-libav", "gstreamer1.0-gl",
+                 "gstreamer1.0-pulseaudio", "gstreamer1.0-gtk4"]
+        entries = [PackageEntry(
+            name="gthumb", version="3:4.0.4-0build6~ubuntu26.04",
+            filename="pool/main/g/gthumb/gthumb_4.0.4-0build6~ubuntu26.04_amd64.deb",
+            depends=[["libgtk-4-1"], ["libstdc++6"], ["libgstreamer1.0-0"]] + (extra_depends or []),
+        )]
+        entries += [PackageEntry(name=n, version="1.0-1", filename=f"pool/main/x/{n}_1.0-1_amd64.deb")
+                    for n in names]
+        idx = AptIndex()
+        idx.add_entries(entries)
+        return idx
+
+    def _draft(self, idx, dist="resolute", inspection=None):
+        from pydeb2ai.drafter import draft_recipe_from_index
+        return draft_recipe_from_index(
+            index=idx, package_name="gthumb", dist=dist, host_dist="trixie" if dist != "trixie" else "trixie",
+            sources=["deb http://archive.ubuntu.com/ubuntu resolute main"],
+            excludedeblist_path=Path(__file__).resolve().parent.parent / "data/excludedeblist",
+            inspection=inspection,
+        )
+
+    def test_cross_release_app_linking_gstreamer_gets_playback_plugins(self):
+        from pydeb2ai.recipe import load_recipe_text
+        res = self._draft(self._gthumb_index())
+        recipe = load_recipe_text(res.yaml_text)
+        for pkg in ("gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good", "gstreamer1.0-libav",
+                    "gstreamer1.0-gl", "gstreamer1.0-pulseaudio", "gstreamer1.0-gtk4"):
+            self.assertIn(pkg, recipe.ingredients.packages)
+        # Only plugins blocked by data/excludedeblist need include_debs.
+        self.assertIn("gstreamer1.0-plugins-good", recipe.ingredients.include_debs)
+        self.assertNotIn("gstreamer1.0-libav", recipe.ingredients.include_debs)
+        # Under bundle_libc the build sets GST_* itself, so the draft stays minimal.
+        self.assertNotIn("GST_", res.yaml_text)
+        self.assertTrue(any("GStreamer playback plugins added" in n for n in res.notes))
+
+    def test_no_playback_plugins_when_native_or_already_depended_on(self):
+        from pydeb2ai.recipe import load_recipe_text
+        native = load_recipe_text(self._draft(self._gthumb_index(), dist="trixie").yaml_text)
+        self.assertNotIn("gstreamer1.0-libav", native.ingredients.packages)
+        own = load_recipe_text(self._draft(self._gthumb_index([["gstreamer1.0-plugins-good"]])).yaml_text)
+        self.assertNotIn("gstreamer1.0-libav", own.ingredients.packages)
+        self.assertIn("gstreamer1.0-plugins-good", own.ingredients.packages)
+
+    def test_libexec_helpers_become_wrap_bins_under_bundle_libc(self):
+        from pydeb2ai.drafter import inspect_extracted_deb
+        from pydeb2ai.recipe import load_recipe_text
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for rel, data in (
+                ("usr/libexec/gthumb/video-thumbnailer", b"\x7fELF helper"),
+                ("usr/libexec/gthumb/run-me.sh", b"#!/bin/sh\n"),
+                ("usr/libexec/glycin-loaders/2+/glycin-svg", b"\x7fELF loader"),
+            ):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(data)
+            inspection = inspect_extracted_deb(root, "gthumb")
+        self.assertEqual(inspection.libexec_helpers, ["usr/libexec/gthumb/video-thumbnailer"])
+        cross = load_recipe_text(self._draft(self._gthumb_index(), inspection=inspection).yaml_text)
+        self.assertEqual(cross.wrap_bins, ["usr/libexec/gthumb/video-thumbnailer"])
+        native = load_recipe_text(self._draft(self._gthumb_index(), dist="trixie", inspection=inspection).yaml_text)
+        self.assertEqual(native.wrap_bins, [])
+
+
 if __name__ == "__main__":
     unittest.main()

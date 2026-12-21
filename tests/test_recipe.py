@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 30)
+        self.assertEqual(len(ymls), 31)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -268,6 +268,26 @@ class TestRecipeV1027(unittest.TestCase):
         # Htmldoc keeps usr/share/doc on purpose (its built-in help lives there).
         htmldoc = load_recipe_text((verified_dir / "forky_on_trixy/Htmldoc.yml").read_text())
         self.assertFalse(htmldoc.prune_docs)
+
+
+class TestVerifiedGthumbResolute(unittest.TestCase):
+    """v1.0.29: Gthumb-resolute relies on the build's automatic GStreamer handling."""
+
+    def test_recipe_stays_minimal(self):
+        from pathlib import Path
+        path = Path(__file__).resolve().parent.parent / "verified_yml/resolute_on_trixy/Gthumb-resolute.yml"
+        recipe = load_recipe_text(path.read_text(encoding="utf-8"))
+        self.assertTrue(recipe.bundle_libc)
+        self.assertEqual(recipe.ingredients.dist, "resolute")
+        self.assertIn("deb https://ppa.launchpadcontent.net/ubuntuhandbook1/gthumb/ubuntu resolute main",
+                      recipe.ingredients.sources)
+        self.assertEqual(recipe.wrap_bins, ["usr/libexec/gthumb/video-thumbnailer"])
+        # GST_* settings and the scanner wrapper now come from the build itself.
+        self.assertFalse(any(k.startswith("GST_") for k in recipe.env))
+        self.assertIn("gstreamer1.0-gtk4", recipe.ingredients.packages)
+        for pkg in ("mesa-libgallium", "libegl-mesa0", "libglx-mesa0"):
+            self.assertIn(pkg, recipe.ingredients.exclude)
+        self.assertEqual(recipe.script, [])
 
 
 if __name__ == "__main__":
