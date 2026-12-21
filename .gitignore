@@ -9,3 +9,4 @@ __pycache__/
 out/
 tmp/
 pydeb2ai-v*.zip
+*.pyc
