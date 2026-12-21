@@ -722,6 +722,36 @@ def gtk4_env_defaults(appdir: Path) -> Dict[str, str]:
     return {}
 
 
+def media_env_defaults(appdir: Path) -> Dict[str, str]:
+    """AppRun environment for bundled MLT, frei0r and LADSPA plugins; {} when none is bundled.
+
+    MLT (the engine behind Kdenlive, Shotcut, Flowblade) loads its modules, profiles and
+    presets from compiled-in `/usr` paths, and its frei0r/LADSPA modules read
+    `FREI0R_PATH`/`LADSPA_PATH` or fall back to `/usr/lib/...`. Bundled under an AppImage
+    they would be looked up on the host. Each variable is only set when the directory
+    exists in the AppDir; a recipe's `env:` value wins (cli.py merges it on top).
+    """
+    env: Dict[str, str] = {}
+    mlt_modules = next((d for d in sorted(appdir.glob("usr/lib/*/mlt-7")) if d.is_dir()), None)
+    if mlt_modules is not None:
+        env["MLT_REPOSITORY"] = f"$HERE/{mlt_modules.relative_to(appdir).as_posix()}"
+        mlt_data = appdir / "usr/share/mlt-7"
+        if mlt_data.is_dir():
+            env["MLT_DATA"] = "$HERE/usr/share/mlt-7"
+            if (mlt_data / "profiles").is_dir():
+                env["MLT_PROFILES_PATH"] = "$HERE/usr/share/mlt-7/profiles"
+            if (mlt_data / "presets").is_dir():
+                env["MLT_PRESETS_PATH"] = "$HERE/usr/share/mlt-7/presets"
+    for var, globs in (
+        ("FREI0R_PATH", ("usr/lib/frei0r-1", "usr/lib/*/frei0r-1")),
+        ("LADSPA_PATH", ("usr/lib/ladspa", "usr/lib/*/ladspa")),
+    ):
+        dirs = [d for g in globs for d in sorted(appdir.glob(g)) if d.is_dir() and any(d.glob("*.so"))]
+        if dirs:
+            env[var] = ":".join(f"$HERE/{d.relative_to(appdir).as_posix()}" for d in dirs)
+    return env
+
+
 def install_gst_plugin_scanner_shim(
     appdir: Path, bundle_libc: bool, extra_lib_dirs: Optional[Sequence[str]] = None
 ) -> bool:
@@ -843,6 +873,7 @@ def install_wrap_bins_shims(
     wrap_bins: Sequence[str],
     bundle_libc: bool,
     extra_lib_dirs: Optional[Sequence[str]] = None,
+    quiet: bool = False,
 ) -> int:
     """Wrap declared helper ELF binaries with bundled `ld-linux --library-path` shims.
 
@@ -854,9 +885,11 @@ def install_wrap_bins_shims(
     (including detected private library directories such as `pulseaudio`).
 
     Skips gracefully when `bundle_libc` is False, when the target is missing (logs a
-    warning), when it is a symlink, when `<name>.bin` already exists, or when it is
+    warning), when it is a symlink leaving the AppDir (a symlink inside it wraps its
+    target, v1.0.35), when `<name>.bin` already exists, or when it is
     already a script (e.g. a custom arg-filtering wrapper created in `script:`).
-    Returns the number of binaries wrapped.
+    `quiet` logs each wrapped file at DEBUG instead of INFO (auto-wrapping logs one
+    summary line instead). Returns the number of binaries wrapped.
     """
     if not wrap_bins:
         return 0
@@ -870,6 +903,7 @@ def install_wrap_bins_shims(
 
     wrapped = 0
     seen = set()
+    appdir_resolved = appdir.resolve()
     for raw_entry in wrap_bins:
         target = _locate_wrap_target(appdir, raw_entry)
         if target is None:
@@ -879,31 +913,138 @@ def install_wrap_bins_shims(
             continue
         seen.add(target)
 
-        if target.is_symlink() or not target.is_file():
-            log.debug("Skipping non-regular wrap_bins target: %s", target.relative_to(appdir))
+        if target.is_symlink():
+            # `melt` -> `melt-7` (Kdenlive): wrap the real file the link points to, so
+            # both names start through the bundled loader. Links leaving the AppDir
+            # (or dangling) are skipped.
+            link = target
+            try:
+                target = target.resolve(strict=True)
+            except OSError:
+                log.warning("wrap_bins entry is a dangling symlink (skipping): %s", raw_entry)
+                continue
+            if appdir_resolved not in target.parents:
+                log.warning("wrap_bins entry points outside the AppDir (skipping): %s", raw_entry)
+                continue
+            log.info("wrap_bins: %s is a symlink, wrapping its target %s",
+                     link.relative_to(appdir), target.relative_to(appdir_resolved))
+            if target in seen:
+                continue
+            seen.add(target)
+            appdir_for_target = appdir_resolved
+        else:
+            appdir_for_target = appdir
+        if not target.is_file():
+            log.debug("Skipping non-regular wrap_bins target: %s", target.relative_to(appdir_for_target))
             continue
 
         backup = target.with_name(f"{target.name}.bin")
         if backup.exists():
-            log.debug("wrap_bins target already wrapped (%s exists): %s", backup.name, target.relative_to(appdir))
+            log.debug("wrap_bins target already wrapped (%s exists): %s",
+                      backup.name, target.relative_to(appdir_for_target))
             continue
 
         if not _is_elf(target):
-            log.debug("Skipping non-ELF wrap_bins target (already a script?): %s", target.relative_to(appdir))
+            log.debug("Skipping non-ELF wrap_bins target (already a script?): %s",
+                      target.relative_to(appdir_for_target))
             continue
 
         shutil.move(str(target), str(backup))
         wrapper = render_ld_shim(
-            here_expr=f'$(cd "$SELF_DIR/{_rel_up(appdir, target.parent)}" && pwd)',
+            here_expr=f'$(cd "$SELF_DIR/{_rel_up(appdir_for_target, target.parent)}" && pwd)',
             target_expr=f"$SELF_DIR/{backup.name}",
             extra_lib_dirs=extra_lib_dirs,
             argv0_expr="$0",
         )
         target.write_text(wrapper, encoding="utf-8")
         os.chmod(target, 0o755)
-        log.info("Wrapped %s -> %s with ld-linux shim", target.relative_to(appdir), backup.name)
+        log.log(logging.DEBUG if quiet else logging.INFO, "Wrapped %s -> %s with ld-linux shim",
+                target.relative_to(appdir_for_target), backup.name)
         wrapped += 1
     return wrapped
+
+
+def _desktop_exec_target(appdir: Path) -> Optional[Path]:
+    """Return the AppDir file the root .desktop `Exec=` starts (AppRun's entrypoint).
+
+    Mirrors AppRun's own parsing: field codes are ignored and leading `env` plus its
+    `NAME=VALUE` words are skipped, so `Exec=env GDK_BACKEND=x11 audacity %F` gives
+    `usr/bin/audacity`. Returns the resolved path, or None when it is not in the AppDir.
+    """
+    for desktop in sorted(appdir.glob("*.desktop")):
+        try:
+            text = desktop.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = re.search(r"^Exec=(.*)$", text, re.MULTILINE)
+        if not m:
+            continue
+        words = [w for w in m.group(1).split() if not w.startswith("%")]
+        if words and os.path.basename(words[0]) == "env":
+            words = words[1:]
+            while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+                words = words[1:]
+        if not words:
+            return None
+        target = _locate_wrap_target(appdir, os.path.basename(words[0]))
+        if target is None:
+            return None
+        try:
+            return target.resolve(strict=True)
+        except OSError:
+            return None
+    return None
+
+
+def auto_wrap_path_bins(
+    appdir: Path,
+    bundle_libc: bool,
+    extra_lib_dirs: Optional[Sequence[str]] = None,
+) -> List[str]:
+    """Wrap every dynamically linked program in the AppDir's bin dirs (bundle_libc only).
+
+    AppRun starts the app through the bundled loader, but anything the app then runs
+    by name goes through PATH (`$HERE/usr/bin` first) and the kernel starts it with
+    the HOST loader and glibc. Kdenlive runs `melt`, `kdenlive_render`, `ffprobe`,
+    `mediainfo` and `update-mime-database` this way; before v1.0.35 each had to be
+    listed in `wrap_bins:` (`update-mime-database` failed with "libxml2.so.16: cannot
+    open shared object file"). This wraps all of them, in usr/bin, usr/sbin,
+    usr/games, bin and sbin, except:
+      * AppRun's own entrypoint (the `Exec=` program), which AppRun already starts
+        through the loader and which must stay an ELF file for it;
+      * symlinks (their targets are wrapped), scripts and existing shims;
+      * static executables and shared libraries (no `PT_INTERP`), which ld-linux
+        cannot run as programs.
+    Recipes opt out with `auto_wrap_bins: false`. Returns the wrapped paths.
+    """
+    if not bundle_libc:
+        return []
+    from .report import read_elf_info
+
+    main_target = _desktop_exec_target(appdir)
+    candidates: List[str] = []
+    for rel_dir in _WRAP_BIN_SEARCH_DIRS:
+        bin_dir = appdir / rel_dir
+        if not bin_dir.is_dir() or bin_dir.is_symlink():
+            continue
+        for p in sorted(bin_dir.iterdir()):
+            if p.is_symlink() or not p.is_file() or p.name.endswith(".bin"):
+                continue
+            if main_target is not None and p.resolve() == main_target:
+                continue
+            if p.with_name(f"{p.name}.bin").exists():
+                continue
+            info = read_elf_info(p)
+            if info is None or not info.has_interp:
+                continue
+            candidates.append(p.relative_to(appdir).as_posix())
+    if not candidates:
+        return []
+    install_wrap_bins_shims(appdir, candidates, bundle_libc=True, extra_lib_dirs=extra_lib_dirs, quiet=True)
+    shown = ", ".join(os.path.basename(c) for c in candidates[:12])
+    more = f" (+{len(candidates) - 12} more)" if len(candidates) > 12 else ""
+    log.info("Auto-wrapped %d helper program(s) with ld-linux shims: %s%s", len(candidates), shown, more)
+    return candidates
 
 
 # WebKitGTK API versions whose helper programs live in usr/lib/<triplet>/<dir>/.

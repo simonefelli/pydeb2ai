@@ -379,5 +379,12 @@ class TestVerifiedKdenliveResolute(unittest.TestCase):
         self.assertIn("breeze-wallpaper", recipe.ingredients.exclude)
 
 
+
+class TestAutoWrapKeyV1035(unittest.TestCase):
+    def test_auto_wrap_bins_defaults_on_and_can_be_disabled(self):
+        base = "app: Demo\ningredients:\n  dist: trixie\n  packages:\n    - demo\n"
+        self.assertTrue(load_recipe_text(base).auto_wrap_bins)
+        self.assertFalse(load_recipe_text("auto_wrap_bins: false\n" + base).auto_wrap_bins)
+
 if __name__ == "__main__":
     unittest.main()

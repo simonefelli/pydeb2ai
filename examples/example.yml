@@ -1,5 +1,5 @@
 # =============================================================================
-# pydeb2ai Example Recipe (v1.0.34)
+# pydeb2ai Example Recipe (v1.0.35)
 # =============================================================================
 # This file is a complete, commented reference showing every supported key in a
 # pydeb2ai YAML recipe. It is valid YAML and passes `pydeb2ai --dry-run`.
@@ -58,13 +58,21 @@ prune_docs: true
 # runtime: uruntime
 
 # [Optional] Helper ELF binaries to auto-wrap with bundled `ld-linux` under `bundle_libc: true`.
+# Since v1.0.35 every dynamically linked program in usr/bin, usr/sbin, usr/games, bin and
+# sbin is wrapped automatically (except the .desktop Exec= program), so list only helpers
+# elsewhere, e.g. usr/libexec/<app>/helper or usr/lib/<app>/tool.
 # Accepts bare names (searched in usr/bin, usr/sbin, usr/games, bin, sbin) or AppDir-relative paths.
+# A symlink (`melt` -> `melt-7`) wraps its target.
 # Custom shell scripts created in `script:` (e.g. for argument filtering) are left untouched.
 # Ignored (with a warning) when bundle_libc is not enabled.
 # Block or one-line flow syntax both work: `wrap_bins: [mpv, ffmpeg]`.
 # wrap_bins:
 #   - mpv
 #   - ffmpeg
+
+# [Optional, default true] Under bundle_libc, wrap every program in the AppDir's bin dirs
+# (see wrap_bins above). Set false to keep only the programs listed in wrap_bins.
+# auto_wrap_bins: false
 
 # [Optional] Declarative environment variables exported in the generated POSIX
 # `/bin/sh` AppRun. `$HERE` expands at runtime to the mounted AppDir root.

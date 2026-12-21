@@ -54,6 +54,7 @@ VALID_TOP_KEYS = {
     "output",
     "runtime",
     "wrap_bins",
+    "auto_wrap_bins",
     "ingredients",
     "env",
     "script",
@@ -511,6 +512,8 @@ class Recipe:
     output: str = ""
     runtime: str = ""
     wrap_bins: List[str] = field(default_factory=list)
+    # Under bundle_libc, wrap every dynamically linked program in usr/bin & co. (v1.0.35).
+    auto_wrap_bins: bool = True
     ingredients: Ingredients = field(default_factory=Ingredients)
     env: Dict[str, str] = field(default_factory=dict)
     script: List[str] = field(default_factory=list)
@@ -630,6 +633,7 @@ def load_recipe_text(
         output=str(data.get("output") or "").strip(),
         runtime=runtime,
         wrap_bins=_as_list(data.get("wrap_bins")),
+        auto_wrap_bins=_parse_bool(data.get("auto_wrap_bins")) if "auto_wrap_bins" in data else True,
         ingredients=ingredients,
         env=env,
         script=_as_script_lines(data.get("script")),

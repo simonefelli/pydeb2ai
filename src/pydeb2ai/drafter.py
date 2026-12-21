@@ -514,6 +514,17 @@ def draft_recipe_from_index(
         # without it toolbar icons silently disappear even if libqt6svg6 is a dependency.
         if _in_index("qt6-svg-plugins"):
             packages.append("qt6-svg-plugins")
+        # WebP/TIFF/ICNS... decoders are a separate package that Qt apps rarely depend on;
+        # Kdenlive's splash is a WebP ("splash-background.webp: Unsupported image format").
+        if _in_index("qt6-image-formats-plugins"):
+            packages.append("qt6-image-formats-plugins")
+        # KDE Frameworks apps draw Breeze icons recoloured for the active colour scheme
+        # only through the KDE platform theme. The host's platform theme cannot load
+        # under bundle_libc (and may not exist), so without it a dark scheme shows dark
+        # toolbar icons on a dark background (Kdenlive's first-run default).
+        if "libkf6iconthemes6" in deps and _in_index("plasma-integration"):
+            packages.append("plasma-integration")
+            env["QT_QPA_PLATFORMTHEME"] = "kde"
         # KDE's spell checker (Sonnet) loads its hunspell/aspell backends as plugins from a
         # separate, only-Recommended package; without it Kate & co. log "Sonnet: No speller
         # backends available!" and spell checking is off. Dictionaries come from the host.
@@ -654,6 +665,15 @@ def draft_recipe_from_index(
         exclude.append("polkitd")
 
     packages = _dedupe(packages)
+    # Recommends the draft did not add (Kdenlive: frei0r-plugins, mediainfo, swh-plugins)
+    # are listed as commented-out packages, so they are one uncomment away.
+    skipped_recommends: List[str] = []
+    for group in entry.recommends:
+        if any(alt in packages or alt in deps for alt in group):
+            continue
+        pick = next((alt for alt in group if _in_index(alt)), "")
+        if pick and pick not in skipped_recommends:
+            skipped_recommends.append(pick)
     include_debs = _dedupe(include_debs)
     include_libs = _dedupe(include_libs)
     exclude = _dedupe(exclude)
@@ -665,6 +685,10 @@ def draft_recipe_from_index(
     excl_libs = _load_list_entries(excludelist_path)
     if excl_libs is not None:
         include_libs = [lib for lib in include_libs if lib in excl_libs]
+    # A recommended package the exclude lists drop would never be bundled anyway.
+    skipped_recommends = [
+        p for p in skipped_recommends if p not in exclude and (excl_debs is None or p not in excl_debs)
+    ]
 
     # Render clean, commented YAML
     mode_label = f"cross-release ({dist} on {host_dist})" if bundle_libc else f"native ({dist})"
@@ -723,6 +747,10 @@ def draft_recipe_from_index(
     lines.append("  packages:")
     for pkg in packages:
         lines.append(f"    - {pkg}")
+    if skipped_recommends:
+        lines.append(f"    # Recommended by {target_pkg} but not added; uncomment the ones you want:")
+        for pkg in skipped_recommends:
+            lines.append(f"    # - {pkg}")
 
     if include_debs:
         lines.append("  include_debs:")
