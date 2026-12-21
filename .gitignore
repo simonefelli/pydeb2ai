@@ -1,1 +1,11 @@
 versions/
+
+# Python bytecode caches: regenerated on every run, never committed.
+__pycache__/
+*.py[cod]
+
+# Local build/test output (mirrors the release ZIP exclusion list).
+.pytest_cache/
+out/
+tmp/
+pydeb2ai-v*.zip
