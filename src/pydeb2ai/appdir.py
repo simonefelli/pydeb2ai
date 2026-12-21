@@ -1,4 +1,9 @@
-"""AppDir assembly, desktop/icon processing, shims, and library pruning."""
+"""AppDir assembly, desktop/icon processing, shims, and library pruning.
+
+Each helper is one step of `cli.run_build()` Phase 3 and is safe to re-run on an
+AppDir that already went through it (shims detect themselves, copies skip
+existing targets), which keeps `script:` workarounds composable.
+"""
 
 import logging
 import os
@@ -7,13 +12,15 @@ import re
 import shutil
 import subprocess
 import tempfile
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
-from .apt import download_file
+from .apprun import bundled_lib_path, detect_private_lib_dirs, render_ld_shim
+from .apt import download_file, read_list_file
 from .debver import version_sort_key
 
 log = logging.getLogger("pydeb2ai.appdir")
 
+# glibc runtime libraries kept (not pruned by `excludelist`) under `bundle_libc: true`.
 LIBC_LIB_PATTERNS = re.compile(
     r"^(ld-linux.*|libc\.so\..*|libm\.so\..*|libdl\.so\..*|libpthread\.so\..*"
     r"|librt\.so\..*|libresolv\.so\..*|libnss_.*\.so\..*|libutil\.so\..*)$"
@@ -29,18 +36,41 @@ DESKTOP_LIST_KEYS = (
     "OnlyShowIn",
 )
 
+# hicolor theme sizes populated by `copy_hicolor_icons()` (pkg2appimage defaults).
 _ICON_SIZES = (22, 24, 32, 48, 64, 128, 256, 512)
 _VALID_DESKTOP_VERSION_RE = re.compile(r"^Version=1\.[0-5]$")
 _NUM_RE = re.compile(r"(\d+)")
+# Icon file extensions stripped from relative `Icon=` values (longest-first per stem).
+_ICON_EXTENSIONS = (".png", ".svgz", ".svg", ".xpm")
+# A pixel size inside a path counts only as a whole number: `24` must not match
+# `1024x1024`, and `64` must not match the `64` inside `x86_64`.
+_SIZE_TOKEN_TMPL = r"(?<![0-9A-Za-z_]){size}(?![0-9])"
 
 
 def _natural_sort_key(path_str: str):
-    """Sort icon paths by descending pixel size extracted from parent directory names."""
+    """Natural sort key ("icon10" after "icon9") used as an icon tie-breaker."""
     return [int(tok) if tok.isdigit() else tok.lower() for tok in _NUM_RE.split(path_str)]
 
 
+def _path_has_size(rel_path: str, size: int) -> bool:
+    """Return True when `rel_path` contains `size` as a standalone number."""
+    return re.search(_SIZE_TOKEN_TMPL.format(size=size), rel_path) is not None
+
+
+def _strip_icon_extension(value: str) -> str:
+    """Drop a trailing image extension from an `Icon=` value (`app.png` -> `app`)."""
+    for ext in _ICON_EXTENSIONS:
+        if value.endswith(ext):
+            return value[: -len(ext)]
+    return value
+
+
 def extract_deb(deb_path: Path, target_dir: Path) -> None:
-    """Extract a .deb archive using dpkg-deb -x, falling back to ar + tar."""
+    """Extract a .deb archive using dpkg-deb -x, falling back to ar + tar.
+
+    The fallback keeps `--draft` inspection and tests working on hosts without
+    `dpkg-deb`, and covers every data member compression dpkg supports.
+    """
     log.debug("Extracting %s...", deb_path.name)
     if shutil.which("dpkg-deb"):
         res = subprocess.run(
@@ -56,7 +86,7 @@ def extract_deb(deb_path: Path, target_dir: Path) -> None:
     ar_list = subprocess.run(["ar", "t", str(deb_path)], capture_output=True, text=True, check=True)
     member = None
     for line in ar_list.stdout.splitlines():
-        if re.match(r"^data\.tar\.(zst|xz|gz|bz2)$", line.strip()):
+        if re.match(r"^data\.tar(?:\.(?:zst|xz|gz|bz2|lzma))?$", line.strip()):
             member = line.strip()
             break
     if not member:
@@ -67,9 +97,13 @@ def extract_deb(deb_path: Path, target_dir: Path) -> None:
         "data.tar.xz": ["-xJf", "-"],
         "data.tar.gz": ["-xzf", "-"],
         "data.tar.bz2": ["-xjf", "-"],
+        "data.tar.lzma": ["--lzma", "-xf", "-"],
+        "data.tar": ["-xf", "-"],
     }[member]
 
-    p_ar = subprocess.Popen(["ar", "p", str(deb_path), member], stdout=subprocess.PIPE)
+    p_ar = subprocess.Popen(
+        ["ar", "p", str(deb_path), member], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
     try:
         subprocess.run(
             ["tar", *tar_flags, "-C", str(target_dir)],
@@ -84,27 +118,42 @@ def extract_deb(deb_path: Path, target_dir: Path) -> None:
 
 
 def copy_hicolor_icons(appdir: Path, lowerapp: str) -> None:
-    """Copy app icons into standard hicolor/<size>x<size>/apps directories cleanly."""
+    """Copy app icons into standard hicolor/<size>x<size>/apps directories cleanly.
+
+    Mirrors pkg2appimage's `find -path "*icons*" -path "*${SIZE}*" -name "*${LOWERAPP}*"`
+    but walks the AppDir only once (instead of once per size) and matches sizes as
+    whole numbers, so a 1024px icon is never copied into `24x24/`. Target directories
+    are created only when an icon is actually copied into them.
+    """
+    candidates: List[Tuple[Path, str]] = []
+    for p in appdir.rglob(f"*{lowerapp}*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(appdir).as_posix()
+        if "icons" in rel:
+            candidates.append((p, rel))
+    if not candidates:
+        return
+
     for sz in _ICON_SIZES:
         dest_dir = appdir / f"usr/share/icons/hicolor/{sz}x{sz}/apps"
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_resolved = dest_dir.resolve()
-        sz_token = str(sz)
-        for p in appdir.rglob(f"*{lowerapp}*"):
-            if not p.is_file():
+        for p, rel in candidates:
+            if not _path_has_size(rel, sz):
                 continue
-            p_str = str(p.relative_to(appdir))
-            if "icons" not in p_str or sz_token not in p_str:
-                continue
-            if p.parent.resolve() == dest_resolved:
+            if p.parent == dest_dir:
                 continue
             target = dest_dir / p.name
             if not target.exists():
+                dest_dir.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(p, target)
 
 
 def get_initial_icon(appdir: Path, lowerapp: str) -> None:
-    """Copy a top-level <lowerapp>.png (with SVG-to-PNG fallback)."""
+    """Copy a top-level <lowerapp>.png (with SVG-to-PNG fallback).
+
+    Later matches deliberately overwrite earlier ones (as in pkg2appimage), so the
+    effective preference is 256px > 512px > 128px > 64px > `usr/share/pixmaps`.
+    """
     dest = appdir / f"{lowerapp}.png"
     pix = appdir / f"usr/share/pixmaps/{lowerapp}.png"
     if pix.is_file():
@@ -112,9 +161,10 @@ def get_initial_icon(appdir: Path, lowerapp: str) -> None:
 
     icons_root = appdir / "usr/share/icons"
     if icons_root.is_dir():
-        for sz in ("64", "128", "512", "256"):
-            for p in icons_root.rglob(f"{lowerapp}.png"):
-                if sz in str(p.relative_to(icons_root)) and p.is_file():
+        pngs = sorted(p for p in icons_root.rglob(f"{lowerapp}.png") if p.is_file())
+        for sz in (64, 128, 512, 256):
+            for p in pngs:
+                if _path_has_size(p.relative_to(icons_root).as_posix(), sz):
                     shutil.copy2(p, dest)
                     break
 
@@ -136,7 +186,11 @@ def get_initial_icon(appdir: Path, lowerapp: str) -> None:
 
 
 def copy_desktop_files(appdir: Path, lowerapp: str) -> None:
-    """Copy matching *<lowerapp>.desktop (or <lowerapp>-*.desktop) files to AppDir root."""
+    """Copy matching *<lowerapp>.desktop (or <lowerapp>-*.desktop) files to AppDir root.
+
+    The suffix match catches reverse-DNS names (`org.gnome.Brasero.desktop` for
+    `brasero`); the prefix fallback catches variants such as `vlc-qt.desktop`.
+    """
     apps_dir = appdir / "usr/share/applications"
     if not apps_dir.is_dir():
         return
@@ -155,7 +209,11 @@ def copy_desktop_files(appdir: Path, lowerapp: str) -> None:
 
 
 def configure_qt_conf(appdir: Path) -> None:
-    """Write usr/bin/qt.conf when Qt4 or Qt5 directory is bundled."""
+    """Write usr/bin/qt.conf when a Qt4 or Qt5 directory is bundled.
+
+    Qt4/Qt5 bake their install prefix into the library; `qt.conf` next to the
+    executable redirects it to the bundled tree. Qt6 recipes use `QT_PLUGIN_PATH`.
+    """
     usr_lib = appdir / "usr/lib"
     if not usr_lib.is_dir():
         return
@@ -172,7 +230,12 @@ def configure_qt_conf(appdir: Path) -> None:
 
 
 def flatten_aux_lib_dirs(appdir: Path) -> None:
-    """Flatten pulseaudio private lib dir while keeping gstreamer-1.0 plugins isolated."""
+    """Flatten the pulseaudio private lib dir while keeping gstreamer-1.0 plugins isolated.
+
+    `libpulse.so.0` links against `libpulsecommon-*.so` from a private RUNPATH dir;
+    moving it beside libpulse makes it resolvable without relying on RUNPATH.
+    gstreamer plugin dirs must stay separate or the plugin scanner loads them as libs.
+    """
     lib_multi = appdir / "usr/lib/x86_64-linux-gnu"
     for sub in ("pulseaudio",):
         sub_dir = lib_multi / sub
@@ -189,7 +252,13 @@ def flatten_aux_lib_dirs(appdir: Path) -> None:
 
 
 def run_recipe_script(script_lines: Sequence[str], cwd: Path, label: str = "script") -> None:
-    """Execute recipe script lines together via bash -ex, logging output."""
+    """Execute recipe script lines together via bash -ex, logging output.
+
+    All lines run in ONE bash process so `cd`, variables and functions persist
+    between lines (pkg2appimage semantics). `-e` aborts on the first failure and
+    `-x` traces each command into the debug log; the last 20 lines are repeated
+    at ERROR level on failure so the cause is visible without opening the log.
+    """
     if not script_lines:
         return
     content = "\n".join(script_lines) + "\n"
@@ -261,11 +330,10 @@ def fix_desktop_file(desktop_path: Path) -> None:
             continue
         # Strip file extension from relative Icon= names (keep absolute paths untouched)
         if line.startswith("Icon=") and not line[5:].startswith("/"):
-            for ext in (".png", ".svgz", ".svg", ".xpm"):
-                if line.endswith(ext):
-                    log.debug("Stripping icon extension from desktop entry: %s", line)
-                    line = line[: -len(ext)]
-                    break
+            stripped_icon = _strip_icon_extension(line)
+            if stripped_icon != line:
+                log.debug("Stripping icon extension from desktop entry: %s", line)
+                line = stripped_icon
         # Ensure list-type keys end with a trailing semicolon
         for key in DESKTOP_LIST_KEYS:
             if line.startswith(f"{key}=") and line != f"{key}=" and not line.endswith(";"):
@@ -306,6 +374,8 @@ def normalize_and_validate_desktop(appdir: Path) -> Path:
         if res.returncode != 0:
             raise RuntimeError(f"desktop-file-validate failed for {desktop.name}")
 
+    # Reduce `Exec=/usr/bin/foo --arg` to `Exec=foo --arg`: AppRun resolves the bare
+    # name inside the AppDir, and appimagetool rejects absolute host paths.
     text = desktop.read_text(encoding="utf-8", errors="replace")
     new_lines: List[str] = []
     for line in text.splitlines():
@@ -322,20 +392,19 @@ def normalize_and_validate_desktop(appdir: Path) -> Path:
 
 
 def strip_desktop_icon_extensions(appdir: Path) -> None:
-    """Remove .png/.svg/.svgz/.xpm suffixes from Icon= lines in root .desktop files."""
+    """Remove .png/.svg/.svgz/.xpm suffixes from Icon= lines in root .desktop files.
+
+    Runs again after `script:` because recipes may drop in their own .desktop
+    files after `fix_desktop_file()` already ran. Files are rewritten only when
+    something actually changed.
+    """
     for desktop in appdir.glob("*.desktop"):
         if not desktop.is_file():
             continue
         lines = desktop.read_text(encoding="utf-8", errors="replace").splitlines()
-        updated = []
-        for line in lines:
-            if line.startswith("Icon="):
-                for ext in (".png", ".svgz", ".svg", ".xpm"):
-                    if line.endswith(ext):
-                        line = line[: -len(ext)]
-                        break
-            updated.append(line)
-        desktop.write_text("\n".join(updated) + "\n", encoding="utf-8")
+        updated = [_strip_icon_extension(line) if line.startswith("Icon=") else line for line in lines]
+        if updated != lines:
+            desktop.write_text("\n".join(updated) + "\n", encoding="utf-8")
 
 
 _ICON_DIM_RE = re.compile(r"(?:^|[\\/])(\d+)x(\d+)(?:[\\/]|$)")
@@ -359,7 +428,12 @@ def _icon_png_size(path: Path) -> int:
 
 
 def ensure_diricon(appdir: Path, desktop: Path) -> None:
-    """Ensure a top-level PNG/XPM matching Icon= in desktop exists for appimagetool (.DirIcon)."""
+    """Ensure a top-level PNG/XPM matching Icon= in desktop exists for appimagetool (.DirIcon).
+
+    Preference order: an existing top-level icon; the largest PNG if it is at least
+    64px (or of unknown size); an SVG rendered to 256px PNG (`convert`, then
+    `rsvg-convert`); the SVG itself when no PNG exists at all; finally the small PNG.
+    """
     icon_name = ""
     for line in desktop.read_text(encoding="utf-8", errors="replace").splitlines():
         if line.startswith("Icon="):
@@ -461,7 +535,12 @@ def _find_bundled_loader(appdir: Path) -> Optional[Path]:
 
 
 def generate_pixbuf_cache(appdir: Path, bundle_libc: bool) -> None:
-    """Auto-generate relocatable gdk-pixbuf loaders.cache when loaders exist."""
+    """Auto-generate relocatable gdk-pixbuf loaders.cache when loaders exist.
+
+    `GDK_PIXBUF_MODULEDIR` is set to an AppDir-RELATIVE path so the cache stores
+    `"usr/lib/..."` entries; the bundle_libc AppRun rewrites them to the real mount
+    path at launch (see `render_libc_apprun`).
+    """
     usr_lib = appdir / "usr/lib"
     if not usr_lib.is_dir():
         return
@@ -485,10 +564,9 @@ def generate_pixbuf_cache(appdir: Path, bundle_libc: bool) -> None:
         loader = _find_bundled_loader(appdir)
         query_bins = [p for p in usr_lib.rglob("gdk-pixbuf-query-loaders") if p.is_file()]
         if loader and query_bins:
-            lib_path = (
-                "lib:lib64:usr/lib:usr/lib/x86_64-linux-gnu:usr/lib/aarch64-linux-gnu:"
-                "usr/lib/i386-linux-gnu:lib/x86_64-linux-gnu:lib/aarch64-linux-gnu:lib/i386-linux-gnu"
-            )
+            # Run the bundled query tool through the bundled loader (cwd=AppDir, so the
+            # relative search path resolves) because the host loader may be too old.
+            lib_path = bundled_lib_path("")
             res = subprocess.run(
                 [str(loader), "--library-path", lib_path, str(query_bins[0])],
                 cwd=str(appdir),
@@ -512,20 +590,51 @@ def generate_pixbuf_cache(appdir: Path, bundle_libc: bool) -> None:
             log.info("Generated gdk-pixbuf loaders.cache")
 
 
-def install_glycin_bwrap_shim(appdir: Path, bundle_libc: bool) -> None:
-    """Install /bin/sh bwrap shim under bundle_libc when glycin-loaders are bundled."""
+def _is_shell_script(path: Path) -> bool:
+    """Return True if `path` already starts with `#!/bin/sh` (i.e. is one of our shims)."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(9) == b"#!/bin/sh"
+    except OSError:
+        return False
+
+
+def _is_elf(path: Path) -> bool:
+    """Return True if `path` starts with the ELF magic bytes."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
+def _rel_up(appdir: Path, directory: Path) -> str:
+    """Return the `../..` path leading from `directory` back up to `appdir` (or `.`)."""
+    depth = len(directory.relative_to(appdir).parts)
+    return "/".join([".."] * depth) if depth > 0 else "."
+
+
+def install_glycin_bwrap_shim(
+    appdir: Path, bundle_libc: bool, extra_lib_dirs: Optional[Sequence[str]] = None
+) -> None:
+    """Install a /bin/sh `bwrap` shim under bundle_libc when glycin-loaders are bundled.
+
+    glycin (GNOME's image loader, used by GTK4 apps such as Gthumb) sandboxes each
+    loader with `bwrap ... /usr/libexec/glycin-loaders/<loader> ...`. Inside an
+    AppImage that absolute path does not exist and the host bwrap would use the host
+    glibc, so this shim ignores the sandbox options, maps the loader path into the
+    AppDir, and runs it through the bundled ld-linux instead.
+    """
     if not bundle_libc or not (appdir / "usr/libexec/glycin-loaders").is_dir():
         return
     bwrap = appdir / "usr/bin/bwrap"
-    if bwrap.is_file():
-        try:
-            if bwrap.read_bytes().startswith(b"#!/bin/sh"):
-                return
-        except OSError:
-            pass
+    if bwrap.is_file() and _is_shell_script(bwrap):
+        return
     bwrap.parent.mkdir(parents=True, exist_ok=True)
+    lib_path = bundled_lib_path("$HERE", extra_lib_dirs)
     bwrap.write_text(
         '#!/bin/sh\n'
+        '# Generated by pydeb2ai: replace the bwrap sandbox for glycin loaders (see appdir.py).\n'
         'HERE="$(dirname "$(readlink -f "$0")")/../.."\n'
         'while [ $# -gt 0 ]; do\n'
         '  case "$1" in\n'
@@ -533,12 +642,13 @@ def install_glycin_bwrap_shim(appdir: Path, bundle_libc: bool) -> None:
         '      BIN="$HERE$1"\n'
         '      shift\n'
         '      LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.*\' 2>/dev/null | head -n 1)"\n'
-        '      LIB_PATH="$HERE/lib:$HERE/lib64:$HERE/usr/lib:$HERE/usr/lib/x86_64-linux-gnu:$HERE/usr/lib/aarch64-linux-gnu:$HERE/usr/lib/i386-linux-gnu:$HERE/lib/x86_64-linux-gnu:$HERE/lib/aarch64-linux-gnu:$HERE/lib/i386-linux-gnu"\n'
+        f'      LIB_PATH="{lib_path}"\n'
         '      exec "$LOADER" --library-path "$LIB_PATH" "$BIN" "$@"\n'
         '      ;;\n'
         '  esac\n'
         '  shift\n'
         'done\n'
+        'echo "bwrap shim: no /usr/libexec/glycin-loaders/* command given" >&2\n'
         'exit 1\n',
         encoding="utf-8",
     )
@@ -546,20 +656,24 @@ def install_glycin_bwrap_shim(appdir: Path, bundle_libc: bool) -> None:
     log.info("Installed glycin bwrap shim at usr/bin/bwrap")
 
 
-def install_python3_libc_shim(appdir: Path, bundle_libc: bool) -> None:
-    """Wrap bundled python3.<minor> under bundle_libc for multiprocessing.spawn compatibility."""
+def install_python3_libc_shim(
+    appdir: Path, bundle_libc: bool, extra_lib_dirs: Optional[Sequence[str]] = None
+) -> None:
+    """Wrap bundled python3.<minor> under bundle_libc for multiprocessing.spawn compatibility.
+
+    `multiprocessing` (spawn/forkserver) and `subprocess([sys.executable, ...])` exec
+    the interpreter directly, bypassing AppRun. The real ELF moves to
+    `usr/bin/python3.bin` and `usr/bin/python3` becomes an ld-linux shim whose
+    `--argv0` keeps `sys.executable` pointing at the shim, so children are wrapped too.
+    """
     if not bundle_libc:
         return
     usr_bin = appdir / "usr/bin"
     if not usr_bin.is_dir():
         return
     py3_link = usr_bin / "python3"
-    if py3_link.is_file() and not py3_link.is_symlink():
-        try:
-            if py3_link.read_bytes().startswith(b"#!/bin/sh"):
-                return
-        except OSError:
-            pass
+    if py3_link.is_file() and not py3_link.is_symlink() and _is_shell_script(py3_link):
+        return
 
     candidates = [
         p
@@ -570,6 +684,7 @@ def install_python3_libc_shim(appdir: Path, bundle_libc: bool) -> None:
     ]
     if not candidates:
         return
+    # Pick the newest interpreter (python3.13 > python3.9) by Debian version order.
     bundled_py = sorted(candidates, key=lambda p: version_sort_key(p.name.replace("python", "")))[-1]
     py_bin = usr_bin / "python3.bin"
     shutil.move(str(bundled_py), str(py_bin))
@@ -577,49 +692,46 @@ def install_python3_libc_shim(appdir: Path, bundle_libc: bool) -> None:
         py3_link.unlink()
 
     py3_link.write_text(
-        '#!/bin/sh\n'
-        'HERE="$(dirname "$(dirname "$(dirname "$(readlink -f "$0")")")")"\n'
-        'LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.*\' 2>/dev/null | head -n 1)"\n'
-        'LIB_PATH="$HERE/lib:$HERE/lib64:$HERE/usr/lib:$HERE/usr/lib/x86_64-linux-gnu:$HERE/usr/lib/aarch64-linux-gnu:$HERE/usr/lib/i386-linux-gnu:$HERE/lib/x86_64-linux-gnu:$HERE/lib/aarch64-linux-gnu:$HERE/lib/i386-linux-gnu"\n'
-        'exec "$LOADER" --library-path "$LIB_PATH" --argv0 "$HERE/usr/bin/python3" "$HERE/usr/bin/python3.bin" "$@"\n',
+        render_ld_shim(
+            here_expr='$(dirname "$(dirname "$SELF_DIR")")',
+            target_expr="$HERE/usr/bin/python3.bin",
+            extra_lib_dirs=extra_lib_dirs,
+            argv0_expr="$HERE/usr/bin/python3",
+        ),
         encoding="utf-8",
     )
     os.chmod(py3_link, 0o755)
     log.info("Wrapped %s -> usr/bin/python3.bin with ld-linux --argv0 shim", bundled_py.name)
 
 
+def install_qtwebengine_libc_shim(
+    appdir: Path, bundle_libc: bool, extra_lib_dirs: Optional[Sequence[str]] = None
+) -> None:
+    """Wrap bundled QtWebEngineProcess under bundle_libc so it uses bundled ld-linux.
 
-def install_qtwebengine_libc_shim(appdir: Path, bundle_libc: bool) -> None:
-    """Wrap bundled QtWebEngineProcess under bundle_libc so it uses bundled ld-linux."""
+    Chromium's zygote launches `QtWebEngineProcess` by absolute path, so it would
+    otherwise start under the host loader and crash on newer-glibc symbols.
+    """
     if not bundle_libc:
         return
     usr_lib = appdir / "usr/lib"
     if not usr_lib.is_dir():
         return
     for qwe in sorted(usr_lib.rglob("QtWebEngineProcess")):
-        if not qwe.is_file() or qwe.is_symlink():
-            continue
-        try:
-            if qwe.read_bytes().startswith(b"#!/bin/sh"):
-                continue
-        except OSError:
+        if not qwe.is_file() or qwe.is_symlink() or _is_shell_script(qwe):
             continue
         qwe_bin = qwe.with_name("QtWebEngineProcess.bin")
         shutil.move(str(qwe), str(qwe_bin))
-        depth = len(qwe.parent.relative_to(appdir).parts)
-        rel_up = "/".join([".."] * depth)
         qwe.write_text(
-            "#!/bin/sh\n"
-            'SELF_DIR="$(dirname "$(readlink -f "$0")")"\n'
-            f'HERE="$SELF_DIR/{rel_up}"\n'
-            'LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.*\' 2>/dev/null | head -n 1)"\n'
-            'LIB_PATH="$HERE/lib:$HERE/lib64:$HERE/usr/lib:$HERE/usr/lib/x86_64-linux-gnu:$HERE/usr/lib/aarch64-linux-gnu:$HERE/usr/lib/i386-linux-gnu:$HERE/lib/x86_64-linux-gnu:$HERE/lib/aarch64-linux-gnu:$HERE/lib/i386-linux-gnu"\n'
-            'exec "$LOADER" --library-path "$LIB_PATH" "$SELF_DIR/QtWebEngineProcess.bin" "$@"\n',
+            render_ld_shim(
+                here_expr=f"$SELF_DIR/{_rel_up(appdir, qwe.parent)}",
+                target_expr="$SELF_DIR/QtWebEngineProcess.bin",
+                extra_lib_dirs=extra_lib_dirs,
+            ),
             encoding="utf-8",
         )
         os.chmod(qwe, 0o755)
         log.info("Wrapped %s with ld-linux shim", qwe.relative_to(appdir))
-
 
 
 _WRAP_BIN_SEARCH_DIRS = ("usr/bin", "usr/sbin", "usr/games", "bin", "sbin")
@@ -660,14 +772,15 @@ def install_wrap_bins_shims(
     already a script (e.g. a custom arg-filtering wrapper created in `script:`).
     Returns the number of binaries wrapped.
     """
-    if not bundle_libc or not wrap_bins:
+    if not wrap_bins:
         return 0
-
-    from .apprun import _format_extra_lib_suffix, detect_private_lib_dirs
+    if not bundle_libc:
+        # Without a bundled loader the host kernel already runs these binaries natively.
+        log.warning("wrap_bins: ignored because bundle_libc is not enabled: %s", ", ".join(wrap_bins))
+        return 0
 
     if extra_lib_dirs is None:
         extra_lib_dirs = detect_private_lib_dirs(appdir)
-    extra_suffix = _format_extra_lib_suffix(extra_lib_dirs, "$HERE")
 
     wrapped = 0
     seen = set()
@@ -689,32 +802,16 @@ def install_wrap_bins_shims(
             log.debug("wrap_bins target already wrapped (%s exists): %s", backup.name, target.relative_to(appdir))
             continue
 
-        # Read only the first 4 bytes to confirm the file is an ELF executable.
-        try:
-            with open(target, "rb") as fh:
-                magic = fh.read(4)
-        except OSError:
-            continue
-        if magic != b"\x7fELF":
+        if not _is_elf(target):
             log.debug("Skipping non-ELF wrap_bins target (already a script?): %s", target.relative_to(appdir))
             continue
 
         shutil.move(str(target), str(backup))
-        depth = len(target.parent.relative_to(appdir).parts)
-        rel_up = "/".join([".."] * depth) if depth > 0 else "."
-        lib_path = (
-            "$HERE/lib:$HERE/lib64:$HERE/usr/lib"
-            ":$HERE/usr/lib/x86_64-linux-gnu:$HERE/usr/lib/aarch64-linux-gnu:$HERE/usr/lib/i386-linux-gnu"
-            ":$HERE/lib/x86_64-linux-gnu:$HERE/lib/aarch64-linux-gnu:$HERE/lib/i386-linux-gnu"
-            f"{extra_suffix}"
-        )
-        wrapper = (
-            "#!/bin/sh\n"
-            'SELF_DIR="$(dirname "$(readlink -f "$0")")"\n'
-            f'HERE="$(cd "$SELF_DIR/{rel_up}" && pwd)"\n'
-            'LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.*\' 2>/dev/null | head -n 1)"\n'
-            f'LIB_PATH="{lib_path}"\n'
-            f'exec "$LOADER" --library-path "$LIB_PATH" --argv0 "$0" "$SELF_DIR/{backup.name}" "$@"\n'
+        wrapper = render_ld_shim(
+            here_expr=f'$(cd "$SELF_DIR/{_rel_up(appdir, target.parent)}" && pwd)',
+            target_expr=f"$SELF_DIR/{backup.name}",
+            extra_lib_dirs=extra_lib_dirs,
+            argv0_expr="$0",
         )
         target.write_text(wrapper, encoding="utf-8")
         os.chmod(target, 0o755)
@@ -725,6 +822,11 @@ def install_wrap_bins_shims(
 
 def apply_binpatch(appdir: Path) -> int:
     """Replace /usr with ././ inside usr/ files (preserving /usr/bin/env).
+
+    `././` has the same byte length as `/usr`, so ELF string tables and offsets stay
+    valid; at runtime AppRun does `cd "$HERE/usr"` so `././share/...` resolves inside
+    the AppDir. Never combine with `bundle_libc: true` (it would corrupt the bundled
+    glibc's own paths); use targeted `sed` on the app binaries instead.
 
     Returns the number of files modified.
     """
@@ -753,7 +855,11 @@ _UNION_PRELOAD_URLS = (
 
 
 def build_union_preload(appdir: Path) -> None:
-    """Download and compile libunionpreload.so for union: true recipes."""
+    """Download and compile libunionpreload.so for union: true recipes.
+
+    The preload library overlays the AppDir onto `/` for file lookups. The upstream
+    source is the deb2snap preload with its `SNAP*` identifiers renamed to `UNION*`.
+    """
     log.warning(
         "union: true builds legacy libunionpreload.so, which may not intercept "
         "newer glibc 2.41 / GLib 2.84 openat calls on Debian Trixie."
@@ -806,14 +912,18 @@ def delete_blacklisted(
     bundle_libc: bool,
     include_libs: Sequence[str],
 ) -> int:
-    """Remove system libraries listed in excludelist (honoring bundle_libc & include_libs)."""
+    """Remove system libraries listed in excludelist (honoring bundle_libc & include_libs).
+
+    Also drops development leftovers (`usr/include`, `cmake`, `pkgconfig`, `*.la`).
+    Anything under `usr/optional/` is preserved (AppImageKit's optional-lib convention).
+    A blacklisted symlink also removes its in-AppDir target so no orphan remains.
+    """
     keep = set(include_libs)
     matched_keep = set()
     blacklist: List[str] = []
-    for raw in excludelist_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        lib = raw.split("#", 1)[0].strip()
-        if not lib:
-            continue
+    if not excludelist_path.is_file():
+        log.warning("excludelist not found at %s (no libraries pruned)", excludelist_path)
+    for lib in read_list_file(excludelist_path):
         if bundle_libc and LIBC_LIB_PATTERNS.match(lib):
             continue
         if lib in keep:
@@ -829,9 +939,10 @@ def delete_blacklisted(
     removed = 0
 
     for p in list(appdir.rglob("*")):
-        if "usr/optional" in str(p.relative_to(appdir)):
-            continue
+        # Cheap name check first: almost every file is not blacklisted.
         if p.name not in blacklist_set:
+            continue
+        if "usr/optional" in p.relative_to(appdir).as_posix():
             continue
         if p.is_symlink():
             try:
@@ -864,7 +975,11 @@ def delete_blacklisted(
 
 
 def normalize_permissions(appdir: Path) -> None:
-    """Ensure AppDir files/directories are world-readable/traversable (chmod -R a+rX)."""
+    """Ensure AppDir files/directories are world-readable/traversable (chmod -R a+rX).
+
+    Some .debs ship 0700 dirs or 0600 files; SquashFS preserves modes, so without
+    this an AppImage run by another user (or under a FUSE mount) could fail to read them.
+    """
     for dirpath, _dirnames, filenames in os.walk(appdir):
         dp = Path(dirpath)
         try:

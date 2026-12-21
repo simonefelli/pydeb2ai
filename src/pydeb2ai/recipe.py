@@ -4,6 +4,7 @@ Supports:
   - Standard nested YAML mappings and lists with exact line-number tracking
   - Inline '#' comment stripping on non-script keys (preserving URL#fragment)
   - Multiline YAML block scalars (|, |-, |+, >, >-, >+) for scripts and values
+  - Flow-style sequences on one line (`wrap_bins: [mpv, ffmpeg]`, `exclude: []`)
   - 100% compatibility with legacy pkg2appimage raw bash lines in script: blocks
     (which may contain ': ', '#', or unescaped quotes without YAML quoting)
   - Optional top-level 'env:' mapping for declarative AppRun environment vars
@@ -79,6 +80,16 @@ VALID_INGREDIENTS_KEYS = {
 _BLOCK_SCALAR_RE = re.compile(r"^([|>])([-+])?(\d+)?$")
 # Matches a YAML mapping line `key: value` or `key:` while allowing dots/hyphens.
 _KEY_VAL_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(?:\s+(.*)|\s*)$")
+# `env:` keys become `export KEY=...` lines in a /bin/sh AppRun, so they must be
+# valid POSIX shell identifiers (a hyphen or dot would make AppRun fail to start).
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Escape sequences recognized inside YAML double-quoted scalars.
+_DQ_ESCAPES = {"\\": "\\", '"': '"', "/": "/", "n": "\n", "t": "\t", "r": "\r", "0": "\0"}
+# Top-level / ingredients keys whose value must be a list (or scalar), never a mapping.
+_LIST_KEYS = {
+    "wrap_bins", "include_debs", "include_libs", "sources", "ppas", "packages",
+    "debs", "ghreleases", "exclude", "pretend",
+}
 
 
 def _strip_inline_comment(val: str) -> str:
@@ -109,17 +120,82 @@ def _strip_inline_comment(val: str) -> str:
     return val.rstrip()
 
 
+def _unescape_double_quoted(inner: str) -> str:
+    """Decode YAML double-quoted escapes (`\\"`, `\\\\`, `\\n`, `\\t`, ...) in one pass.
+
+    A single left-to-right pass is required: chained `str.replace()` calls would
+    turn `\\\\"` (escaped backslash + closing text) into the wrong characters.
+    Unknown escapes such as `\\$` are kept verbatim so shell-ish values survive.
+    """
+    out: List[str] = []
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = inner[i + 1]
+            if nxt in _DQ_ESCAPES:
+                out.append(_DQ_ESCAPES[nxt])
+            else:
+                out.append(ch + nxt)
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _unquote(val: str) -> str:
     """Unquote a YAML single- or double-quoted scalar if wrapped on both ends."""
     val = val.strip()
     if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
-        inner = val[1:-1]
-        inner = inner.replace('\\"', '"').replace("\\\\", "\\")
-        return inner
+        return _unescape_double_quoted(val[1:-1])
     if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
         # In YAML single-quoted strings, '' represents a literal single quote.
         return val[1:-1].replace("''", "'")
     return val
+
+
+def _split_flow_items(inner: str) -> List[str]:
+    """Split the inside of a `[a, "b, c", 'd']` flow sequence on top-level commas."""
+    items: List[str] = []
+    buf: List[str] = []
+    in_single = in_double = False
+    i = 0
+    while i < len(inner):
+        ch = inner[i]
+        if ch == "\\" and in_double and i + 1 < len(inner):
+            buf.append(inner[i : i + 2])
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "," and not in_single and not in_double:
+            items.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    items.append("".join(buf))
+    return [_unquote(item) for item in items if item.strip()]
+
+
+def _parse_flow_sequence(val: str) -> Optional[List[str]]:
+    """Return the items of a one-line YAML flow sequence (`[a, b]`), else None.
+
+    Only plain scalars and quoted strings are supported (no nested `[...]`/`{...}`),
+    which covers every list-valued recipe key. Comments must already be stripped.
+    """
+    v = val.strip()
+    if len(v) < 2 or v[0] != "[" or v[-1] != "]":
+        return None
+    inner = v[1:-1]
+    if "[" in inner or "{" in inner:
+        return None
+    return _split_flow_items(inner)
 
 
 def _parse_bool(val: Any) -> bool:
@@ -328,10 +404,15 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
                 mapping[key] = None
                 idx += 1
             else:
+                flow_items = _parse_flow_sequence(val_no_comment)
                 if key_path in SCRIPT_SECTIONS:
+                    # Raw bash: keep the value byte-for-byte (including `#` and quotes).
                     mapping[key] = raw_val
                 elif path == ("env",):
-                    mapping[key] = _unquote(_strip_inline_comment(raw_val))
+                    mapping[key] = _unquote(val_no_comment)
+                elif flow_items is not None:
+                    # `wrap_bins: [mpv]` / `exclude: []` -> real Python lists.
+                    mapping[key] = flow_items
                 else:
                     mapping[key] = _unquote(val_no_comment)
                 idx += 1
@@ -342,6 +423,15 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
     if not isinstance(parsed, dict):
         raise RecipeError("Recipe root must be a YAML mapping (e.g. 'app: myapp').")
     return parsed, line_map
+
+
+def _check_list_value(val: Any, key_path: Tuple[str, ...], line_map: Dict[Tuple[str, ...], int]) -> None:
+    """Reject a mapping where a list is expected (e.g. `packages:` holding `foo: bar`)."""
+    if isinstance(val, dict):
+        lineno = line_map.get(key_path, "?")
+        raise RecipeError(
+            f"Line {lineno}: '{'.'.join(key_path)}' must be a list (use '- item' lines), not a mapping."
+        )
 
 
 def _as_list(val: Any) -> List[str]:
@@ -469,7 +559,21 @@ def load_recipe_text(
     if not isinstance(env_raw, dict):
         lineno = line_map.get(("env",), "?")
         raise RecipeError(f"Line {lineno}: 'env' must be a key: value mapping.")
+    for key in env_raw:
+        if not _ENV_KEY_RE.match(str(key)):
+            lineno = line_map.get(("env", key), "?")
+            raise RecipeError(
+                f"Line {lineno}: Invalid env variable name '{key}' "
+                "(must match [A-Za-z_][A-Za-z0-9_]* to be exported by AppRun)."
+            )
     env = {str(k): str(v) for k, v in env_raw.items() if v is not None}
+
+    # Catch nested mappings under list-valued keys before they silently become "{...}" strings.
+    for key in _LIST_KEYS:
+        if key in data:
+            _check_list_value(data[key], (key,), line_map)
+        if key in ing_raw:
+            _check_list_value(ing_raw[key], ("ingredients", key), line_map)
 
     ingredients = Ingredients(
         dist=str(ing_raw.get("dist") or "").strip(),

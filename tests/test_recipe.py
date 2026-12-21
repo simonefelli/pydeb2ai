@@ -182,5 +182,50 @@ script:
         self.assertIn('lib/x86_64-linux-gnu" \\\n', sm_text)
 
 
+class TestRecipeParserV1026(unittest.TestCase):
+    """v1.0.26: flow sequences, env key validation, escapes, list-type checks."""
+
+    def test_flow_sequences_become_lists(self):
+        r = load_recipe_text(
+            'app: demo\n'
+            'wrap_bins: [mpv, "usr/libexec/my, helper"]  # comment\n'
+            'ingredients:\n'
+            '  exclude: []\n'
+            "  packages: ['demo', other]\n"
+        )
+        self.assertEqual(r.wrap_bins, ["mpv", "usr/libexec/my, helper"])
+        self.assertEqual(r.ingredients.exclude, [])
+        self.assertEqual(r.ingredients.packages, ["demo", "other"])
+
+    def test_flow_sequence_in_script_stays_raw_bash(self):
+        r = load_recipe_text("app: demo\nscript: [ -f foo ] && echo bar\n")
+        self.assertEqual(r.script, ["[ -f foo ] && echo bar"])
+
+    def test_invalid_env_key_rejected_with_line(self):
+        with self.assertRaises(RecipeError) as cm:
+            load_recipe_text("app: demo\nenv:\n  GOOD: 1\n  BAD-NAME: x\n")
+        self.assertIn("Line 4", str(cm.exception))
+        self.assertIn("BAD-NAME", str(cm.exception))
+
+    def test_double_quoted_escapes_decoded_in_one_pass(self):
+        from pydeb2ai.recipe import _unquote
+        self.assertEqual(_unquote(r'"C:\\dir\\"'), "C:\\dir\\")
+        self.assertEqual(_unquote(r'"say \"hi\""'), 'say "hi"')
+        self.assertEqual(_unquote(r'"a\tb\nc"'), "a\tb\nc")
+        # Unknown escapes (shell-style) are preserved verbatim.
+        self.assertEqual(_unquote(r'"cost \$5"'), "cost \\$5")
+        self.assertEqual(_unquote("'it''s'"), "it's")
+
+    def test_mapping_under_list_key_rejected(self):
+        with self.assertRaises(RecipeError) as cm:
+            load_recipe_text("app: demo\ningredients:\n  packages:\n    foo: bar\n")
+        self.assertIn("ingredients.packages", str(cm.exception))
+        self.assertIn("must be a list", str(cm.exception))
+
+    def test_smplayer_wrap_bins_comment_syntax_now_parses(self):
+        # The Smplayer-forky recipe documents `wrap_bins: [mpv]`; it must yield ["mpv"].
+        self.assertEqual(load_recipe_text("app: smplayer\nwrap_bins: [mpv]\n").wrap_bins, ["mpv"])
+
+
 if __name__ == "__main__":
     unittest.main()

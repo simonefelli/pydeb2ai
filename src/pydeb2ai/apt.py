@@ -11,6 +11,8 @@ Replaces legacy bash/awk/sed cache.txt pipelines with a fast in-memory index:
 
 from dataclasses import dataclass, field
 import gzip
+import http.client
+import json
 import logging
 import lzma
 from pathlib import Path
@@ -18,7 +20,6 @@ import re
 import shutil
 import subprocess
 from typing import Dict, List, Optional, Sequence, Set, Tuple
-from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .debver import version_sort_key
@@ -31,6 +32,40 @@ LIBC_DEBS = {"libc6", "libc-bin"}
 _USER_AGENT = "pydeb2ai/1.0"
 # Strips APT source options such as `[arch=amd64 signed-by=...]` from `deb ...` lines.
 _BRACKET_OPT_RE = re.compile(r"\[[^\]]*\]")
+# Matches version constraints such as `(>= 2.38)` or `(= 6.8.2)` in deb822 relation fields.
+_VERSION_CONSTRAINT_RE = re.compile(r"\([^)]*\)")
+# URL schemes treated as remote downloads (everything else is a local filesystem path).
+REMOTE_URL_PREFIXES = ("http://", "https://", "ftp://")
+# Network failures `urlopen()` can raise: URLError/HTTPError/TimeoutError/ConnectionResetError
+# are all OSError subclasses, while truncated bodies raise http.client.IncompleteRead.
+_NETWORK_ERRORS = (OSError, http.client.HTTPException)
+
+
+def read_list_file(path: Path) -> List[str]:
+    """Return the non-empty entries of a `#`-commented list file (one entry per line).
+
+    Shared by `data/excludedeblist`, `data/excludelist`, and the `--draft` filters so
+    all three parse comments and blank lines identically. Returns `[]` if missing.
+    """
+    if not path.is_file():
+        return []
+    entries: List[str] = []
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        item = raw.split("#", 1)[0].strip()
+        if item:
+            entries.append(item)
+    return entries
+
+
+def _clean_relation_token(token: str) -> str:
+    """Strip version constraints and multi-arch qualifiers from one relation token.
+
+    `"libc6 (>= 2.38)"` -> `"libc6"`, `"python3:any"` -> `"python3"`. Version
+    constraints are dropped on purpose: one APT suite targets a single ABI, so the
+    newest candidate in the index is always the one we want.
+    """
+    item = _VERSION_CONSTRAINT_RE.sub("", token).strip()
+    return item.split(":", 1)[0].strip()
 
 
 @dataclass
@@ -55,12 +90,7 @@ def parse_dep_field(raw: str) -> List[List[str]]:
     for part in raw.split(","):
         alts: List[str] = []
         for alt in part.split("|"):
-            # Drop version constraints like `(>= 2.38)` because APT suites carry one target ABI.
-            item = re.sub(r"\([^)]*\)", "", alt).strip()
-            if not item:
-                continue
-            # Strip multi-arch qualifiers (`:any`, `:native`, `:amd64`).
-            item = item.split(":", 1)[0].strip()
+            item = _clean_relation_token(alt)
             if item and item not in alts:
                 alts.append(item)
         if alts:
@@ -74,11 +104,8 @@ def parse_provides_field(raw: str) -> List[str]:
     if not raw:
         return out
     for part in raw.split(","):
-        # Drop versioned provides constraints like `(= 6.8.2)`.
-        item = re.sub(r"\([^)]*\)", "", part).strip()
-        if not item:
-            continue
-        item = item.split(":", 1)[0].strip()
+        # Versioned provides such as `(= 6.8.2)` are reduced to the bare virtual name.
+        item = _clean_relation_token(part)
         if item and item not in out:
             out.append(item)
     return out
@@ -143,7 +170,8 @@ def _http_get_bytes(url: str, timeout: int = 60) -> Optional[bytes]:
     try:
         with urlopen(req, timeout=timeout) as resp:
             return resp.read()
-    except (HTTPError, URLError, TimeoutError) as exc:
+    except _NETWORK_ERRORS as exc:
+        # Missing indexes (404 on Packages.xz -> try .gz) are expected, so log at DEBUG.
         log.debug("HTTP fetch failed for %s: %s", url, exc)
         return None
 
@@ -183,10 +211,7 @@ def load_excludedeblist(
         return excluded
 
     matched_keep = set()
-    for raw in list_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        pkg = raw.split("#", 1)[0].strip()
-        if not pkg:
-            continue
+    for pkg in read_list_file(list_path):
         # Never block libc6 / libc-bin when bundling the target distro's glibc.
         if bundle_libc and pkg in LIBC_DEBS:
             continue
@@ -458,7 +483,7 @@ class AptResolver:
         deb_filename = Path(entry.filename).name
         log.info("PACKAGE: %s (%s)", entry.name, entry.version)
         local_dest = self.work_dir / deb_filename
-        is_local = not entry.filename.startswith(("http://", "https://", "ftp://"))
+        is_local = not entry.filename.startswith(REMOTE_URL_PREFIXES)
 
         if local_dest.is_file() or (is_local and Path(entry.filename).is_file()):
             log.debug("  CACHED: %s (skipping download)", deb_filename)
@@ -471,34 +496,73 @@ class AptResolver:
         self.mark_active_deb(deb_filename)
 
 
+# Asset-name tokens tried in priority order when picking an amd64 `.deb` from a release.
+_GH_ARCH_TOKENS = ("x86_64", "amd64", "x64", "linux64")
+
+
+def _pick_amd64_deb(urls: Sequence[str]) -> Optional[str]:
+    """Return the first `.deb` URL matching the highest-priority amd64 token, or None."""
+    debs = [u for u in urls if u.endswith(".deb")]
+    for token in _GH_ARCH_TOKENS:
+        for url in debs:
+            if token in Path(url).name:
+                return url
+    return None
+
+
+def _github_release_deb_urls(repo: str) -> List[str]:
+    """List `.deb` asset URLs for `owner/repo`, newest release first.
+
+    Uses the public REST API first: since 2022 the HTML `/releases` page lazy-loads
+    its asset lists ("expanded_assets"), so the HTML usually contains no `.deb` links
+    at all. The HTML page is still scraped as a fallback when the API is rate-limited
+    (60 unauthenticated requests/hour) or unreachable.
+    """
+    api_url = f"https://api.github.com/repos/{repo}/releases?per_page=10"
+    raw = _http_get_bytes(api_url)
+    if raw:
+        try:
+            releases = json.loads(raw.decode("utf-8", errors="replace"))
+        except ValueError:
+            releases = []
+        urls: List[str] = []
+        if isinstance(releases, list):
+            for rel in releases:
+                for asset in (rel or {}).get("assets") or []:
+                    url = (asset or {}).get("browser_download_url") or ""
+                    if url.endswith(".deb"):
+                        urls.append(url)
+                # Stop at the newest release that actually ships an amd64 .deb.
+                if _pick_amd64_deb(urls):
+                    return urls
+        if urls:
+            return urls
+    html_url = f"https://github.com/{repo}/releases/"
+    raw = _http_get_bytes(html_url)
+    if not raw:
+        return []
+    html = raw.decode("utf-8", errors="replace")
+    links = re.findall(r'href="([^"]+\.deb)"', html)
+    return [link if link.startswith("http") else f"https://github.com{link}" for link in links]
+
+
 def acquire_github_releases(ghreleases: Sequence[str], work_dir: Path, dry_run: bool = False) -> List[str]:
-    """Fetch matching x86_64/amd64 `.deb` assets from GitHub release HTML pages."""
+    """Download the newest amd64/x86_64 `.deb` asset of each `owner/repo` in `ghreleases`."""
     fetched: List[str] = []
     for repo in ghreleases:
-        url = f"https://github.com/{repo}/releases/"
-        raw = _http_get_bytes(url)
-        if not raw:
-            log.warning("Could not fetch GitHub releases page: %s", url)
-            continue
-        html = raw.decode("utf-8", errors="replace")
-        deb_links = re.findall(r'href="([^"]+\.deb)"', html)
-        chosen = None
-        for token in ("x86_64", "amd64", "x64", "linux64"):
-            for link in deb_links:
-                if token in link:
-                    chosen = link
-                    break
-            if chosen:
-                break
+        chosen = _pick_amd64_deb(_github_release_deb_urls(repo))
         if not chosen:
-            log.warning("No matching amd64/x86_64 .deb found on %s", url)
+            log.warning("No matching amd64/x86_64 .deb found in GitHub releases of %s", repo)
             continue
-        full_url = chosen if chosen.startswith("http") else f"https://github.com{chosen}"
         fname = Path(chosen).name
         dest = work_dir / fname
-        if not dest.is_file() and not dry_run:
-            log.info("Downloading GitHub release asset: %s", full_url)
-            download_file(full_url, dest)
+        if dest.is_file():
+            log.debug("GitHub release asset already cached: %s", fname)
+        elif dry_run:
+            log.info("[dry-run] WOULD DOWNLOAD GitHub release asset: %s", chosen)
+        else:
+            log.info("Downloading GitHub release asset: %s", chosen)
+            download_file(chosen, dest)
         fetched.append(fname)
     return fetched
 
@@ -515,7 +579,7 @@ def acquire_recipe_debs(
     for item in debs:
         deb_name = Path(item).name
         dest = work_dir / deb_name
-        if item.startswith(("http://", "https://", "ftp://")):
+        if item.startswith(REMOTE_URL_PREFIXES):
             if not dest.is_file():
                 if dry_run:
                     log.info("[dry-run] WOULD DOWNLOAD deb: %s", item)
@@ -541,9 +605,13 @@ def acquire_recipe_debs(
 
 
 def build_sources_list(recipe: Recipe) -> List[str]:
-    """Expand Ubuntu PPAs (`ingredients.ppas`) and raw `ingredients.sources` into `deb ...` lines."""
+    """Expand Ubuntu PPAs (`ingredients.ppas`) and raw `ingredients.sources` into `deb ...` lines.
+
+    PPAs are served over HTTPS from `ppa.launchpadcontent.net`, Launchpad's canonical
+    PPA host since 2022 (the legacy `http://ppa.launchpad.net` name is plain HTTP).
+    """
     sources: List[str] = []
     for ppa in recipe.ingredients.ppas:
-        sources.append(f"deb http://ppa.launchpad.net/{ppa}/ubuntu/ {recipe.ingredients.dist} main")
+        sources.append(f"deb https://ppa.launchpadcontent.net/{ppa}/ubuntu/ {recipe.ingredients.dist} main")
     sources.extend(recipe.ingredients.sources)
     return sources

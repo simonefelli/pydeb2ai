@@ -1,7 +1,14 @@
-"""Version/glibc detection and Type 2 AppImage packaging via appimagetool."""
+"""Version/glibc detection and Type 2 AppImage packaging.
+
+Two backends share the same pre/post steps (glibc scan + `.glibcX.Y` version tag,
+TTY progress streaming, output placement):
+  - `appimagetool`: SquashFS + AppImage/type2-runtime (default)
+  - `uruntime`: DwarFS via VHSgunzo/uruntime (`--runtime uruntime` / `--dwarfs`)
+"""
 
 import errno
 import logging
+import mmap
 import os
 from pathlib import Path
 import re
@@ -26,6 +33,7 @@ from .debver import version_sort_key
 
 log = logging.getLogger("pydeb2ai.packager")
 
+# Versioned glibc symbol references embedded in ELF `.gnu.version_r` string tables.
 _GLIBC_RE = re.compile(rb"GLIBC_(2\.[0-9]+(?:\.[0-9]+)?)")
 _HOST_GLIBC_RE = re.compile(r"\b(2\.[0-9]+(?:\.[0-9]+)?)\b")
 _SO_RE = re.compile(r"\.so(?:\.|$)")
@@ -34,7 +42,12 @@ _PROGRESS_RE = re.compile(r"(?:\[=+[-\\|/]\s*\]\s*\d+/\d+\s+\d+%|\b\d+%\s*\[|cre
 
 
 def extract_version_from_deb_name(deb_name: str) -> str:
-    """Extract clean AppImage version string from a .deb filename."""
+    """Extract clean AppImage version string from a .deb filename.
+
+    `qgis_1%3a3.44.16+18trixie-1_amd64.deb` -> `3.44.16+18trixie`: drops the
+    URL-encoded epoch, the Debian revision, `~` pre-release/backport suffixes
+    and `+dfsg`/`.dfsg` repack markers.
+    """
     parts = deb_name.split("_")
     ver = parts[1] if len(parts) >= 2 else deb_name
     ver = ver.split("~", 1)[0]
@@ -45,7 +58,11 @@ def extract_version_from_deb_name(deb_name: str) -> str:
 
 
 def detect_version(work_dir: Path, lowerapp: str, active_debs: Sequence[str]) -> str:
-    """Determine application version from VERSION file, active_debs, or cached .debs."""
+    """Determine application version from VERSION file, active_debs, or cached .debs.
+
+    Priority: `<work_dir>/VERSION` (written by recipe scripts) > the last active
+    `<lowerapp>_*.deb` of this build > the highest-versioned cached `<lowerapp>_*.deb`.
+    """
     ver_file = work_dir / "VERSION"
     if ver_file.is_file():
         return ver_file.read_text(encoding="utf-8", errors="replace").strip()
@@ -71,25 +88,33 @@ def detect_version(work_dir: Path, lowerapp: str, active_debs: Sequence[str]) ->
 
 
 def detect_glibc_needed(appdir: Path) -> str:
-    """Scan ELF libraries and executables in AppDir for highest required GLIBC_2.x symbol."""
+    """Scan ELF libraries and executables in AppDir for highest required GLIBC_2.x symbol.
+
+    Files are memory-mapped instead of read into RAM: AppDirs routinely contain
+    100+ MB libraries (QtWebEngine, LLVM), and mmap lets the regex scan pages
+    lazily without copying them into the Python heap.
+    """
     versions = set()
     for p in appdir.rglob("*"):
         if not p.is_file() or p.is_symlink():
             continue
+        try:
+            st = p.stat()
+        except OSError:
+            continue
         is_so = bool(_SO_RE.search(p.name))
-        is_exec = bool(p.stat().st_mode & 0o111)
-        if not (is_so or is_exec):
+        is_exec = bool(st.st_mode & 0o111)
+        if not (is_so or is_exec) or st.st_size < 4:
             continue
         try:
             with open(p, "rb") as f:
-                head = f.read(4)
-                if head != b"\x7fELF":
+                if f.read(4) != b"\x7fELF":
                     continue
-                data = head + f.read()
-        except OSError:
+                with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                    for m in _GLIBC_RE.finditer(data):
+                        versions.add(m.group(1).decode("ascii"))
+        except (OSError, ValueError):
             continue
-        for m in _GLIBC_RE.finditer(data):
-            versions.add(m.group(1).decode("ascii"))
 
     if not versions:
         return ""
@@ -126,6 +151,35 @@ def warn_if_glibc_mismatch(
     return False
 
 
+def _versioned_label(
+    appdir: Path, version: str, host_glibc: str, bundle_libc: bool, env: Dict[str, str]
+) -> str:
+    """Scan the AppDir's glibc needs, warn on host mismatch, and return the version label.
+
+    The label is `<version>.glibc<X.Y>` (pkg2appimage convention, so users can tell
+    which hosts can run the AppImage) unless `NO_GLIBC_VERSION` is set in the env.
+    """
+    glibc_ver = detect_glibc_needed(appdir)
+    warn_if_glibc_mismatch(glibc_ver, host_glibc, bundle_libc)
+    if "NO_GLIBC_VERSION" in env or not glibc_ver:
+        return version
+    return f"{version}.glibc{glibc_ver}"
+
+
+def _raise_tool_failure(tag: str, rc: int, raw_output: str) -> None:
+    """Log the full (unfiltered) packaging tool output at ERROR level and raise."""
+    for line in raw_output.replace("\r\n", "\n").splitlines():
+        if line.strip():
+            log.error("[%s] %s", tag, line.rstrip())
+    raise RuntimeError(f"{tag} failed with exit code {rc}")
+
+
+def _log_tool_output(tag: str, raw_output: str) -> None:
+    """Log successful packaging output at DEBUG level with progress/TUI noise removed."""
+    for line in _filter_appimagetool_debug_lines(raw_output):
+        log.debug("[%s] %s", tag, line)
+
+
 def ensure_appimagetool(work_dir: Path, system_arch: str, cache_dir: Path) -> Path:
     """Return path to executable appimagetool (PATH -> work_dir -> cache_dir -> download)."""
     in_path = shutil.which("appimagetool")
@@ -149,7 +203,13 @@ def ensure_appimagetool(work_dir: Path, system_arch: str, cache_dir: Path) -> Pa
 
 
 def _in_docker() -> bool:
-    """Return True when running inside a Docker/container environment without FUSE."""
+    """Return True when running inside a Docker/Podman container (usually without FUSE).
+
+    appimagetool is itself an AppImage, so it needs FUSE unless told to extract
+    itself first (`APPIMAGE_EXTRACT_AND_RUN=1`).
+    """
+    if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+        return True
     cg = Path("/proc/1/cgroup")
     if cg.is_file():
         try:
@@ -401,14 +461,7 @@ def build_uruntime_dwarfs_appimage(
     """Package appdir into a DwarFS AppImage using VHSgunzo/uruntime."""
     builder, lite_header = ensure_uruntime_tools(work_dir, system_arch, cache_dir)
     env = os.environ.copy()
-
-    glibc_ver = detect_glibc_needed(appdir)
-    warn_if_glibc_mismatch(glibc_ver, host_glibc, bundle_libc)
-
-    if "NO_GLIBC_VERSION" in env:
-        version_expanded = version
-    else:
-        version_expanded = f"{version}.glibc{glibc_ver}" if glibc_ver else version
+    version_expanded = _versioned_label(appdir, version, host_glibc, bundle_libc, env)
 
     app_name = _extract_desktop_app_name(appdir)
     default_name = f"{app_name}-{version_expanded}-{system_arch}.AppImage"
@@ -436,16 +489,14 @@ def build_uruntime_dwarfs_appimage(
         "-S20",
         "-B9",
     ]
+    # `--appimage-mkdwarfs` arguments: deterministic owner/group/timestamps for
+    # reproducible images, the lightweight runtime header, and zstd level 19 with
+    # 1 MiB blocks (-S20); -B9 lets segment matching look back over the previous
+    # 9 blocks, so duplicated data across neighbouring files compresses away.
     rc, raw_output = _run_appimagetool(cmd, cwd=work_dir, env=env)
     if rc != 0:
-        if raw_output.strip():
-            for line in raw_output.replace("\r\n", "\n").splitlines():
-                if line.strip():
-                    log.error("[uruntime] %s", line.rstrip())
-        raise RuntimeError(f"uruntime --appimage-mkdwarfs failed with exit code {rc}")
-    if raw_output.strip():
-        for line in _filter_appimagetool_debug_lines(raw_output):
-            log.debug("[uruntime] %s", line)
+        _raise_tool_failure("uruntime --appimage-mkdwarfs", rc, raw_output)
+    _log_tool_output("uruntime", raw_output)
 
     os.chmod(tmp_artifact, 0o755)
 
@@ -475,6 +526,19 @@ def build_uruntime_dwarfs_appimage(
     shutil.move(str(tmp_artifact), str(dest))
     log.info("Output: %s (%s)", dest, _human_size(dest.stat().st_size))
     return [dest]
+
+
+def _artifact_stamp(path: Path) -> Tuple[int, int]:
+    """Return a (mtime_ns, size) fingerprint used to tell fresh artifacts from stale ones."""
+    st = path.stat()
+    return st.st_mtime_ns, st.st_size
+
+
+def _artifact_snapshot(work_dir: Path) -> Dict[str, Tuple[int, int]]:
+    """Fingerprint every `*.AppImage*` file currently in `work_dir`."""
+    if not work_dir.is_dir():
+        return {}
+    return {p.name: _artifact_stamp(p) for p in work_dir.glob("*.AppImage*") if p.is_file()}
 
 
 def build_type2_appimage(
@@ -509,14 +573,9 @@ def build_type2_appimage(
     if _in_docker() or not Path("/dev/fuse").exists():
         env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
 
-    glibc_ver = detect_glibc_needed(appdir)
-    warn_if_glibc_mismatch(glibc_ver, host_glibc, bundle_libc)
+    version_expanded = _versioned_label(appdir, version, host_glibc, bundle_libc, env)
 
-    if "NO_GLIBC_VERSION" in env:
-        version_expanded = version
-    else:
-        version_expanded = f"{version}.glibc{glibc_ver}" if glibc_ver else version
-
+    # appimagetool reads VERSION from the environment to build the output file name.
     env["VERSION"] = version_expanded
     env["OWD"] = str(work_dir)
     log.info("Packaging AppImage (VERSION=%s)...", version_expanded)
@@ -526,22 +585,22 @@ def build_type2_appimage(
         cmd.extend(["-u", updateinformation])
     cmd.extend(["-n", "-v", str(appdir)])
 
+    # Snapshot pre-existing artifacts so leftovers from an earlier (possibly failed)
+    # build in work_dir are never moved to the output as if this run produced them.
+    before = _artifact_snapshot(work_dir)
     rc, raw_output = _run_appimagetool(cmd, cwd=work_dir, env=env)
     if rc != 0:
-        if raw_output.strip():
-            for line in raw_output.replace("\r\n", "\n").splitlines():
-                if line.strip():
-                    log.error("[appimagetool] %s", line.rstrip())
-        raise RuntimeError(f"appimagetool failed with exit code {rc}")
-    if raw_output.strip():
-        for line in _filter_appimagetool_debug_lines(raw_output):
-            log.debug("[appimagetool] %s", line)
+        _raise_tool_failure("appimagetool", rc, raw_output)
+    _log_tool_output("appimagetool", raw_output)
 
     target_dir = output_file.parent if output_file is not None else out_dir
     target_dir.mkdir(parents=True, exist_ok=True)
     moved: List[Path] = []
     for artifact in sorted(work_dir.glob("*.AppImage*")):
         if not artifact.is_file():
+            continue
+        if before.get(artifact.name) == _artifact_stamp(artifact):
+            log.debug("Ignoring stale artifact not produced by this build: %s", artifact.name)
             continue
         if output_file is not None:
             if artifact.name.endswith(".zsync"):

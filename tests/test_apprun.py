@@ -125,5 +125,83 @@ class TestAppRun(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
 
 
+def _write_exec(path: Path, text: str) -> None:
+    """Write an executable helper script for runtime AppRun/shim tests."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+
+
+class TestAppRunV1026(unittest.TestCase):
+    """v1.0.26: shared lib path, ld shims, union path hygiene, pixbuf cache cleanup."""
+
+    def test_bundled_lib_path_is_single_source_of_truth(self):
+        from pydeb2ai.apprun import BUNDLED_LIB_DIRS, bundled_lib_path
+        rel = bundled_lib_path("")
+        self.assertEqual(rel.split(":"), list(BUNDLED_LIB_DIRS))
+        self.assertIn(f'LIB_PATH="{bundled_lib_path("$HERE")}"', render_libc_apprun())
+        self.assertTrue(bundled_lib_path("$HERE", ["usr/lib/x/priv"]).endswith(":$HERE/usr/lib/x/priv"))
+
+    def test_render_ld_shim_runs_target_through_bundled_loader(self):
+        from pydeb2ai.apprun import render_ld_shim
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            # Fake loader: prints the arguments it was given instead of loading an ELF.
+            _write_exec(appdir / "lib64/ld-linux-x86-64.so.2", '#!/bin/sh\necho "LOADER_ARGS: $*"\n')
+            shim = appdir / "usr/bin/tool"
+            _write_exec(shim, render_ld_shim('$(cd "$SELF_DIR/../.." && pwd)', "$SELF_DIR/tool.bin",
+                                            ["usr/lib/priv"], argv0_expr="$0"))
+            res = subprocess.run([str(shim), "x"], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn(f"{appdir}/usr/lib/priv", res.stdout)
+            self.assertIn(f"--argv0 {shim} {appdir}/usr/bin/tool.bin x", res.stdout)
+
+            (appdir / "lib64/ld-linux-x86-64.so.2").unlink()
+            res = subprocess.run([str(shim)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 127)
+            self.assertIn("bundled ld-linux not found", res.stderr)
+
+    def test_union_apprun_leaves_no_empty_path_entries(self):
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            (appdir / "demo.desktop").write_text("[Desktop Entry]\nExec=showenv\n")
+            _write_exec(appdir / "usr/bin/showenv",
+                        '#!/bin/sh\nfor v in LD_LIBRARY_PATH QT_PLUGIN_PATH PERLLIB GSETTINGS_SCHEMA_DIR XDG_DATA_DIRS; do\n'
+                        '  eval "echo $v=\\$$v"\ndone\n')
+            _write_exec(appdir / "AppRun", render_union_apprun())
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+            res = subprocess.run([str(appdir / "AppRun")], capture_output=True, text=True, env=env)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            values = dict(line.split("=", 1) for line in res.stdout.splitlines())
+            for key in ("LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "PERLLIB", "GSETTINGS_SCHEMA_DIR"):
+                entries = values[key].split(":")
+                self.assertNotIn("", entries, f"{key} has an empty (cwd) entry: {values[key]!r}")
+            self.assertTrue(values["XDG_DATA_DIRS"].endswith(":/usr/local/share:/usr/share"))
+
+    def test_libc_apprun_rewrites_pixbuf_cache_and_removes_stale_copies(self):
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td) / "App.AppDir"
+            rt_dir = Path(td) / "run"
+            rt_dir.mkdir()
+            _write_exec(appdir / "lib64/ld-linux-x86-64.so.2",
+                        '#!/bin/sh\necho "PIXBUF=$GDK_PIXBUF_MODULE_FILE"\n')
+            _write_exec(appdir / "usr/bin/demo", "#!/bin/false\n")
+            (appdir / "demo.desktop").write_text("[Desktop Entry]\nExec=demo %F\n")
+            cache = appdir / "usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache"
+            cache.parent.mkdir(parents=True)
+            cache.write_text('"usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-png.so"\n')
+            # A copy left behind by a process that no longer exists (PID above pid_max).
+            stale = rt_dir / "appimage-pixbuf-loaders-2147483646.cache"
+            stale.write_text("old")
+            _write_exec(appdir / "AppRun", render_libc_apprun())
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "XDG_RUNTIME_DIR": str(rt_dir)}
+            res = subprocess.run([str(appdir / "AppRun")], capture_output=True, text=True, env=env)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(stale.exists())
+            pixbuf_file = Path(res.stdout.strip().split("=", 1)[1])
+            self.assertEqual(pixbuf_file.parent, rt_dir)
+            self.assertIn(f'"{appdir}/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0', pixbuf_file.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

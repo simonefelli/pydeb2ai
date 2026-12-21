@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.25`  
+**Version:** `1.0.26`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.25.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.26.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.25` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.26` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -128,7 +128,7 @@ pydeb2ai [OPTIONS] RECIPE
 
 > **Tip:** A complete, heavily commented starter template is included in **`examples/example.yml`**.
 
-`pydeb2ai` uses a strict, zero-dependency YAML parser that supports comments (`#`, while preserving `#fragment` inside URLs), multiline block scalars (`|`, `|-`, `>`), and legacy raw bash lines inside `script:` blocks.
+`pydeb2ai` uses a strict, zero-dependency YAML parser that supports comments (`#`, while preserving `#fragment` inside URLs), multiline block scalars (`|`, `|-`, `>`), one-line flow lists (`wrap_bins: [mpv, ffmpeg]`, `exclude: []`), double-quoted escapes (`\"`, `\\`, `\n`, `\t`), and legacy raw bash lines inside `script:` blocks. A mapping placed under a list key (e.g. `packages:` followed by `foo: bar`) is rejected with its line number.
 
 ### Top-Level Keys
 
@@ -137,10 +137,10 @@ pydeb2ai [OPTIONS] RECIPE
 | `app` | string *(required)* | — | Application name. Used for the build directory (`./<app>/`), AppDir (`./<app>/<app>.AppDir`), and default package name. |
 | `lowerapp` | string | `app.lower()` | Lowercase identifier used to match `.deb` version, `.desktop`, and icon files. |
 | `bundle_libc` | bool | `false` | Bundle target `libc6` / `ld-linux` and generate a loader-aware `AppRun`. |
-| `wrap_bins` | list | `[]` | Helper ELF binaries (bare name like `mpv`/`ffmpeg` or AppDir-relative path) to auto-wrap with a bundled `ld-linux --library-path` POSIX `/bin/sh` shim under `bundle_libc: true`. Skips symlinks and non-ELF scripts (such as custom arg-filtering wrappers). |
+| `wrap_bins` | list | `[]` | Helper ELF binaries (bare name like `mpv`/`ffmpeg` or AppDir-relative path) to auto-wrap with a bundled `ld-linux --library-path` POSIX `/bin/sh` shim under `bundle_libc: true` (ignored with a warning otherwise). Skips symlinks and non-ELF scripts (such as custom arg-filtering wrappers). Accepts `- item` lines or `[mpv, ffmpeg]`. |
 | `runtime` | string | `appimagetool` | Optional packaging backend: `appimagetool` (SquashFS, default) or `uruntime` (DwarFS via `VHSgunzo/uruntime`). Overridden by `--runtime` / `--dwarfs`. |
 | `output` | string | `""` | Default output file path or directory (overridden by CLI `-o` / `--output`). |
-| `env` | mapping | `{}` | Declarative environment variables exported in the generated POSIX `/bin/sh` `AppRun`. `$HERE` is expanded at runtime to the mounted AppDir path. |
+| `env` | mapping | `{}` | Declarative environment variables exported in the generated POSIX `/bin/sh` `AppRun`. `$HERE` is expanded at runtime to the mounted AppDir path. Keys must be valid shell names (`[A-Za-z_][A-Za-z0-9_]*`). |
 | `ingredients` | mapping | `{}` | Package sources, target packages, local `.deb`s, exclusions, and overrides. |
 | `script` | list of strings/blocks | `[]` | Shell commands executed inside `<app>.AppDir` via `bash -ex` **after** `.deb` extraction and `AppRun` generation, **before** `.desktop` validation and library blacklisting. |
 | `post_script` | list of strings/blocks | `[]` | Shell commands executed inside `<app>.AppDir` via `bash -ex` **after** library blacklisting and `.DirIcon` setup, immediately before `appimagetool`. |
@@ -157,11 +157,11 @@ pydeb2ai [OPTIONS] RECIPE
 | :--- | :--- | :--- |
 | `dist` | string | Debian/Ubuntu suite name (e.g. `trixie`, `forky`). Required whenever resolving dependencies from APT repositories. |
 | `sources` | list | Standard APT `deb` lines (e.g. `deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware`). `[signed-by=...]` brackets are accepted and ignored. |
-| `ppas` | list | Launchpad PPA shorthand (`user/ppa`), expanded automatically to `deb http://ppa.launchpad.net/...`. |
+| `ppas` | list | Launchpad PPA shorthand (`user/ppa`), expanded automatically to `deb https://ppa.launchpadcontent.net/...` (Launchpad's HTTPS PPA host). |
 | `packages` | list | Root packages to resolve and bundle (supports `pkg=exact_version`). Defaults to `[lowerapp]` if omitted. |
 | `package` | string | Single-package alternative to `packages:`. |
 | `debs` | list | Local `.deb` file paths (relative to current directory or absolute) or direct HTTP/HTTPS `.deb` URLs. Indexed automatically so their `Depends:` are resolved from `sources:`. |
-| `ghreleases` | list | GitHub `owner/repo` slugs to fetch matching `amd64`/`x86_64` `.deb` release assets. |
+| `ghreleases` | list | GitHub `owner/repo` slugs to fetch the newest matching `amd64`/`x86_64` `.deb` release asset (via the GitHub REST API, falling back to scraping the releases page when the API is rate-limited). |
 | `exclude` | list | Additional Debian package names to skip during dependency resolution (e.g. `mesa-libgallium`, `gnupg`, `procps`). |
 | `include_debs` | list | Debian packages normally blocked by `data/excludedeblist` that you explicitly want bundled (e.g. `libstdc++6`, `python3`, `libfontconfig1`). |
 | `include_libs` | list | Shared library filenames normally stripped by `data/excludelist` that you explicitly want kept (e.g. `libstdc++.so.6`, `libharfbuzz.so.0`, `libfreetype.so.6`). |
@@ -262,12 +262,12 @@ Once your host itself is upgraded to **stable Debian Forky**, the host already p
 
 `pydeb2ai` automatically handles several notoriously tricky Debian packaging details so recipes stay concise:
 
-* **Private Library Directory Detection (`apprun.py`):** Scans immediate subdirectories of `usr/lib*` and `lib*` multiarch bases for package-private shared libraries (`lib*.so*`, such as `usr/lib/x86_64-linux-gnu/font-manager`), ignoring standard multiarch dirs and plugin directories (`gstreamer-1.0`, `gio`, `gdk-pixbuf-2.0`, `qt6`, `sane`, `python3.*`, etc.), and appends them to `LIB_PATH` / `LD_LIBRARY_PATH`.
+* **Private Library Directory Detection (`apprun.py`):** Scans immediate subdirectories of `usr/lib*` and `lib*` multiarch bases for package-private shared libraries (`lib*.so*`, such as `usr/lib/x86_64-linux-gnu/font-manager`), ignoring standard multiarch dirs and plugin directories (`gstreamer-1.0`, `gio`, `gdk-pixbuf-2.0`, `qt6`, `sane`, `python3.*`, etc.), and appends them to `LIB_PATH` / `LD_LIBRARY_PATH`. Since v1.0.26 the same directories are also added to every `bundle_libc` helper shim (`python3`, `QtWebEngineProcess`, glycin `bwrap`, `wrap_bins:`), which all share one search path (`BUNDLED_LIB_DIRS`) and exit with a clear error (code 127) if the bundled `ld-linux` is missing.
 * **Declarative Helper-Binary Wrapping (`wrap_bins:` under `bundle_libc: true`):** Moves each listed ELF binary to `<name>.bin` and creates an executable POSIX `/bin/sh` wrapper invoking the bundled `ld-linux` with `--library-path` (including detected private library dirs) and `--argv0 "$0"`. Already-wrapped or custom shell wrappers created in `script:` are safely skipped.
 * **`glycin` `bwrap` Shim (`bundle_libc: true`):** When `usr/libexec/glycin-loaders/` is present (modern GTK 3/4 / `gdk-pixbuf`), installs a `/bin/sh` shim at `usr/bin/bwrap` that launches the bundled glycin loader directly through the bundled `ld-linux`.
 * **`python3` `--argv0` Shim (`bundle_libc: true`):** Renames the bundled `usr/bin/python3.<minor>` to `usr/bin/python3.bin` and wraps `usr/bin/python3` with `$LOADER --library-path "$LIB_PATH" --argv0 "$HERE/usr/bin/python3"` so `sys.executable` and `multiprocessing.spawn` work inside the AppImage.
 * **`QtWebEngineProcess` Shim (`bundle_libc: true`):** Scans `usr/lib/**/QtWebEngineProcess` (Qt5 and Qt6), moves it to `QtWebEngineProcess.bin`, and wraps it with a bundled `ld-linux` `/bin/sh` shim so child WebEngine render processes don't crash on the host's older glibc.
-* **Relocatable `gdk-pixbuf` Cache:** Runs `gdk-pixbuf-query-loaders` (via bundled `ld-linux` when `bundle_libc: true`) to produce a relative `loaders.cache`, which `AppRun` rewrites into `${XDG_RUNTIME_DIR:-/tmp}` at launch.
+* **Relocatable `gdk-pixbuf` Cache:** Runs `gdk-pixbuf-query-loaders` (via bundled `ld-linux` when `bundle_libc: true`) to produce a relative `loaders.cache`, which `AppRun` rewrites into `${XDG_RUNTIME_DIR:-/tmp}/appimage-pixbuf-loaders-<PID>.cache` at launch. Copies whose PID is no longer running are removed on the next launch, so they no longer pile up.
 
 ---
 
@@ -452,8 +452,8 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
 All tests use Python's built-in `unittest` module and verify:
-* YAML parsing, inline comments, multiline block scalars, schema validation, and `output:` key parsing (`tests/test_recipe.py`)
+* YAML parsing, inline comments, multiline block scalars, flow lists, double-quoted escapes, `env:` key validation, schema validation, and `output:` key parsing (`tests/test_recipe.py`)
 * Debian Policy §5.6.12 version comparison (`tests/test_debver.py`)
-* APT index parsing, virtual `Provides`, `excludedeblist` overrides, `--dry-run` local `.deb` indexing, and real `dpkg-deb` integration (`tests/test_apt.py`)
-* POSIX `/bin/sh` syntax validation (`sh -n`) for all `AppRun` templates, environment exports, and private library directory detection (`tests/test_apprun.py`)
-* `.desktop` normalization, library blacklisting, `.DirIcon` selection, ELF `GLIBC_2.x` scanning, permission normalization, and `QtWebEngineProcess` shim installation (`tests/test_appdir.py`)
+* APT index parsing, virtual `Provides`, `excludedeblist` overrides, `--dry-run` local `.deb` indexing, real `dpkg-deb` integration, GitHub release asset selection, and PPA source expansion (`tests/test_apt.py`)
+* POSIX `/bin/sh` syntax validation (`sh -n`) for all `AppRun` templates, environment exports, private library directory detection, and runtime execution of AppRun/shims against a fake `ld-linux` (no empty `LD_LIBRARY_PATH` entries, `loaders.cache` rewriting and cleanup) (`tests/test_apprun.py`)
+* `.desktop` normalization, library blacklisting, `.DirIcon` selection, exact hicolor icon size matching, ELF `GLIBC_2.x` scanning, permission normalization, `python3`/`QtWebEngineProcess`/`wrap_bins:` shims, the `ar`+`tar` extraction fallback, and stale-artifact handling during packaging (`tests/test_appdir.py`)
