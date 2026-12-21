@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.31`  
+**Version:** `1.0.32`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.31.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.32.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.31` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.32` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -208,7 +208,8 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
 4. **Extraction:** Runs `ingredients.post_script`, then extracts only the `active_debs` into `<app>.AppDir`.
 5. **Initial AppDir Setup:**
    * Copies hicolor icons and initial `<lowerapp>.png` icon.
-   * Detects private shared-library directories and writes `AppRun` (with `cd "$HERE/usr"` when `chdir_usr`, `binpatch` or `binpatch_files` is set).
+   * Relocates a bundled WebKitGTK (`webkitgtk-6.0`, `webkit2gtk-4.1`/`4.0`): release WebKit builds start their helper processes only from the compiled-in `/usr/lib/<triplet>/<webkit dir>`, so that one path is rewritten to the same-length `././/lib/...` inside the `libwebkit*gtk` libraries. AppRun then always runs `cd "$HERE/usr"` and sets `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`, because WebKit's `bwrap` sandbox cannot see the AppImage mount (an `env:` value wins). Book or web content is then not isolated from the user's session.
+   * Detects private shared-library directories and writes `AppRun` (with `cd "$HERE/usr"` when `chdir_usr`, `binpatch` or `binpatch_files` is set, or WebKitGTK is bundled).
    * Copies matching `*<lowerapp>.desktop` files to AppDir root.
    * Writes `usr/bin/qt.conf` (if Qt4/Qt5 is bundled). Legacy `pulseaudio` aux dirs are flattened *before* `AppRun` is written (keeping `gstreamer-1.0/` plugins isolated), so `AppRun`'s library path never lists removed directories.
    * Applies `prune_docs: true` and `binpatch_files:` (declarative replacements for the usual first lines of `script:`).
@@ -217,7 +218,7 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
 8. **Caches & Automatic Shims:**
    * Compiles GLib schemas (`glib-compile-schemas`) and MIME DB (`update-mime-database`).
    * Generates relocatable `gdk-pixbuf` `loaders.cache`.
-   * Under `bundle_libc: true`, installs shims for `glycin` (`usr/bin/bwrap`), `python3` (`--argv0`), `QtWebEngineProcess` and GStreamer's `gst-plugin-scanner` when present.
+   * Under `bundle_libc: true`, installs shims for `glycin` (`usr/bin/bwrap`), `python3` (`--argv0`), `QtWebEngineProcess`, GStreamer's `gst-plugin-scanner` and WebKitGTK's `WebKitWebProcess`/`WebKitNetworkProcess`/`WebKitGPUProcess` when present.
 9. **Version Detection & Library Pruning:**
    * Detects app version from `VERSION` file or `<lowerapp>_*.deb`.
    * Applies optional `binpatch` / `union`.
@@ -237,8 +238,9 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
   ```sh
   exec "$LOADER" --library-path "$LIB_PATH" "$TARGET_BIN" $BIN_ARGS "$@"
   ```
-* Automatically exports `GCONV_PATH`, `GSETTINGS_SCHEMA_DIR`, relocatable `GDK_PIXBUF_MODULE_FILE`, `PYTHONHOME`/`PYTHONPATH`/`PYTHONDONTWRITEBYTECODE=1`, `GI_TYPELIB_PATH`, and `LIBHEIF_PLUGIN_PATH`.
-* Detects `#!` script entrypoints (such as Python CLI/GUI launchers) and runs them through the bundled interpreter.
+* Automatically exports `GCONV_PATH`, `GSETTINGS_SCHEMA_DIR`, relocatable `GDK_PIXBUF_MODULE_FILE`, `PYTHONHOME`/`PYTHONPATH`/`PYTHONDONTWRITEBYTECODE=1`, `GI_TYPELIB_PATH`, and `LIBHEIF_PLUGIN_PATH`. `GI_TYPELIB_PATH` also lists private typelib dirs such as gjs's `usr/lib/<triplet>/gjs/girepository-1.0` (`GjsPrivate`), after the public ones.
+* Detects `#!` script entrypoints (Python, gjs, shell launchers) and runs them through the bundled interpreter, keeping the shebang's options (`#!/usr/bin/gjs -m`, `#!/usr/bin/env -S gjs -m`). An ELF interpreter such as `gjs` is started through the bundled `ld-linux`; a shim such as the bundled `python3` is run directly.
+* `--draft` also scans script launchers in `usr/bin/` for hardcoded `/usr/share` / `/usr/lib` paths (including a bare `'/usr/share'` prefix, as in Foliate) and lists them in `binpatch_files:`. Patching a launcher's shebang is safe: AppRun picks the interpreter by its basename.
 
 ### Important Pairing Rules for `bundle_libc: true`
 * **C++ / Qt / Rust apps:** Add `libstdc++6` to `include_debs` and `libstdc++.so.6`, `libgcc_s.so.1`, `libharfbuzz.so.0` to `include_libs` so the newer GCC runtime matches the bundled glibc.

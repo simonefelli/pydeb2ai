@@ -1,0 +1,52 @@
+# Foliate 3.3.0 (GTK4 + libadwaita + WebKitGTK 6.0, gjs launcher) from Ubuntu 26.04
+# "resolute", run on Debian trixie with bundle_libc. Verified 2026-12-21: opens and
+# renders EPUBs, table of contents and page turning work.
+#
+# Written by `pydeb2ai --draft foliate --dist resolute` with no manual edits. The core
+# handles the rest: the gjs `-m` shebang, gjs's private typelib dir, and the bundled
+# WebKitGTK (helper dir relocation, helper wrapping, sandbox off).
+
+app: foliate
+bundle_libc: true
+prune_docs: true
+# Relocate hardcoded /usr paths in the gjs launcher (bundled libc untouched)
+binpatch_files:
+  - usr/bin/foliate
+
+ingredients:
+  dist: resolute
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu resolute main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu resolute-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu resolute-security main restricted universe multiverse
+  packages:
+    - foliate
+    - libgtk-4-common
+    - glib-networking
+    - librsvg2-common
+    - python3
+    - python3-minimal
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+  include_debs:
+    - glib-networking
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+    - libstdc++6
+    - libpango-1.0-0
+    - libpangocairo-1.0-0
+    - libpangoft2-1.0-0
+    - libfontconfig1
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+    - libfontconfig.so.1
+    - libwayland-client.so.0
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - procps
+    - systemd
+    - dbus-user-session

@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 32)
+        self.assertEqual(len(ymls), 33)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -319,6 +319,22 @@ class TestVerifiedKateResolute(unittest.TestCase):
         self.assertIn("sonnet6-plugins", recipe.ingredients.packages)
         self.assertEqual(recipe.binpatch_files, ["usr/bin/kate"])
         self.assertEqual(recipe.script, [])
+
+
+class TestVerifiedFoliateResolute(unittest.TestCase):
+    """v1.0.32: Foliate-resolute is the unedited --draft (gjs + WebKitGTK handled by the core)."""
+
+    def test_recipe(self):
+        from pathlib import Path
+        path = Path(__file__).resolve().parent.parent / "verified_yml/resolute_on_trixy/Foliate-resolute.yml"
+        recipe = load_recipe_text(path.read_text(encoding="utf-8"))
+        self.assertTrue(recipe.bundle_libc)
+        self.assertEqual(recipe.ingredients.dist, "resolute")
+        self.assertIn("foliate", recipe.ingredients.packages)
+        self.assertEqual(recipe.binpatch_files, ["usr/bin/foliate"])
+        # No hand-written workarounds: WebKit and gjs handling live in the core.
+        self.assertEqual(recipe.script, [])
+        self.assertEqual(recipe.wrap_bins, [])
 
 
 if __name__ == "__main__":
