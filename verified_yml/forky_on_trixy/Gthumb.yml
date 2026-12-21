@@ -1,5 +1,8 @@
 app: gthumb
 bundle_libc: true
+binpatch_files:
+  - usr/bin/gthumb
+  - usr/lib/x86_64-linux-gnu/gthumb/extensions/*.so
 
 ingredients:
   dist: forky
@@ -22,8 +25,5 @@ ingredients:
     - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
 
 script:
-  # Relocate hardcoded /usr paths inside gthumb and its extensions (without touching libc)
-  - sed -i -e 's|/usr|././|g' usr/bin/gthumb usr/lib/x86_64-linux-gnu/gthumb/extensions/*.so
-  # Add gthumb extensions dir to LIB_PATH and chdir into $HERE/usr so ././ resolves inside the AppDir
+  # Add the gthumb extensions dir to LIB_PATH (binpatch_files already makes AppRun cd into $HERE/usr)
   - sed -i -e 's|^LIB_PATH="\(.*\)"|LIB_PATH="\1:$HERE/usr/lib/x86_64-linux-gnu/gthumb/extensions"|' ./AppRun
-  - sed -i '/^EXEC_LINE=/i cd "$HERE/usr"' ./AppRun

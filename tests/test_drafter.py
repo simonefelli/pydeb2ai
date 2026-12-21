@@ -183,7 +183,7 @@ class TestDrafter(unittest.TestCase):
             self.assertEqual(len(insp.hardcoded_usr_paths), 3)
             self.assertEqual(insp.desktop_icons, ["hardinfo2"])
 
-            # Cross-release: emits selective sed + cd "$HERE/usr"
+            # Cross-release: emits targeted binpatch_files (implies AppRun cd "$HERE/usr")
             res_cross = draft_recipe_from_index(
                 index=idx,
                 package_name="hardinfo",
@@ -194,8 +194,13 @@ class TestDrafter(unittest.TestCase):
             )
             parsed_cross = load_recipe_text(res_cross.yaml_text)
             self.assertFalse(parsed_cross.binpatch)
-            self.assertTrue(any("usr/bin/hardinfo2 usr/lib/x86_64-linux-gnu/hardinfo2/modules/*.so" in s for s in parsed_cross.script))
-            self.assertTrue(any('cd "$HERE/usr"' in s for s in parsed_cross.script))
+            self.assertEqual(
+                parsed_cross.binpatch_files,
+                ["usr/bin/hardinfo2", "usr/lib/x86_64-linux-gnu/hardinfo2/modules/*.so"],
+            )
+            self.assertTrue(parsed_cross.effective_chdir_usr)
+            self.assertTrue(parsed_cross.prune_docs)
+            self.assertEqual(parsed_cross.script, [])
 
             # Native: sets binpatch: true
             res_native = draft_recipe_from_index(

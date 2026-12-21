@@ -1,5 +1,6 @@
 app: grsync
 binpatch: true
+prune_docs: true
 
 ingredients:
   dist: trixie
@@ -18,6 +19,3 @@ ingredients:
     - procps
     - systemd
     - dbus-user-session
-
-script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug

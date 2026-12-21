@@ -820,6 +820,70 @@ def install_wrap_bins_shims(
     return wrapped
 
 
+def _binpatch_bytes(data: bytes) -> bytes:
+    """Replace `/usr` with the same-length `././`, keeping `/usr/bin/env` shebangs intact."""
+    return data.replace(b"/usr", b"././").replace(b"././/bin/env", b"/usr/bin/env")
+
+
+# Documentation-only trees removed by `prune_docs: true` (never needed at runtime by
+# the verified recipes; apps whose built-in help lives in usr/share/doc, such as
+# htmldoc, must leave prune_docs off and prune selectively in `script:`).
+PRUNE_DOC_DIRS = (
+    "usr/share/doc",
+    "usr/share/man",
+    "usr/share/info",
+    "usr/share/lintian",
+    "usr/share/bug",
+)
+
+
+def prune_doc_dirs(appdir: Path) -> List[str]:
+    """Delete `PRUNE_DOC_DIRS` from the AppDir and return the ones that existed."""
+    removed: List[str] = []
+    for rel in PRUNE_DOC_DIRS:
+        target = appdir / rel
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
+        else:
+            continue
+        removed.append(rel)
+    if removed:
+        log.info("prune_docs: removed %s", ", ".join(removed))
+    return removed
+
+
+def apply_binpatch_files(appdir: Path, patterns: Sequence[str]) -> int:
+    """Relocate `/usr` -> `././` in the AppDir files matched by `patterns` only.
+
+    The targeted alternative to global `binpatch: true`, safe under `bundle_libc: true`
+    because the bundled glibc is never touched. Patterns are AppDir-relative globs
+    (`usr/bin/gthumb`, `usr/lib/x86_64-linux-gnu/gthumb/extensions/*.so`). A pattern
+    matching nothing is an error so recipe typos cannot silently produce a broken app.
+    Returns the number of files modified.
+    """
+    count = 0
+    appdir_resolved = appdir.resolve()
+    for pattern in patterns:
+        rel = pattern.strip().lstrip("/")
+        matches = sorted(p for p in appdir.glob(rel) if p.is_file() and not p.is_symlink())
+        if not matches:
+            raise RuntimeError(f"binpatch_files: pattern matched no regular file in AppDir: {pattern}")
+        for p in matches:
+            if appdir_resolved not in p.resolve().parents:
+                raise RuntimeError(f"binpatch_files: refusing to patch outside AppDir: {p}")
+            data = p.read_bytes()
+            patched = _binpatch_bytes(data)
+            if patched != data:
+                p.write_bytes(patched)
+                count += 1
+                log.info("binpatch_files: relocated /usr -> ././ in %s", p.relative_to(appdir))
+            else:
+                log.debug("binpatch_files: no /usr strings in %s", p.relative_to(appdir))
+    return count
+
+
 def apply_binpatch(appdir: Path) -> int:
     """Replace /usr with ././ inside usr/ files (preserving /usr/bin/env).
 
@@ -840,7 +904,7 @@ def apply_binpatch(appdir: Path) -> int:
             continue
         data = p.read_bytes()
         if b"/usr" in data:
-            patched = data.replace(b"/usr", b"././").replace(b"././/bin/env", b"/usr/bin/env")
+            patched = _binpatch_bytes(data)
             if patched != data:
                 p.write_bytes(patched)
                 count += 1

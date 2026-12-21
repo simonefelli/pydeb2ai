@@ -99,7 +99,9 @@ script:
         self.assertTrue(recipe.bundle_libc)
         self.assertIn("QT_PLUGIN_PATH", recipe.env)
         self.assertIn("pdfarranger", recipe.ingredients.packages)
-        self.assertGreaterEqual(len(recipe.script), 3)
+        # Doc trimming moved from script: into prune_docs: in v1.0.27.
+        self.assertTrue(recipe.prune_docs)
+        self.assertGreaterEqual(len(recipe.script), 2)
         self.assertEqual(len(recipe.post_script), 1)
 
 
@@ -225,6 +227,47 @@ class TestRecipeParserV1026(unittest.TestCase):
     def test_smplayer_wrap_bins_comment_syntax_now_parses(self):
         # The Smplayer-forky recipe documents `wrap_bins: [mpv]`; it must yield ["mpv"].
         self.assertEqual(load_recipe_text("app: smplayer\nwrap_bins: [mpv]\n").wrap_bins, ["mpv"])
+
+
+class TestRecipeV1027(unittest.TestCase):
+    """v1.0.27: prune_docs / binpatch_files / chdir_usr keys and migrated recipes."""
+
+    def test_new_keys_parse_and_imply_chdir_usr(self):
+        r = load_recipe_text(
+            "app: demo\nbundle_libc: true\nprune_docs: true\n"
+            "binpatch_files: [usr/bin/demo, 'usr/lib/x86_64-linux-gnu/demo/*.so']\n"
+        )
+        self.assertTrue(r.prune_docs)
+        self.assertEqual(r.binpatch_files, ["usr/bin/demo", "usr/lib/x86_64-linux-gnu/demo/*.so"])
+        self.assertFalse(r.chdir_usr)
+        self.assertTrue(r.effective_chdir_usr)
+
+        plain = load_recipe_text("app: demo\n")
+        self.assertFalse(plain.prune_docs or plain.effective_chdir_usr)
+        self.assertTrue(load_recipe_text("app: demo\nchdir_usr: true\n").effective_chdir_usr)
+        self.assertTrue(load_recipe_text("app: demo\nbinpatch: true\n").effective_chdir_usr)
+
+    def test_binpatch_files_rejects_mapping(self):
+        with self.assertRaises(RecipeError):
+            load_recipe_text("app: demo\nbinpatch_files:\n  usr: bin\n")
+
+    def test_verified_recipes_use_declarative_keys(self):
+        from pathlib import Path
+        verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
+        for yml in sorted(verified_dir.rglob("*.yml")):
+            text = yml.read_text(encoding="utf-8")
+            self.assertNotIn("EXEC_LINE=/i cd", text, f"{yml.name}: use binpatch_files:/chdir_usr: instead")
+            self.assertNotIn(
+                "rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug",
+                text,
+                f"{yml.name}: use prune_docs: true instead",
+            )
+        smplayer = load_recipe_text((verified_dir / "forky_on_trixy/Smplayer-forky.yml").read_text())
+        self.assertEqual(smplayer.binpatch_files, ["usr/bin/smplayer"])
+        self.assertTrue(smplayer.prune_docs and smplayer.effective_chdir_usr)
+        # Htmldoc keeps usr/share/doc on purpose (its built-in help lives there).
+        htmldoc = load_recipe_text((verified_dir / "forky_on_trixy/Htmldoc.yml").read_text())
+        self.assertFalse(htmldoc.prune_docs)
 
 
 if __name__ == "__main__":

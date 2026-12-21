@@ -1,5 +1,9 @@
 app: uget
 bundle_libc: true
+prune_docs: true
+binpatch_files:
+  - usr/bin/uget-gtk
+  - usr/bin/uget-gtk-1to2
 
 ingredients:
   dist: forky
@@ -26,9 +30,3 @@ ingredients:
     - procps
     - systemd
     - dbus-user-session
-
-script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
-  # Relocate hardcoded /usr paths in app binaries/modules (without touching bundled libc)
-  - sed -i 's|/usr|././|g' usr/bin/uget-gtk usr/bin/uget-gtk-1to2
-  - sed -i '/^EXEC_LINE=/i cd "$HERE/usr"' ./AppRun

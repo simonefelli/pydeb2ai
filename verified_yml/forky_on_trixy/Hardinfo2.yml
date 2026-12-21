@@ -1,5 +1,9 @@
 app: hardinfo2
 bundle_libc: true
+prune_docs: true
+binpatch_files:
+  - usr/bin/hardinfo2
+  - usr/lib/x86_64-linux-gnu/hardinfo2/modules/*.so
 
 env:
   QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt5/plugins"
@@ -29,9 +33,3 @@ ingredients:
     - procps
     - systemd
     - dbus-user-session
-
-script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
-  # Relocate hardcoded /usr paths in hardinfo2 and its modules (without touching bundled libc)
-  - sed -i 's|/usr|././|g' usr/bin/hardinfo2 usr/lib/x86_64-linux-gnu/hardinfo2/modules/*.so
-  - sed -i '/^EXEC_LINE=/i cd "$HERE/usr"' ./AppRun

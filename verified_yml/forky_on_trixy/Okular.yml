@@ -1,5 +1,6 @@
 app: okular
 bundle_libc: true
+prune_docs: true
 
 env:
   QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"
@@ -41,6 +42,3 @@ ingredients:
     - dirmngr
     - pinentry-curses
     - procps
-
-script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug

@@ -1,4 +1,5 @@
 app: gnome-disk-utility
+prune_docs: true
 
 ingredients:
   dist: trixie
@@ -23,6 +24,5 @@ ingredients:
     - procps
 
 script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
   - cp usr/share/applications/org.gnome.DiskUtility.desktop .
   - cp usr/share/icons/hicolor/scalable/apps/org.gnome.DiskUtility.svg . || true

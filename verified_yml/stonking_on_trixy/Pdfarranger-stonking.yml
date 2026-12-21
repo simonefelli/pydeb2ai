@@ -1,5 +1,6 @@
 app: pdfarranger
 bundle_libc: true
+prune_docs: true
 
 ingredients:
   dist: stonking
@@ -46,6 +47,5 @@ ingredients:
     - user-session-migration
 
 script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug
   - rm -rf usr/lib/python3.*/test usr/lib/python3.*/idlelib usr/lib/python3.*/tkinter usr/lib/python3.*/turtledemo usr/lib/python3.*/ensurepip usr/lib/python3.*/pydoc_data
   - rm -rf usr/share/icons/Adwaita/cursors

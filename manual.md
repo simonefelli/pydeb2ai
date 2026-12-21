@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.26`  
+**Version:** `1.0.27`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.26.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.27.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.26` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.27` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -146,7 +146,10 @@ pydeb2ai [OPTIONS] RECIPE
 | `post_script` | list of strings/blocks | `[]` | Shell commands executed inside `<app>.AppDir` via `bash -ex` **after** library blacklisting and `.DirIcon` setup, immediately before `appimagetool`. |
 | `include_debs` | list | `[]` | Top-level alias for `ingredients.include_debs`. |
 | `include_libs` | list | `[]` | Top-level alias for `ingredients.include_libs`. |
-| `binpatch` | bool | `false` | Replaces `/usr` with `././` across all files under `usr/` (preserving `/usr/bin/env`). Use cautiously—prefer selective `sed` in `script:` under `bundle_libc: true` so bundled `libc` is untouched. |
+| `binpatch` | bool | `false` | Replaces `/usr` with `././` across all files under `usr/` (preserving `/usr/bin/env`) and makes AppRun `cd "$HERE/usr"`. Use cautiously—under `bundle_libc: true` use `binpatch_files:` instead so the bundled `libc` is untouched. |
+| `binpatch_files` | list | `[]` | Targeted `binpatch`: relocates `/usr` → `././` only in the listed AppDir-relative files/globs (e.g. `usr/bin/smplayer`, `usr/lib/x86_64-linux-gnu/gthumb/extensions/*.so`), right after extraction and before `script:`. Safe with `bundle_libc: true`. A pattern matching nothing fails the build. Implies `chdir_usr: true`. |
+| `chdir_usr` | bool | `false` | AppRun runs `cd "$HERE/usr"` before launching so `././share/...` paths resolve inside the AppDir. Relative arguments naming existing files (and a relative `APPIMAGE_DEBUG_LOG`) are made absolute first. Implied by `binpatch` and `binpatch_files`. |
+| `prune_docs` | bool | `false` | Deletes `usr/share/{doc,man,info,lintian,bug}` right after extraction, before `script:`. Leave off for apps whose built-in help lives in `usr/share/doc` (e.g. htmldoc). |
 | `union` | bool | `false` | Legacy `libunionpreload.so` mode (not recommended on glibc 2.41 / Debian Trixie). |
 | `updateinformation` | string | `""` | Passed to `appimagetool -u` for AppImageUpdate delta metadata. |
 | `enable_di` | bool | `false` | Legacy `pkg2appimage` compatibility flag. |
@@ -200,9 +203,10 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
 4. **Extraction:** Runs `ingredients.post_script`, then extracts only the `active_debs` into `<app>.AppDir`.
 5. **Initial AppDir Setup:**
    * Copies hicolor icons and initial `<lowerapp>.png` icon.
-   * Detects private shared-library directories and writes `AppRun`.
+   * Detects private shared-library directories and writes `AppRun` (with `cd "$HERE/usr"` when `chdir_usr`, `binpatch` or `binpatch_files` is set).
    * Copies matching `*<lowerapp>.desktop` files to AppDir root.
-   * Writes `usr/bin/qt.conf` (if Qt4/Qt5 is bundled) and flattens legacy `pulseaudio` aux dirs while keeping `gstreamer-1.0/` plugins isolated.
+   * Writes `usr/bin/qt.conf` (if Qt4/Qt5 is bundled). Legacy `pulseaudio` aux dirs are flattened *before* `AppRun` is written (keeping `gstreamer-1.0/` plugins isolated), so `AppRun`'s library path never lists removed directories.
+   * Applies `prune_docs: true` and `binpatch_files:` (declarative replacements for the usual first lines of `script:`).
 6. **Recipe `script:`:** Runs user commands with `cwd=<app>.AppDir`.
 7. **Desktop Normalization & Validation:** Strips CRLF, removes non-spec `Version=` lines (outside `1.0`–`1.5`), ensures trailing `;` on list keys, runs `desktop-file-validate`, and strips directory prefixes from `Exec=`.
 8. **Caches & Automatic Shims:**
@@ -235,6 +239,7 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
 * **C++ / Qt / Rust apps:** Add `libstdc++6` to `include_debs` and `libstdc++.so.6`, `libgcc_s.so.1`, `libharfbuzz.so.0` to `include_libs` so the newer GCC runtime matches the bundled glibc.
 * **GTK 3/4 / Pango / Fontconfig apps:** Add `libpango-1.0-0`, `libpangocairo-1.0-0`, `libpangoft2-1.0-0`, `libfontconfig1` to `include_debs` and their `.so` names (plus `libharfbuzz.so.0`, and optionally `libfreetype.so.6`) to `include_libs`.
 * **GPU drivers:** Always exclude `mesa-libgallium`, `libegl-mesa0`, and `libglx-mesa0` so the app uses the host's GPU driver stack rather than bundling hundreds of megabytes of mismatched Mesa drivers.
+* **Hardcoded `/usr` paths:** Never use global `binpatch: true` (it would rewrite the bundled glibc). List the app's own binaries/modules in `binpatch_files:` instead; this replaces the older `sed -i 's|/usr|././|g' ...` + `sed -i '/^EXEC_LINE=/i cd "$HERE/usr"' ./AppRun` script pair, which `--draft` no longer emits.
 
 ---
 
@@ -392,6 +397,7 @@ ingredients:
 ### C. Native Debian Trixie App with Local `.deb` (`Pdfbooklet.yml`)
 ```yaml
 app: pdfbooklet
+prune_docs: true
 
 env:
   PYTHONWARNINGS: ignore::SyntaxWarning
@@ -408,7 +414,6 @@ ingredients:
     - procps
 
 script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info
   - sed -i '1s|^#!.*python3|#!/usr/bin/env python3|' usr/bin/pdfbooklet
 ```
 

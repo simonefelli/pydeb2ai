@@ -1,5 +1,6 @@
 app: brasero
 binpatch: true
+prune_docs: true
 
 env:
   GST_PLUGIN_SYSTEM_PATH_1_0: "$HERE/usr/lib/x86_64-linux-gnu/gstreamer-1.0"
@@ -39,6 +40,3 @@ ingredients:
     - procps
     - systemd
     - dbus-user-session
-
-script:
-  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug

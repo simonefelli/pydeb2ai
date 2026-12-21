@@ -522,11 +522,24 @@ def draft_recipe_from_index(
     if inspection and inspection.desktop_icons:
         log.debug("Detected .desktop Icon= entries: %s", ", ".join(inspection.desktop_icons))
 
+    # Under bundle_libc, global binpatch would corrupt the bundled glibc, so relocate
+    # only the app's own binaries/modules (binpatch_files implies AppRun `cd $HERE/usr`).
+    relocation_targets: List[str] = []
+    if bundle_libc and inspection and inspection.hardcoded_usr_paths:
+        relocation_targets = _collapse_relocation_targets(inspection.hardcoded_usr_paths)
+
     lines.append(f"app: {target_pkg}")
     if bundle_libc:
         lines.append("bundle_libc: true")
     if needs_binpatch:
         lines.append("binpatch: true")
+    # Drop docs/man/info/lintian/bug trees (switch off if the app reads its help from usr/share/doc).
+    lines.append("prune_docs: true")
+    if relocation_targets:
+        lines.append("# Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)")
+        lines.append("binpatch_files:")
+        for target in relocation_targets:
+            lines.append(f"  - {target}")
 
     if env:
         lines.append("")
@@ -559,14 +572,6 @@ def draft_recipe_from_index(
         for pkg in exclude:
             lines.append(f"    - {pkg}")
 
-    lines.append("")
-    lines.append("script:")
-    lines.append("  - rm -rf usr/share/doc usr/share/man usr/share/info usr/share/lintian usr/share/bug")
-    if bundle_libc and inspection and inspection.hardcoded_usr_paths:
-        targets = _collapse_relocation_targets(inspection.hardcoded_usr_paths)
-        lines.append("  # Relocate hardcoded /usr paths in app binaries/modules (without touching bundled libc)")
-        lines.append(f"  - sed -i 's|/usr|././|g' {' '.join(targets)}")
-        lines.append("  - sed -i '/^EXEC_LINE=/i cd \"$HERE/usr\"' ./AppRun")
     lines.append("")
 
     yaml_text = "\n".join(lines)

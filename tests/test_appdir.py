@@ -627,5 +627,46 @@ class TestAppDirV1026(unittest.TestCase):
             self.assertTrue(any("bundle_libc is not enabled" in m for m in cm.output))
 
 
+class TestAppDirV1027(unittest.TestCase):
+    """v1.0.27: prune_doc_dirs() and targeted apply_binpatch_files()."""
+
+    def test_prune_doc_dirs(self):
+        from pydeb2ai.appdir import prune_doc_dirs
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            for rel in ("usr/share/doc/demo", "usr/share/man/man1", "usr/share/bug/demo"):
+                (appdir / rel).mkdir(parents=True)
+            (appdir / "usr/share/demo").mkdir(parents=True)
+            removed = prune_doc_dirs(appdir)
+            self.assertEqual(removed, ["usr/share/doc", "usr/share/man", "usr/share/bug"])
+            self.assertFalse((appdir / "usr/share/doc").exists())
+            self.assertTrue((appdir / "usr/share/demo").is_dir())
+            self.assertEqual(prune_doc_dirs(appdir), [])
+
+    def test_apply_binpatch_files_is_targeted(self):
+        from pydeb2ai.appdir import apply_binpatch_files
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            app = appdir / "usr/bin/demo"
+            mod_dir = appdir / "usr/lib/x86_64-linux-gnu/demo"
+            libc = appdir / "usr/lib/x86_64-linux-gnu/libc.so.6"
+            mod_dir.mkdir(parents=True)
+            app.parent.mkdir(parents=True)
+            app.write_bytes(b"\x7fELF /usr/share/demo #!/usr/bin/env")
+            (mod_dir / "a.so").write_bytes(b"/usr/lib/demo")
+            (mod_dir / "b.so").write_bytes(b"nothing here")
+            libc.write_bytes(b"/usr/lib/gconv")
+
+            count = apply_binpatch_files(appdir, ["usr/bin/demo", "/usr/lib/x86_64-linux-gnu/demo/*.so"])
+            self.assertEqual(count, 2)
+            self.assertEqual(app.read_bytes(), b"\x7fELF ././/share/demo #!/usr/bin/env")
+            self.assertEqual((mod_dir / "a.so").read_bytes(), b"././/lib/demo")
+            self.assertEqual(libc.read_bytes(), b"/usr/lib/gconv", "bundled libc must stay untouched")
+
+            with self.assertRaises(RuntimeError) as cm:
+                apply_binpatch_files(appdir, ["usr/bin/typo"])
+            self.assertIn("usr/bin/typo", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
