@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.27`  
+**Version:** `1.0.28`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.27.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.28.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.27` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.28` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -459,6 +459,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 All tests use Python's built-in `unittest` module and verify:
 * YAML parsing, inline comments, multiline block scalars, flow lists, double-quoted escapes, `env:` key validation, schema validation, and `output:` key parsing (`tests/test_recipe.py`)
 * Debian Policy §5.6.12 version comparison (`tests/test_debver.py`)
-* APT index parsing, virtual `Provides`, `excludedeblist` overrides, `--dry-run` local `.deb` indexing, real `dpkg-deb` integration, GitHub release asset selection, and PPA source expansion (`tests/test_apt.py`)
+* APT index parsing, virtual `Provides`, `excludedeblist` overrides, `--dry-run` local `.deb` indexing, real `dpkg-deb` integration, GitHub release asset selection, and PPA source expansion, plus offline `Packages.xz` -> `.gz` -> plain fallback (including corrupt downloads) and component/flat-repository URL expansion (`tests/test_apt.py`)
 * POSIX `/bin/sh` syntax validation (`sh -n`) for all `AppRun` templates, environment exports, private library directory detection, and runtime execution of AppRun/shims against a fake `ld-linux` (no empty `LD_LIBRARY_PATH` entries, `loaders.cache` rewriting and cleanup) (`tests/test_apprun.py`)
-* `.desktop` normalization, library blacklisting, `.DirIcon` selection, exact hicolor icon size matching, ELF `GLIBC_2.x` scanning, permission normalization, `python3`/`QtWebEngineProcess`/`wrap_bins:` shims, the `ar`+`tar` extraction fallback, and stale-artifact handling during packaging (`tests/test_appdir.py`)
+* `.desktop` normalization, library blacklisting, `.DirIcon` selection, exact hicolor icon size matching, ELF `GLIBC_2.x` scanning, permission normalization, `python3`/`QtWebEngineProcess`/`wrap_bins:` shims, the `ar`+`tar` extraction fallback, stale-artifact handling during packaging, runtime execution of the glycin `bwrap` shim, icon preference order, relocatable `loaders.cache` generation, `-o` output/`.zsync` naming, uruntime update-info embedding and tool-failure reporting (`tests/test_appdir.py`)
+* The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

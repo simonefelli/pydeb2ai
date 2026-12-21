@@ -152,7 +152,11 @@ def _setup_logging(logfile: Optional[Path], verbose: bool, stream=None) -> None:
     """Configure console (`INFO`/`DEBUG`) and optional file (`DEBUG`) logging handlers."""
     root_logger = logging.getLogger("pydeb2ai")
     root_logger.setLevel(logging.DEBUG)
-    root_logger.handlers.clear()
+    # Close (not just drop) handlers from a previous run in the same process, so the
+    # previous debug log file is flushed and its descriptor released.
+    for handler in list(root_logger.handlers):
+        root_logger.removeHandler(handler)
+        handler.close()
 
     console = logging.StreamHandler(stream if stream is not None else sys.stdout)
     console.setLevel(logging.DEBUG if verbose else logging.INFO)

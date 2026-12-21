@@ -205,5 +205,80 @@ class TestAptV1026(unittest.TestCase):
             self.assertIsNone(apt._http_get_bytes("https://example.invalid/Packages.xz"))
 
 
+class TestAptIndexFetchV1028(unittest.TestCase):
+    """v1.0.28: Packages index download fallbacks and source-line expansion (offline)."""
+
+    STANZA = "Package: demo\nVersion: 1.0-1\nFilename: pool/main/d/demo/demo_1.0-1_amd64.deb\nDepends: libc6\n\n"
+
+    def _fetch(self, responses, idx_dir="https://repo.example/dists/trixie/main/binary-amd64",
+               base_url="https://repo.example"):
+        """Run fetch_index_dir() against a URL -> bytes map; return (index, count, urls_tried)."""
+        from unittest import mock
+        from pydeb2ai import apt
+        tried = []
+
+        def fake_get(url, timeout=60):
+            tried.append(url)
+            return responses.get(url)
+
+        index = apt.AptIndex()
+        with mock.patch.object(apt, "_http_get_bytes", side_effect=fake_get):
+            count = index.fetch_index_dir(idx_dir, base_url)
+        return index, count, tried
+
+    def test_prefers_xz(self):
+        import lzma
+        idx = "https://repo.example/dists/trixie/main/binary-amd64"
+        index, count, tried = self._fetch({f"{idx}/Packages.xz": lzma.compress(self.STANZA.encode())})
+        self.assertEqual(count, 1)
+        self.assertEqual(tried, [f"{idx}/Packages.xz"])
+        entry, _ = index.select_best("demo")
+        self.assertEqual(entry.filename, "https://repo.example/pool/main/d/demo/demo_1.0-1_amd64.deb")
+
+    def test_falls_back_from_missing_or_corrupt_xz_to_gz_then_plain(self):
+        import gzip
+        idx = "https://repo.example/dists/trixie/main/binary-amd64"
+        # Corrupt .xz (e.g. an HTML error page served with 200) -> fall back to .gz.
+        _, count, tried = self._fetch({
+            f"{idx}/Packages.xz": b"<html>not xz</html>",
+            f"{idx}/Packages.gz": gzip.compress(self.STANZA.encode()),
+        })
+        self.assertEqual(count, 1)
+        self.assertEqual(tried, [f"{idx}/Packages.xz", f"{idx}/Packages.gz"])
+        # Only an uncompressed index available.
+        _, count, tried = self._fetch({f"{idx}/Packages": self.STANZA.encode()})
+        self.assertEqual(count, 1)
+        self.assertEqual(len(tried), 3)
+        # Nothing available at all -> 0 entries, no exception.
+        _, count, _ = self._fetch({})
+        self.assertEqual(count, 0)
+
+    def test_update_from_sources_builds_component_and_flat_repo_urls(self):
+        from unittest import mock
+        from pydeb2ai import apt
+        seen = []
+
+        def fake_fetch(self, idx_dir, base_url):
+            seen.append((idx_dir, base_url))
+            return 2
+
+        with mock.patch.object(apt.AptIndex, "fetch_index_dir", fake_fetch):
+            total = apt.AptIndex().update_from_sources(
+                [
+                    "deb [arch=amd64 signed-by=/k.gpg] https://deb.example/debian/ forky main contrib",
+                    "deb https://flat.example/repo/ /",
+                    "# deb https://ignored.example trixie main",
+                    "deb-src https://deb.example/debian forky main",
+                ],
+                deb_arch="arm64",
+            )
+        self.assertEqual(total, 6)
+        self.assertEqual(seen, [
+            ("https://deb.example/debian/dists/forky/main/binary-arm64", "https://deb.example/debian/"),
+            ("https://deb.example/debian/dists/forky/contrib/binary-arm64", "https://deb.example/debian/"),
+            ("https://flat.example/repo", "https://flat.example/repo/"),
+        ])
+
+
 if __name__ == "__main__":
     unittest.main()
