@@ -1,0 +1,97 @@
+# Blender 5.0.1 from Ubuntu 26.04 "resolute", run on Debian trixie.
+# Started from pydeb2ai --draft (v1.0.41 adds the Python modules Blender's scripts import
+# and no longer adds ROCm's libamdhip64); manual additions are commented below.
+# Sandbox-tested (software OpenGL, no GPU): GUI starts; Cycles (CPU), EEVEE and Workbench
+# renders, also with --gpu-backend vulkan; glTF/FBX/OBJ export, glTF import; H.264 video
+# through FFmpeg; numpy in the bundled Python 3.14.
+# Confirmed on the user's trixie machine (2026-12-22): viewport, EEVEE/Cycles renders on
+# OpenGL and Vulkan, FBX/glTF export, MP4 video. Needs pydeb2ai v1.0.41+: earlier bundles
+# had no usr/bin/python3.14, so Blender took `python` from PATH, and inside an activated
+# venv the bundled numpy was not found (FBX/glTF export failed).
+# Ubuntu ships no CUDA/OptiX/HIP kernels, so Cycles renders on the CPU only (as with the
+# native Ubuntu package). Known harmless: "Draco mesh compression is not available" on
+# glTF export (Ubuntu's package has no Draco library).
+
+app: blender
+bundle_libc: true
+prune_docs: true
+# Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)
+binpatch_files:
+  # has /usr/share/fonts, /usr/share/locale
+  - usr/bin/blender
+# GLib starts this by full path (the build report names it); give it the bundled loader.
+wrap_bins:
+  - usr/lib/x86_64-linux-gnu/glib-2.0/gio-launch-desktop
+
+# Blender ignores PYTHONHOME/PYTHONPATH (its embedded Python is isolated from the
+# environment), and under bundle_libc it finds no Python home next to its executable
+# (the bundled ld-linux): "ModuleNotFoundError: No module named 'encodings'".
+# BLENDER_SYSTEM_PYTHON is the home it uses instead; Debian's site.py then adds
+# usr/lib/python3/dist-packages (numpy & co.). BLENDER_SYSTEM_RESOURCES makes the
+# scripts/datafiles paths absolute (binpatched they are ././lib/blender, relative to
+# the working directory).
+env:
+  BLENDER_SYSTEM_PYTHON: "$HERE/usr"
+  BLENDER_SYSTEM_RESOURCES: "$HERE/usr/lib/blender"
+
+script:
+  - |
+    # Python 3.14 (PEP 649) keeps a class's annotations out of cls.__dict__, so
+    # bpy_extras.io_utils.orientation_helper replaced them with an empty dict and the
+    # FBX and BVH importers/exporters lost every option but the axes:
+    # "'ExportFBX' object has no attribute 'use_space_transform'". On 3.14 the
+    # class's own __annotations__ is already the dict to extend.
+    sed -i 's/^\( *\)if "__annotations__" not in cls.__dict__:$/\1if "__annotations__" not in cls.__dict__ and not hasattr(cls, "__annotate__"):/' \
+      usr/lib/blender/scripts/modules/bpy_extras/io_utils.py
+    grep -q 'hasattr(cls, "__annotate__")' usr/lib/blender/scripts/modules/bpy_extras/io_utils.py
+    # FBX import of a file with lights sets light.cycles.cast_shadow, which Blender 5.0
+    # no longer has: "'CyclesLightSettings' object has no attribute 'cast_shadow'".
+    sed -i 's/^\( *\)if hasattr(lamp, "cycles"):$/\1if hasattr(getattr(lamp, "cycles", None), "cast_shadow"):/' \
+      usr/lib/blender/scripts/addons_core/io_scene_fbx/import_fbx.py
+    grep -q 'hasattr(getattr(lamp, "cycles", None), "cast_shadow")' usr/lib/blender/scripts/addons_core/io_scene_fbx/import_fbx.py
+
+ingredients:
+  dist: resolute
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu resolute main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu resolute-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu resolute-security main restricted universe multiverse
+  packages:
+    - blender
+    - python3
+    - python3-minimal
+    - libdecor-0-0
+    - libwayland-cursor0
+    - libwayland-egl1
+    - python3-numpy
+    - python3-requests
+    - python3-urllib3
+    # UV Layout's PNG export (OpenImageIO) and compressed .blend files in
+    # blend_render_info (zstandard)
+    - python3-openimageio
+    - python3-zstandard
+    # Python modules the app's scripts import optionally; uncomment the ones you want:
+    # - python3-pyopencolorio
+    # - python3-enchant
+  include_debs:
+    - libstdc++6
+    - libfontconfig1
+    - libgpg-error0
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+    - libfontconfig.so.1
+    - libgpg-error.so.0
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses

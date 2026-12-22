@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.40`  
+**Version:** `1.0.41`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.40.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.41.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.40` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.41` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -252,7 +252,7 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
   ```sh
   exec "$LOADER" --library-path "$LIB_PATH" "$TARGET_BIN" $BIN_ARGS "$@"
   ```
-* Automatically exports `GCONV_PATH`, `GSETTINGS_SCHEMA_DIR`, relocatable `GDK_PIXBUF_MODULE_FILE`, `PYTHONHOME`/`PYTHONPATH`/`PYTHONDONTWRITEBYTECODE=1`, `GI_TYPELIB_PATH`, and `LIBHEIF_PLUGIN_PATH`. Since v1.0.40 it also raises the soft open-file limit (`ulimit -n`) to the hard limit, at most 65536 (native AppRuns too): GtkSourceView 4 with libxml2 2.15 keeps about 700 language files open, and Inkscape crashed with "Too many open files" under the usual 1024. `GI_TYPELIB_PATH` also lists private typelib dirs such as gjs's `usr/lib/<triplet>/gjs/girepository-1.0` (`GjsPrivate`), after the public ones.
+* Automatically exports `GCONV_PATH`, `GSETTINGS_SCHEMA_DIR`, relocatable `GDK_PIXBUF_MODULE_FILE`, `PYTHONHOME`/`PYTHONPATH`/`PYTHONDONTWRITEBYTECODE=1`, `GI_TYPELIB_PATH`, and `LIBHEIF_PLUGIN_PATH`. Since v1.0.40 it also raises the soft open-file limit (`ulimit -n`) to the hard limit, at most 65536 (native AppRuns too): GtkSourceView 4 with libxml2 2.15 keeps about 700 language files open, and Inkscape crashed with "Too many open files" under the usual 1024. Since v1.0.41 the wrapped Python keeps its versioned name (`usr/bin/python3.14`) as a link to the `python3` shim: Blender looks for it to set `sys.executable`, and without it took `python` from `PATH`, which inside an activated venv made the venv Python's prefix (the bundled numpy was not found). `GI_TYPELIB_PATH` also lists private typelib dirs such as gjs's `usr/lib/<triplet>/gjs/girepository-1.0` (`GjsPrivate`), after the public ones.
 * Detects `#!` script entrypoints (Python, gjs, shell launchers) and runs them through the bundled interpreter, keeping the shebang's options (`#!/usr/bin/gjs -m`, `#!/usr/bin/env -S gjs -m`). An ELF interpreter such as `gjs` is started through the bundled `ld-linux`; a shim such as the bundled `python3` is run directly.
 * Handles `Exec=env NAME=VALUE ... prog` launchers (Audacity: `env GDK_BACKEND=x11 audacity %F`). AppRun sets the variables itself and runs `prog` through the bundled loader; before v1.0.33, `env` started `prog` with the host's loader and the bundled libraries were never found. A variable that is already set (by the recipe's `env:` or the user) keeps its value. `env` with options (`-u`, `-i`, `-S`) is left as it is.
 * The loader is found by the name `ld-linux*.so.<digit>`, so an alias such as Audacity's `ld-linux-x86-64.so.2-h` symlink to AppRun is never picked by mistake.
@@ -504,6 +504,18 @@ Added by hand:
 
 Known harmless: `CMSSystem::load_profiles` lines about duplicate or invalid ICC profiles in the host's `/usr/share/color/icc`, and on the command line "Failed to wrap object of type 'PangoFT2FontMap'".
 
+### K. An App That Embeds Python (`Blender-resolute.yml`)
+`verified_yml/resolute_on_trixy/Blender-resolute.yml` runs Blender 5.0.1 from Ubuntu 26.04 on trixie (333 MB). Since v1.0.41 `--draft` adds the Python modules Blender's scripts import (`python3-numpy`, `-requests`, `-urllib3`; `-openimageio` and `-zstandard` as commented suggestions) and no longer adds ROCm's `libamdhip64-7`. Every AppDir with a wrapped Python now also keeps `usr/bin/python3.<minor>`, which Blender needs to set `sys.executable`.
+
+Added by hand:
+* **`env: BLENDER_SYSTEM_PYTHON: "$HERE/usr"`.** Blender's embedded Python ignores `PYTHONHOME` and `PYTHONPATH`, and finds no Python home next to its executable (the bundled ld-linux), so it stopped with "No module named 'encodings'". This variable is the home it uses instead; Debian's `site.py` then adds `usr/lib/python3/dist-packages`.
+* **`env: BLENDER_SYSTEM_RESOURCES: "$HERE/usr/lib/blender"`**, so the scripts and data paths are absolute (binpatched, they are `././lib/blender`, relative to the working directory).
+* **`python3-openimageio` and `python3-zstandard`** (UV Layout PNG export, compressed `.blend` files).
+* **Two `script:` fixes for bugs in Ubuntu's package.** Under Python 3.14 (PEP 649) `bpy_extras.io_utils.orientation_helper` replaced each class's annotations with an empty dict, so the FBX and BVH operators lost every option but the axes ("'ExportFBX' object has no attribute 'use_space_transform'"). FBX import of files with lights set `light.cycles.cast_shadow`, which Blender 5.0 no longer has. Both are one-line `sed` edits checked with `grep -q`.
+* **`wrap_bins:`** `gio-launch-desktop`, which the build report flags.
+
+Host side: OpenGL/Vulkan drivers and `libjack.so.0` come from the host. Ubuntu ships no CUDA, OptiX or HIP kernels, so Cycles renders on the CPU only. Known harmless: "Draco mesh compression is not available" on glTF export, and "CUEW/HIPEW initialization failed" warnings.
+
 ---
 
 ## 11. Debugging, Logging & Troubleshooting
@@ -559,7 +571,7 @@ All tests use Python's built-in `unittest` module and verify:
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
 * `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)
 * `--draft` `QML_IMPORT_PATH` for Qt6 QML apps, the KDE platform theme, Qt image formats and commented-out Recommends; `Recommends:` parsing (`tests/test_drafter.py`)
-* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks and the OBS Studio recipe's binpatched libobs and wrapped `obs-ffmpeg-mux` and the Inkscape recipe's `INKSCAPE_COMMAND` (`tests/test_recipe.py`); `--draft` Python Recommends and `libgpg-error0` (`tests/test_drafter.py`); the AppRun open-file limit (`tests/test_apprun.py`)
+* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks and the OBS Studio recipe's binpatched libobs and wrapped `obs-ffmpeg-mux` and the Inkscape recipe's `INKSCAPE_COMMAND` and the Blender recipe's Python home and 3.14 fixes (`tests/test_recipe.py`); `--draft` Python Recommends and `libgpg-error0`, imported Python modules and the ROCm HIP skip (`tests/test_drafter.py`); the AppRun open-file limit (`tests/test_apprun.py`); the versioned Python link (`tests/test_appdir.py`)
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes
