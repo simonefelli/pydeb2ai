@@ -859,3 +859,64 @@ class TestDrafterPythonImportsV1041(unittest.TestCase):
         self.assertEqual(
             _runtime_library_packages(idx, ["libamdhip64.so.7", "libdecor-0.so.0"], set(), None, None),
             ["libdecor-0-0"])
+
+
+class TestDrafterLoaderInBinV1044(unittest.TestCase):
+    """v1.0.44: --draft adds `loader_in_bin: true` when the app looks up its own executable."""
+
+    def _index(self):
+        from pydeb2ai.apt import PackageEntry
+        idx = AptIndex()
+        idx.add_entries([PackageEntry(name="krita", version="1:6.0.1-1", source="krita",
+                                      filename="pool/universe/k/krita/krita_6.0.1-1_amd64.deb",
+                                      depends=[["libc6"]])])
+        return idx
+
+    def _tree(self, td, files):
+        from pydeb2ai.drafter import inspect_extracted_deb
+        root = Path(td)
+        for rel, data in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(data)
+        return inspect_extracted_deb(root, "krita")
+
+    def _draft(self, insp, dist="resolute"):
+        return draft_recipe_from_index(index=self._index(), package_name="krita", dist=dist,
+                                       host_dist="trixie", sources=default_sources_for_dist(dist),
+                                       inspection=insp)
+
+    def test_self_exe_signals_found_in_elf_files_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            insp = self._tree(td, {
+                "usr/bin/krita": b"\x7fELF ..._ZN16QCoreApplication18applicationDirPathEv...",
+                "usr/lib/x86_64-linux-gnu/libkritaui.so.21": b"\x7fELF applicationFilePath",
+                "usr/lib/x86_64-linux-gnu/libother.so.1": b"\x7fELF nothing here",
+                "usr/bin/blender": b"\x7fELF readlink /proc/self/exe",
+                "usr/bin/script": b"#!/bin/sh\nreadlink /proc/self/exe\n",
+            })
+        self.assertEqual(insp.self_exe_files, ["usr/bin/blender", "usr/bin/krita",
+                                               "usr/lib/x86_64-linux-gnu/libkritaui.so.21"])
+
+    def test_draft_adds_loader_in_bin_under_bundle_libc(self):
+        with tempfile.TemporaryDirectory() as td:
+            insp = self._tree(td, {"usr/bin/krita": b"\x7fELF applicationDirPath"})
+        with self.assertLogs("pydeb2ai.drafter", level="INFO") as cm:
+            res = self._draft(insp)
+        self.assertTrue(load_recipe_text(res.yaml_text).loader_in_bin)
+        self.assertIn("# The app looks up its own executable (usr/bin/krita),", res.yaml_text)
+        self.assertTrue(any("loader_in_bin (own executable looked up by usr/bin/krita)" in m
+                            for m in cm.output), cm.output)
+
+    def test_no_loader_in_bin_when_native_or_not_needed(self):
+        with tempfile.TemporaryDirectory() as td:
+            insp = self._tree(td, {"usr/bin/krita": b"\x7fELF applicationDirPath"})
+            plain = self._tree(td + "/plain", {"usr/bin/krita": b"\x7fELF plain"})
+        self.assertFalse(load_recipe_text(self._draft(insp, dist="trixie").yaml_text).loader_in_bin)
+        self.assertFalse(load_recipe_text(self._draft(plain).yaml_text).loader_in_bin)
+        self.assertFalse(load_recipe_text(self._draft(None).yaml_text).loader_in_bin)
+
+    def test_sibling_packages_merge_self_exe_files(self):
+        from pydeb2ai.drafter import DebInspection
+        insp = DebInspection(self_exe_files=["usr/bin/obs"])
+        insp.merge(DebInspection(self_exe_files=["usr/lib/x86_64-linux-gnu/libobs.so.30", "usr/bin/obs"]))
+        self.assertEqual(insp.self_exe_files, ["usr/bin/obs", "usr/lib/x86_64-linux-gnu/libobs.so.30"])

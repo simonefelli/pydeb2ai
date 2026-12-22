@@ -238,6 +238,13 @@ _HARDCODED_USR_RE = re.compile(rb"/usr/(?:share/|lib/(?!debug/))[A-Za-z0-9._+-]+
 _SONAME_RE = re.compile(rb"\blib[A-Za-z0-9_.+-]+?\.so\.(?:[0-9]+|%d)\b")
 _UTF32_RUN_RE = re.compile(rb"(?:[\x21-\x7e]\x00\x00\x00){8,}")
 
+# How a program finds its own executable: reading the `/proc/self/exe` link (Blender's
+# Python home, GIMP, OBS's libobs) or Qt's QCoreApplication::applicationDirPath() /
+# applicationFilePath() (Krita's prefix, plugin and resource dirs), seen in an ELF file
+# as the mangled imported symbol. Under bundle_libc that executable is the bundled
+# ld-linux, so such an app gets `loader_in_bin: true` in its draft.
+_SELF_EXE_RE = re.compile(rb"/proc/self/exe|applicationDirPath|applicationFilePath")
+
 
 def _find_sonames(data: bytes) -> Set[str]:
     """Return library sonames named in `data`, as plain or UTF-32LE strings."""
@@ -328,10 +335,12 @@ class DebInspection:
     # so usually optional).
     python_imports: Dict[str, str] = field(default_factory=dict)
     python_optional_imports: Dict[str, str] = field(default_factory=dict)
+    # AppDir-relative ELF files that look up their own executable (see _SELF_EXE_RE).
+    self_exe_files: List[str] = field(default_factory=list)
 
     def merge(self, other: "DebInspection") -> None:
         """Add another package's findings (the app's sibling packages) to this one."""
-        for name in ("hardcoded_usr_paths", "desktop_icons", "libexec_helpers", "other_helpers"):
+        for name in ("hardcoded_usr_paths", "desktop_icons", "libexec_helpers", "other_helpers", "self_exe_files"):
             mine = getattr(self, name)
             mine.extend(x for x in getattr(other, name) if x not in mine)
         self.sonames = sorted(set(self.sonames) | set(other.sonames))
@@ -357,6 +366,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
     usr_strings: Dict[str, List[str]] = {}
     desktop_icons: List[str] = []
     found: Set[str] = set()
+    self_exe_files: List[str] = []
 
     candidates: List[Path] = []
     usr_bin = root_dir / "usr/bin"
@@ -411,6 +421,8 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             usr_strings[rel_cand] = hits
         if pattern is _HARDCODED_USR_RE:
             found.update(_find_sonames(data))
+            if _SELF_EXE_RE.search(data):
+                self_exe_files.append(cand.relative_to(root_dir).as_posix())
 
     apps_dir = root_dir / "usr/share/applications"
     if apps_dir.is_dir():
@@ -459,6 +471,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         usr_strings=usr_strings,
         python_imports=py_always,
         python_optional_imports=py_optional,
+        self_exe_files=self_exe_files,
     )
 
 
@@ -969,6 +982,15 @@ def draft_recipe_from_index(
     lines.append(f"app: {target_pkg}")
     if bundle_libc:
         lines.append("bundle_libc: true")
+    # Under bundle_libc the app runs as `ld-linux app`, so its own executable is the
+    # bundled loader in usr/lib/<triplet>/ and paths built from it miss usr/ (Krita's
+    # plugins and resources, Blender's Python home). The loader copy in usr/bin fixes that.
+    if bundle_libc and inspection and inspection.self_exe_files:
+        shown = inspection.self_exe_files[:3] + (["..."] if len(inspection.self_exe_files) > 3 else [])
+        lines.append("# The app looks up its own executable (" + ", ".join(shown) + "),")
+        lines.append("# so start it through a loader copy in usr/bin")
+        lines.append("loader_in_bin: true")
+        log.info("Draft: loader_in_bin (own executable looked up by %s)", ", ".join(inspection.self_exe_files))
     if needs_binpatch:
         lines.append("binpatch: true")
     # Drop docs/man/info/lintian/bug trees (switch off if the app reads its help from usr/share/doc).
