@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 39)
+        self.assertEqual(len(ymls), 40)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -459,3 +459,22 @@ class TestVerifiedInkscapeResolute(unittest.TestCase):
             self.assertIn(pkg, recipe.ingredients.packages)
         self.assertIn("libgpg-error0", recipe.ingredients.include_debs)
         self.assertIn("libgpg-error.so.0", recipe.ingredients.include_libs)
+
+
+class TestVerifiedBlenderResolute(unittest.TestCase):
+    """v1.0.41: Blender-resolute = --draft + Blender's Python home/resources + Python 3.14 fixes."""
+
+    def test_recipe(self):
+        from pathlib import Path
+        path = Path(__file__).resolve().parent.parent / "verified_yml/resolute_on_trixy/Blender-resolute.yml"
+        recipe = load_recipe_text(path.read_text(encoding="utf-8"))
+        self.assertTrue(recipe.bundle_libc)
+        self.assertEqual(recipe.ingredients.dist, "resolute")
+        self.assertEqual(recipe.env.get("BLENDER_SYSTEM_PYTHON"), "$HERE/usr")
+        self.assertEqual(recipe.env.get("BLENDER_SYSTEM_RESOURCES"), "$HERE/usr/lib/blender")
+        for pkg in ("python3-numpy", "python3-requests", "python3-openimageio", "python3-zstandard"):
+            self.assertIn(pkg, recipe.ingredients.packages)
+        self.assertNotIn("libamdhip64-7", recipe.ingredients.packages)
+        script = "\n".join(recipe.script)
+        self.assertIn('hasattr(cls, "__annotate__")', script)
+        self.assertIn('"cast_shadow"', script)

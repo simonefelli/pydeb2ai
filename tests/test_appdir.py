@@ -600,6 +600,10 @@ class TestAppDirV1026(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn(f"{appdir}/usr/lib/x86_64-linux-gnu/myapp", res.stdout)
             self.assertIn(f"--argv0 {appdir}/usr/bin/python3 {appdir}/usr/bin/python3.bin -c pass", res.stdout)
+            # The versioned name stays, as a link to the shim (Blender looks for python3.<minor>).
+            self.assertEqual(os.readlink(appdir / "usr/bin/python3.13"), "python3")
+            res = subprocess.run([str(appdir / "usr/bin/python3.13"), "-c", "pass"], capture_output=True, text=True)
+            self.assertIn(f"--argv0 {appdir}/usr/bin/python3 {appdir}/usr/bin/python3.bin -c pass", res.stdout)
             qwe_text = qwe.read_text(encoding="utf-8")
             self.assertIn("usr/lib/x86_64-linux-gnu/myapp", qwe_text)
             self.assertIn("bundled ld-linux not found", qwe_text)
