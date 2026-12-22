@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import logging
 from pathlib import Path
 import re
+import sys
 import tempfile
 from typing import Dict, List, Optional, Sequence, Set
 
@@ -250,6 +251,10 @@ def _find_sonames(data: bytes) -> Set[str]:
 # dlopen() targets that are useless on their own: libvlc does nothing without VLC's
 # plugin tree (dozens of vlc-plugin-* packages). OBS's optional VLC source names it.
 _DLOPEN_SKIP_PACKAGES = frozenset({"libvlc5"})
+# ROCm's HIP runtime (libamdhip64-N) pulls in libamd-comgr and all of LLVM (~200 MB),
+# and is useless without GPU kernels, which Debian/Ubuntu builds do not ship
+# (Blender's Cycles names libamdhip64.so.6/.7 but has no HIP kernels).
+_DLOPEN_SKIP_PREFIXES = ("libamdhip64",)
 
 
 def _runtime_library_packages(
@@ -288,7 +293,7 @@ def _runtime_library_packages(
                 continue
         if excl_debs is not None and pkg in excl_debs:
             continue
-        if pkg in _DLOPEN_SKIP_PACKAGES:
+        if pkg in _DLOPEN_SKIP_PACKAGES or pkg.startswith(_DLOPEN_SKIP_PREFIXES):
             continue
         if pkg not in out:
             out.append(pkg)
@@ -318,6 +323,10 @@ class DebInspection:
     qml_imports: List[str] = field(default_factory=list)
     # AppDir-relative file -> the hardcoded /usr strings found in it (for draft comments).
     usr_strings: Dict[str, List[str]] = field(default_factory=dict)
+    # Top-level modules the app's own .py files import: unindented imports (always run)
+    # and indented ones (inside functions or try blocks, so usually optional).
+    python_imports: List[str] = field(default_factory=list)
+    python_optional_imports: List[str] = field(default_factory=list)
 
     def merge(self, other: "DebInspection") -> None:
         """Add another package's findings (the app's sibling packages) to this one."""
@@ -326,8 +335,43 @@ class DebInspection:
             mine.extend(x for x in getattr(other, name) if x not in mine)
         self.sonames = sorted(set(self.sonames) | set(other.sonames))
         self.qml_imports = sorted(set(self.qml_imports) | set(other.qml_imports))
+        self.python_imports = sorted(set(self.python_imports) | set(other.python_imports))
+        self.python_optional_imports = sorted(
+            (set(self.python_optional_imports) | set(other.python_optional_imports)) - set(self.python_imports)
+        )
         for k, v in other.usr_strings.items():
             self.usr_strings.setdefault(k, v)
+
+
+_PY_IMPORT_RE = re.compile(r"^([ \t]*)(?:import|from)[ \t]+([A-Za-z_][A-Za-z0-9_]*)", re.M)
+_PY_IMPORT_RE_SKIP = frozenset(getattr(sys, "stdlib_module_names", ())) | {"__future__"}
+
+
+def _scan_python_imports(root_dir: Path) -> "tuple[Set[str], Set[str]]":
+    """Top-level module names imported by the .py files under `root_dir`: (unindented, indented)."""
+    always: Set[str] = set()
+    optional: Set[str] = set()
+    own: Set[str] = set()
+    files: List[Path] = []
+    for py in sorted(root_dir.rglob("*.py")):
+        if not py.is_file() or py.is_symlink():
+            continue
+        # Modules the app ships itself (Inkscape's own `barcode` extension package)
+        # are not python3-* packages, even when one of that name exists.
+        own.add(py.stem)
+        own.update(py.relative_to(root_dir).parts[:-1])
+        # Test suites import test tools (pytest) the app never runs.
+        if py.name.startswith("test_") or py.name == "conftest.py" or {"test", "tests", "tester"} & set(py.parts):
+            continue
+        files.append(py)
+    for py in files:
+        text = py.read_text(encoding="utf-8", errors="replace")
+        for m in _PY_IMPORT_RE.finditer(text):
+            name = m.group(2)
+            if name in _PY_IMPORT_RE_SKIP:
+                continue
+            (optional if m.group(1) else always).add(name)
+    return always - own, optional - always - own
 
 
 _QML_IMPORT_RE = re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)", re.M)
@@ -431,6 +475,8 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             text = qml.read_text(encoding="utf-8", errors="replace")
             qml_imports.update(m.group(1) for m in _QML_IMPORT_RE.finditer(text))
 
+    py_always, py_optional = _scan_python_imports(root_dir)
+
     return DebInspection(
         hardcoded_usr_paths=matched_paths,
         desktop_icons=desktop_icons,
@@ -439,6 +485,8 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         other_helpers=other_helpers,
         qml_imports=sorted(qml_imports),
         usr_strings=usr_strings,
+        python_imports=sorted(py_always),
+        python_optional_imports=sorted(py_optional),
     )
 
 
@@ -529,6 +577,16 @@ def _collapse_helper_targets(paths: Sequence[str]) -> List[str]:
         else:
             out.extend(items)
     return out
+
+
+# Import names whose Debian package is not python3-<name>.
+_PY_MODULE_PACKAGES = {"PIL": "python3-pil", "yaml": "python3-yaml", "cv2": "python3-opencv",
+                       "OpenImageIO": "python3-openimageio", "PyOpenColorIO": "python3-pyopencolorio"}
+
+
+def _python_module_package(module: str) -> str:
+    """The Debian package that normally provides top-level Python module `module`."""
+    return _PY_MODULE_PACKAGES.get(module, "python3-" + module.lower().replace("_", "-"))
 
 
 def _qml_module_packages(
@@ -872,6 +930,27 @@ def draft_recipe_from_index(
         packages.extend(py_recommends)
         notes.append("Python modules recommended by the app added: " + ", ".join(py_recommends) + ".")
 
+    # Embedded or bundled Python cannot use the host's modules either, and apps that
+    # embed Python (Blender) often do not depend on the modules their scripts import:
+    # glTF export needs numpy, the downloader requests. Unindented imports run at load
+    # time, so their python3-<module> packages are added; indented ones (inside a
+    # function or try block, e.g. Blender's zstandard and OpenImageIO) are listed as
+    # commented-out suggestions.
+    py_module_pkgs: List[str] = []
+    py_optional_pkgs: List[str] = []
+    if has_python3 and inspection:
+        for mods, out in ((inspection.python_imports, py_module_pkgs),
+                          (inspection.python_optional_imports, py_optional_pkgs)):
+            for mod in mods:
+                pkg = _python_module_package(mod)
+                if pkg in deps or pkg in packages or pkg in py_module_pkgs or pkg in out:
+                    continue
+                if _in_index(pkg) and index.select_best(pkg)[0].name == pkg:
+                    out.append(pkg)
+    if py_module_pkgs:
+        packages.extend(py_module_pkgs)
+        notes.append("Python modules the app's scripts import added: " + ", ".join(py_module_pkgs) + ".")
+
     packages = _dedupe(packages)
     # Recommends the draft did not add (Kdenlive: frei0r-plugins, mediainfo, swh-plugins)
     # are listed as commented-out packages, so they are one uncomment away.
@@ -882,6 +961,7 @@ def draft_recipe_from_index(
         pick = next((alt for alt in group if _in_index(alt)), "")
         if pick and pick not in skipped_recommends:
             skipped_recommends.append(pick)
+    py_optional_pkgs = [p for p in py_optional_pkgs if p not in packages and p not in skipped_recommends]
     include_debs = _dedupe(include_debs)
     include_libs = _dedupe(include_libs)
     exclude = _dedupe(exclude)
@@ -970,6 +1050,10 @@ def draft_recipe_from_index(
     if skipped_recommends:
         lines.append(f"    # Recommended by {target_pkg} but not added; uncomment the ones you want:")
         for pkg in skipped_recommends:
+            lines.append(f"    # - {pkg}")
+    if py_optional_pkgs:
+        lines.append("    # Python modules the app's scripts import optionally; uncomment the ones you want:")
+        for pkg in py_optional_pkgs:
             lines.append(f"    # - {pkg}")
 
     if include_debs:

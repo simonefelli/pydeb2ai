@@ -768,3 +768,80 @@ class TestDrafterPythonRecommendsV1040(unittest.TestCase):
         self.assertNotIn("python3-lxml", parsed.ingredients.packages)
         self.assertIn("    # - python3-lxml", res.yaml_text)
         self.assertNotIn("libgpg-error0", parsed.ingredients.include_debs)
+
+
+class TestDrafterPythonImportsV1041(unittest.TestCase):
+    """v1.0.41: modules the app's own scripts import become python3-* packages; no ROCm HIP."""
+
+    def _tree(self, td):
+        from pydeb2ai.drafter import inspect_extracted_deb
+        root = Path(td)
+        files = {
+            "usr/lib/blender/scripts/addons_core/io_scene_gltf2/blender/exp.py":
+                "import os\nimport numpy as np\nfrom . import x\n",
+            "usr/lib/blender/scripts/modules/_bpy_internal/http/downloader.py":
+                "import requests\nimport urllib3.util.retry\nimport bpy\n",
+            "usr/lib/blender/scripts/modules/blend_render_info.py":
+                "def f():\n    try:\n        import zstandard\n    except ImportError:\n        pass\n",
+            "usr/lib/blender/scripts/addons_core/io_mesh_uv_layout/export_uv_png.py":
+                "def g():\n    import OpenImageIO as oiio\n    import numpy\n",
+            # The app's own module named like an unrelated python3-barcode.
+            "usr/share/app/extensions/barcode/__init__.py": "",
+            "usr/share/app/extensions/render_barcode.py": "from barcode import get\n",
+            # Test-only imports are ignored.
+            "usr/share/app/extensions/inkex/tester/decorators.py": "import pytest\n",
+            "usr/share/app/tests/test_x.py": "import hypothesis\n",
+        }
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text)
+        return inspect_extracted_deb(root, "blender")
+
+    def _index(self, deps):
+        idx = AptIndex()
+        names = ["python3", "python3-minimal", "python3-numpy", "python3-requests", "python3-urllib3",
+                 "python3-zstandard", "python3-openimageio", "python3-barcode", "python3-pytest",
+                 "python3-hypothesis", "python3-bpy-missing", "libamdhip64-7", "libdecor-0-0"]
+        idx.add_entries(parse_packages_text("\n".join(
+            f"Package: {n}\nVersion: 1.0-1\nFilename: pool/main/x/{n}_1.0-1_amd64.deb\n" for n in names)))
+        idx.add_entries(parse_packages_text(
+            "Package: blender\nVersion: 5.0.1+dfsg-1ubuntu1\n"
+            "Filename: pool/universe/b/blender/blender_5.0.1+dfsg-1ubuntu1_amd64.deb\n"
+            f"Depends: {deps}\n"))
+        return idx
+
+    def test_scan_python_imports(self):
+        with tempfile.TemporaryDirectory() as td:
+            insp = self._tree(td)
+        self.assertEqual(insp.python_imports, ["bpy", "numpy", "requests", "urllib3"])
+        self.assertEqual(insp.python_optional_imports, ["OpenImageIO", "zstandard"])
+
+    def test_draft_adds_imported_modules(self):
+        with tempfile.TemporaryDirectory() as td:
+            insp = self._tree(td)
+        res = draft_recipe_from_index(index=self._index("python3, libpython3.14"), package_name="blender",
+                                      dist="resolute", host_dist="trixie",
+                                      sources=default_sources_for_dist("resolute"), inspection=insp)
+        pkgs = load_recipe_text(res.yaml_text).ingredients.packages
+        for p in ("python3-numpy", "python3-requests", "python3-urllib3"):
+            self.assertIn(p, pkgs)
+        for p in ("python3-barcode", "python3-pytest", "python3-hypothesis", "python3-zstandard"):
+            self.assertNotIn(p, pkgs)
+        self.assertIn("    # - python3-openimageio", res.yaml_text)
+        self.assertIn("    # - python3-zstandard", res.yaml_text)
+        self.assertTrue(any("scripts import added" in n for n in res.notes))
+
+    def test_no_python_modules_without_python(self):
+        with tempfile.TemporaryDirectory() as td:
+            insp = self._tree(td)
+        res = draft_recipe_from_index(index=self._index("libc6"), package_name="blender",
+                                      dist="resolute", host_dist="trixie",
+                                      sources=default_sources_for_dist("resolute"), inspection=insp)
+        self.assertNotIn("python3-numpy", res.yaml_text)
+
+    def test_rocm_hip_is_not_a_runtime_library(self):
+        from pydeb2ai.drafter import _runtime_library_packages
+        idx = self._index("libc6")
+        self.assertEqual(
+            _runtime_library_packages(idx, ["libamdhip64.so.7", "libdecor-0.so.0"], set(), None, None),
+            ["libdecor-0-0"])
