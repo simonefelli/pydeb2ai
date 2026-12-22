@@ -807,6 +807,12 @@ def draft_recipe_from_index(
         if "libfontconfig1" in deps:
             include_debs.append("libfontconfig1")
             include_libs.append("libfontconfig.so.1")
+        # Excluded libgpg-error0 is the host's, but a newer bundled libgcrypt20 needs
+        # its newer symbols (Inkscape on resolute: libgcrypt 1.12 needs libgpg-error
+        # 1.56, trixie has 1.51: "undefined symbol: gpgrt_add_post_log_func").
+        if "libgcrypt20" in deps:
+            include_debs.append("libgpg-error0")
+            include_libs.append("libgpg-error.so.0")
 
     # Prune bloat packages if present in tree (or standard GUI Mesa exclusions)
     if has_gui or any(p in deps for p in _MESA_EXCLUDES):
@@ -852,6 +858,19 @@ def draft_recipe_from_index(
         notes.append(
             f"Recommends built from the app's source package '{app_src}' added: " + ", ".join(same_source) + "."
         )
+
+    # Python modules the app recommends are what its Python scripts import (Inkscape's
+    # extensions need python3-lxml, -numpy, -scour, ...). The bundled Python cannot use
+    # the host's modules, so add them.
+    py_recommends: List[str] = []
+    if has_python3:
+        for group in entry.recommends:
+            pick = next((alt for alt in group if alt.startswith("python3-") and _in_index(alt)), "")
+            if pick and pick not in packages and pick not in py_recommends:
+                py_recommends.append(pick)
+    if py_recommends:
+        packages.extend(py_recommends)
+        notes.append("Python modules recommended by the app added: " + ", ".join(py_recommends) + ".")
 
     packages = _dedupe(packages)
     # Recommends the draft did not add (Kdenlive: frei0r-plugins, mediainfo, swh-plugins)

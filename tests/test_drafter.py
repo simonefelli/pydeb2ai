@@ -728,3 +728,43 @@ class TestDrafterAppPackagesV1039(unittest.TestCase):
         idx = AptIndex()
         idx.add_entries(parse_packages_text("Package: libvlc5\nVersion: 3.0-1\nFilename: pool/v/libvlc5_3.0-1_amd64.deb\n"))
         self.assertEqual(_runtime_library_packages(idx, ["libvlc.so.5"], set(), None, None), [])
+
+
+class TestDrafterPythonRecommendsV1040(unittest.TestCase):
+    """v1.0.40: Python module Recommends are added; libgcrypt20 keeps libgpg-error0 bundled."""
+
+    def _draft(self, depends):
+        from pydeb2ai.apt import AptIndex, PackageEntry
+        from pydeb2ai.drafter import draft_recipe_from_index
+        names = ["python3", "python3-minimal", "libgcrypt20", "python3-lxml", "python3-numpy", "aspell"]
+        idx = AptIndex()
+        idx.add_entries([
+            PackageEntry(name="inkscape", version="1.4.3-0ubuntu2",
+                         filename="pool/universe/i/inkscape/inkscape_1.4.3-0ubuntu2_amd64.deb",
+                         depends=depends,
+                         recommends=[["aspell"], ["python3-lxml"], ["missing-pkg", "python3-numpy"],
+                                     ["python3-missing"]]),
+        ] + [PackageEntry(name=n, version="1.0-1", filename=f"pool/main/x/{n}_1.0-1_amd64.deb") for n in names])
+        return draft_recipe_from_index(
+            index=idx, package_name="inkscape", dist="resolute", host_dist="trixie",
+            sources=["deb http://archive.ubuntu.com/ubuntu resolute main"],
+        )
+
+    def test_python_recommends_and_gpg_error(self):
+        res = self._draft([["python3"], ["libgcrypt20"]])
+        parsed = load_recipe_text(res.yaml_text)
+        pkgs = parsed.ingredients.packages
+        self.assertIn("python3-lxml", pkgs)
+        self.assertIn("python3-numpy", pkgs)
+        self.assertNotIn("python3-missing", res.yaml_text)
+        self.assertNotIn("aspell", pkgs)
+        self.assertIn("    # - aspell", res.yaml_text)
+        self.assertIn("libgpg-error0", parsed.ingredients.include_debs)
+        self.assertIn("libgpg-error.so.0", parsed.ingredients.include_libs)
+
+    def test_no_python_no_gcrypt(self):
+        res = self._draft([["libc6"]])
+        parsed = load_recipe_text(res.yaml_text)
+        self.assertNotIn("python3-lxml", parsed.ingredients.packages)
+        self.assertIn("    # - python3-lxml", res.yaml_text)
+        self.assertNotIn("libgpg-error0", parsed.ingredients.include_debs)

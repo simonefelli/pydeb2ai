@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 38)
+        self.assertEqual(len(ymls), 39)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -443,3 +443,19 @@ class TestAutoWrapKeyV1035(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestVerifiedInkscapeResolute(unittest.TestCase):
+    """v1.0.40: Inkscape-resolute = --draft + INKSCAPE_COMMAND + python3-gi + wrapped GLib helpers."""
+
+    def test_recipe(self):
+        from pathlib import Path
+        path = Path(__file__).resolve().parent.parent / "verified_yml/resolute_on_trixy/Inkscape-resolute.yml"
+        recipe = load_recipe_text(path.read_text(encoding="utf-8"))
+        self.assertTrue(recipe.bundle_libc)
+        self.assertEqual(recipe.ingredients.dist, "resolute")
+        self.assertEqual(recipe.env.get("INKSCAPE_COMMAND"), "$HERE/AppRun")
+        for pkg in ("python3-lxml", "python3-numpy", "python3-scour", "python3-gi"):
+            self.assertIn(pkg, recipe.ingredients.packages)
+        self.assertIn("libgpg-error0", recipe.ingredients.include_debs)
+        self.assertIn("libgpg-error.so.0", recipe.ingredients.include_libs)

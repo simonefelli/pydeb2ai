@@ -399,3 +399,24 @@ class TestLoaderPatternV1033(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAppRunNofileV1040(unittest.TestCase):
+    """v1.0.40: AppRun raises the soft open-file limit (Inkscape crashed at 1024)."""
+
+    def test_nofile_in_libc_and_native(self):
+        from pydeb2ai.apprun import render_libc_apprun, render_native_apprun
+        for text in (render_libc_apprun(), render_native_apprun()):
+            self.assertIn('ulimit -n "$_NOFILE_HARD"', text)
+            self.assertLess(text.index("_NOFILE_HARD"), text.index("exec "))
+
+    def test_nofile_raises_soft_limit(self):
+        import shutil
+        import subprocess
+        from pydeb2ai.apprun import _SH_NOFILE
+        sh = shutil.which("sh")
+        if sh is None:
+            self.skipTest("no sh")
+        script = "set -e\nulimit -Sn 64\n" + _SH_NOFILE + "ulimit -n\n"
+        out = subprocess.run([sh, "-c", script], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertNotEqual(out, "64")

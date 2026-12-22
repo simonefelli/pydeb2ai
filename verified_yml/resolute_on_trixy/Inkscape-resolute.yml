@@ -1,0 +1,81 @@
+# Inkscape 1.4.3 (GTK3, Python extensions) from Ubuntu 26.04 "resolute", run on Debian trixie.
+# Started from pydeb2ai --draft (v1.0.40 adds the Python modules and libgpg-error0 itself);
+# manual additions are commented below.
+# Sandbox-tested: GUI starts with the full Extensions menu; PNG/PDF export; Python output
+# extensions (DXF with numpy, HPGL with text-to-path, optimized SVG with scour) and a
+# Python effect (Color > Greyscale) run through the bundled Python 3.14. Confirmed on the
+# user's trixie machine (2026-12-22). Needs pydeb2ai v1.0.40+: earlier AppRuns keep the
+# 1024 open-file limit, and Inkscape crashed with "Too many open files".
+
+app: inkscape
+bundle_libc: true
+prune_docs: true
+# Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)
+binpatch_files:
+  # has /usr/share/locale
+  - usr/lib/x86_64-linux-gnu/inkscape/libinkscape_base.so.1.4.3.0
+# GLib starts these by full path (the build report names them); give them the bundled loader.
+wrap_bins:
+  - usr/lib/x86_64-linux-gnu/glib-2.0/gio-launch-desktop
+  - usr/libexec/dconf-service
+
+# Extensions that need text as paths (HPGL, plotter, DXF, ...) run `inkscape` again
+# through inkex. usr/bin/inkscape needs AppRun's loader and env, so point inkex at AppRun;
+# without it they fail with "libgiomm-2.4.so.1: cannot open shared object file".
+env:
+  INKSCAPE_COMMAND: "$HERE/AppRun"
+
+ingredients:
+  dist: resolute
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu resolute main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu resolute-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu resolute-security main restricted universe multiverse
+  packages:
+    - inkscape
+    - librsvg2-common
+    - python3
+    - python3-minimal
+    - python3-cssselect
+    - python3-lxml
+    - python3-numpy
+    - python3-platformdirs
+    - python3-scour
+    # inkex.gui (GTK dialogs of some extensions, e.g. Import Web Image / clip art)
+    - python3-gi
+    - gir1.2-gtk-3.0
+    # Recommended by inkscape but not added; uncomment the ones you want:
+    # - aspell
+    # - fig2dev
+    # - imagemagick
+    # - libimage-magick-perl
+    # - libwmf-bin
+  include_debs:
+    - libstdc++6
+    - libpango-1.0-0
+    - libpangocairo-1.0-0
+    - libpangoft2-1.0-0
+    - libfontconfig1
+    - libgpg-error0
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+    - libfontconfig.so.1
+    - libwayland-client.so.0
+    - libgpg-error.so.0
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+    - systemd
+    - dbus-user-session

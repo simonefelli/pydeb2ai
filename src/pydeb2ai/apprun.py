@@ -233,6 +233,18 @@ def _format_env_exports(env: Dict[str, str]) -> str:
 # (an empty entry means "current directory" for LD_LIBRARY_PATH and friends).
 # ---------------------------------------------------------------------------
 
+_SH_NOFILE = (
+    "# Raise the soft open-file limit towards the hard limit (at most 65536). Bundled\n"
+    "# libraries can need more than the usual 1024: GtkSourceView 4 with libxml2 2.15\n"
+    "# keeps every language file it reads open (~700 in Inkscape's XML editor).\n"
+    '_NOFILE_HARD="$(ulimit -Hn 2>/dev/null)" || _NOFILE_HARD=""\n'
+    '_NOFILE_SOFT="$(ulimit -n 2>/dev/null)" || _NOFILE_SOFT=""\n'
+    'case "$_NOFILE_HARD" in unlimited) _NOFILE_HARD=65536 ;; ""|*[!0-9]*) _NOFILE_HARD=0 ;; esac\n'
+    'case "$_NOFILE_SOFT" in ""|*[!0-9]*) _NOFILE_SOFT=65536 ;; esac\n'
+    'if [ "$_NOFILE_HARD" -gt 65536 ]; then _NOFILE_HARD=65536; fi\n'
+    'if [ "$_NOFILE_SOFT" -lt "$_NOFILE_HARD" ]; then ulimit -n "$_NOFILE_HARD" 2>/dev/null || true; fi\n'
+)
+
 _SH_GSETTINGS = (
     'if [ -d "$HERE/usr/share/glib-2.0/schemas" ]; then\n'
     '  export GSETTINGS_SCHEMA_DIR="$HERE/usr/share/glib-2.0/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"\n'
@@ -388,6 +400,7 @@ def render_libc_apprun(
         '# Prepend bundled bin/ and share/ dirs so child tools, icons, and schemas resolve locally.\n'
         'export PATH="$HERE/usr/bin:$HERE/usr/sbin:$HERE/usr/games:$HERE/bin:$HERE/sbin:$PATH"\n'
         'export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"\n'
+        + _SH_NOFILE
         + _SH_GSETTINGS +
         '# gconv modules must match the bundled glibc version for iconv()/locale conversions.\n'
         'for _GCONV_DIR in "$HERE/usr/lib/gconv" "$HERE/usr/lib/x86_64-linux-gnu/gconv" "$HERE/usr/lib/aarch64-linux-gnu/gconv"; do\n'
@@ -590,6 +603,7 @@ def render_native_apprun(
         f'export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/usr/lib/x86_64-linux-gnu:$HERE/usr/lib/aarch64-linux-gnu:$HERE/usr/lib/i386-linux-gnu{_format_extra_lib_suffix(extra_lib_dirs, "$HERE")}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}"\n'
         'export PATH="$HERE/usr/bin:$HERE/usr/sbin:$PATH"\n'
         'export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"\n'
+        + _SH_NOFILE
         + _SH_GSETTINGS
         + _SH_PYTHON
         + _SH_GI_TYPELIB
