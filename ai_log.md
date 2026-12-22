@@ -468,6 +468,15 @@ Improvements from the GIMP, Krita and OBS Studio work, so `--draft` produces the
 * **Docs & Tests:** Updated `README.md` and `manual.md` (draft section, AppRun section, new recipe pattern K, test list). Added 5 tests (170 total).
 
 
+## v1.0.45 (2026-12-22)
+Review of all 40 verified recipes against v1.0.44 (recipes and tests only, no code change).
+* **Checked:** every recipe parses with strict key validation and resolves (`--dry-run`); Pdfbooklet, Weasis and Zoom need the user's local `.deb` files. The 12 Ubuntu and 10 forky recipes were compared with fresh v1.0.44 `--draft` output. The 21 changed recipes were built in the dev sandbox and started under Xvfb (Kdenlive also rendered an MP4 through the auto-wrapped `melt`).
+* **`libgpg-error0` + `libgpg-error.so.0`** added to Foliate, Kate, GIMP, Kdenlive, Krita, gThumb (resolute), Geeqie, Pdfarranger (stonking, forky), Font-Manager, GhostWriter, Okular: libgcrypt 1.12 in resolute, stonking and forky needs libgpg-error >= 1.56, trixie has 1.51 (Inkscape's startup failure in v1.0.40).
+* **`loader_in_bin: true`** (what the v1.0.44 draft emits) added to Kate, GIMP, OBS Studio, Inkscape, Kdenlive, Geeqie and SMPlayer.
+* **Kdenlive:** `wrap_bins:` and the MLT/frei0r/LADSPA `env:` lines removed (automatic since v1.0.35); `qml6-module-qtquick-effects` added. **Kate:** KDE platform theme, image formats, `QML_IMPORT_PATH`, binpatch on `libkateprivate` (the binary has no `/usr` paths). **GIMP:** `gimp-debug-tool-3.2` wrapped. **Geeqie:** `binpatch_files: usr/bin/geeqie`.
+* **forky:** `libwayland-client.so.0` kept in Font-Manager, gThumb, Hardinfo2, Okular, Pdfarranger, Qpwgraph, Uget, GhostWriter (KF6GuiAddons needs `wl_display_create_queue_with_name`, wayland >= 1.23); `libfontconfig1` kept in GhostWriter and Qpwgraph.
+* **Tests:** Kate, Kdenlive and GIMP recipe tests updated; 1 new test (188 total).
+
 ## v1.0.44 (2026-12-22)
 `--draft` adds `loader_in_bin` by itself.
 * **`--draft` emits `loader_in_bin: true`** under `bundle_libc` when an ELF file of the app or its sibling packages looks up its own executable: it reads `/proc/self/exe` or imports Qt's `QCoreApplication::applicationDirPath()`/`applicationFilePath()`. The files are named in a comment above the key and in the log. On resolute this flags Krita, Blender, GIMP, Kdenlive, OBS Studio and Inkscape, not Audacity.

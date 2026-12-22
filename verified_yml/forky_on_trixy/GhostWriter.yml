@@ -22,10 +22,17 @@ ingredients:
     - libre2-11
   include_debs:
     - libstdc++6
+    - libfontconfig1
+    # The bundled libgcrypt 1.12 needs libgpg-error >= 1.56, trixie has 1.51
+    # ("undefined symbol: gpgrt_add_post_log_func"); --draft adds it since v1.0.40.
+    - libgpg-error0
   include_libs:
     - libstdc++.so.6
     - libgcc_s.so.1
     - libharfbuzz.so.0
+    - libgpg-error.so.0
+    - libwayland-client.so.0
+    - libfontconfig.so.1
   exclude:
     - mesa-libgallium
     - libegl-mesa0

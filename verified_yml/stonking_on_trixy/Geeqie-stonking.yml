@@ -1,6 +1,12 @@
 app: geeqie
 bundle_libc: true
+# The app looks up its own executable (/proc/self/exe or Qt's applicationDirPath());
+# start it through a loader copy in usr/bin (v1.0.43; --draft adds it since v1.0.44).
+loader_in_bin: true
 prune_docs: true
+# Relocate hardcoded /usr paths (has /usr/share/color; found by the v1.0.44 --draft)
+binpatch_files:
+  - usr/bin/geeqie
 
 ingredients:
   dist: stonking
@@ -17,12 +23,16 @@ ingredients:
     - libpangocairo-1.0-0
     - libpangoft2-1.0-0
     - libfontconfig1
+    # The bundled libgcrypt 1.12 needs libgpg-error >= 1.56, trixie has 1.51
+    # ("undefined symbol: gpgrt_add_post_log_func"); --draft adds it since v1.0.40.
+    - libgpg-error0
   include_libs:
     - libstdc++.so.6
     - libgcc_s.so.1
     - libharfbuzz.so.0
     - libfontconfig.so.1
     - libwayland-client.so.0
+    - libgpg-error.so.0
   exclude:
     - mesa-libgallium
     - libegl-mesa0

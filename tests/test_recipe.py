@@ -293,6 +293,28 @@ class TestVerifiedGthumbResolute(unittest.TestCase):
 class TestVerifiedRecipesExcludeMesa(unittest.TestCase):
     """v1.0.30: every verified recipe must keep the host GPU driver stack (project rule)."""
 
+    def test_verified_libgpg_error_is_kept_as_deb_and_lib(self):
+        """v1.0.45: a bundled libgpg-error0 must also survive the excludelist (and vice versa).
+
+        Resolute, stonking and forky ship libgcrypt 1.12, which needs libgpg-error >= 1.56;
+        trixie has 1.51 ("undefined symbol: gpgrt_add_post_log_func"). The review of the
+        verified recipes added both entries wherever the v1.0.44 --draft adds them.
+        """
+        from pathlib import Path
+        verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
+        mismatched = []
+        for yml in sorted(verified_dir.glob("*/*.yml")):
+            recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
+            has_deb = "libgpg-error0" in recipe.all_include_debs
+            has_lib = "libgpg-error.so.0" in recipe.all_include_libs
+            if has_deb != has_lib:
+                mismatched.append(yml.name)
+        self.assertEqual(mismatched, [])
+        for name in ("resolute_on_trixy/Kdenlive-resolute.yml", "forky_on_trixy/Okular.yml",
+                     "stonking_on_trixy/Geeqie-stonking.yml"):
+            recipe = load_recipe_text((verified_dir / name).read_text(encoding="utf-8"))
+            self.assertIn("libgpg-error0", recipe.all_include_debs, name)
+
     def test_every_verified_recipe_excludes_mesa(self):
         from pathlib import Path
         # Bundling these replaces the host's Mesa/radeonsi drivers with mismatched copies.
@@ -308,7 +330,7 @@ class TestVerifiedRecipesExcludeMesa(unittest.TestCase):
 
 
 class TestVerifiedKateResolute(unittest.TestCase):
-    """v1.0.31: Kate-resolute bundles Sonnet's spell-check backends."""
+    """v1.0.31: Kate-resolute bundles Sonnet's spell-check backends; v1.0.45: matches the v1.0.44 draft."""
 
     def test_recipe(self):
         from pathlib import Path
@@ -317,7 +339,10 @@ class TestVerifiedKateResolute(unittest.TestCase):
         self.assertTrue(recipe.bundle_libc)
         self.assertEqual(recipe.ingredients.dist, "resolute")
         self.assertIn("sonnet6-plugins", recipe.ingredients.packages)
-        self.assertEqual(recipe.binpatch_files, ["usr/bin/kate"])
+        self.assertEqual(recipe.binpatch_files, ["usr/lib/x86_64-linux-gnu/libkateprivate.so.25.12.3"])
+        self.assertTrue(recipe.loader_in_bin)
+        self.assertEqual(recipe.env["QT_QPA_PLATFORMTHEME"], "kde")
+        self.assertIn("plasma-integration", recipe.ingredients.packages)
         self.assertEqual(recipe.script, [])
 
 
@@ -360,7 +385,10 @@ class TestVerifiedAudacityResolute(unittest.TestCase):
 
 
 class TestVerifiedKdenliveResolute(unittest.TestCase):
-    """v1.0.34: Kdenlive-resolute = --draft + wrapped helpers, MLT paths and the KDE platform theme."""
+    """v1.0.34: Kdenlive-resolute = --draft + wrapped helpers, MLT paths and the KDE platform theme.
+
+    v1.0.45: helpers and MLT/frei0r/LADSPA paths are automatic (v1.0.35), loader_in_bin (v1.0.44 draft).
+    """
 
     def test_recipe(self):
         from pathlib import Path
@@ -368,12 +396,14 @@ class TestVerifiedKdenliveResolute(unittest.TestCase):
         recipe = load_recipe_text(path.read_text(encoding="utf-8"))
         self.assertTrue(recipe.bundle_libc)
         self.assertEqual(recipe.ingredients.dist, "resolute")
-        # melt is a symlink (skipped by wrap_bins), so the real ELF melt-7 is wrapped.
-        self.assertEqual(recipe.wrap_bins, ["melt-7", "kdenlive_render", "ffmpeg", "ffprobe",
-                                            "mediainfo", "update-mime-database"])
+        # auto_wrap_bins wraps melt-7, kdenlive_render, ffprobe, ... (v1.0.35).
+        self.assertEqual(recipe.wrap_bins, [])
+        self.assertTrue(recipe.auto_wrap_bins and recipe.loader_in_bin)
         self.assertEqual(recipe.env["QML_IMPORT_PATH"], "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml")
         self.assertEqual(recipe.env["QT_QPA_PLATFORMTHEME"], "kde")
-        self.assertEqual(recipe.env["MLT_REPOSITORY"], "$HERE/usr/lib/x86_64-linux-gnu/mlt-7")
+        # AppRun sets these itself for bundled MLT/frei0r/LADSPA (media_env_defaults).
+        for key in ("MLT_REPOSITORY", "MLT_DATA", "FREI0R_PATH", "LADSPA_PATH"):
+            self.assertNotIn(key, recipe.env)
         for pkg in ("plasma-integration", "qt6-image-formats-plugins", "frei0r-plugins"):
             self.assertIn(pkg, recipe.ingredients.packages)
         self.assertIn("breeze-wallpaper", recipe.ingredients.exclude)
@@ -390,7 +420,9 @@ class TestVerifiedGimpResolute(unittest.TestCase):
         self.assertTrue(recipe.bundle_libc)
         self.assertEqual(recipe.ingredients.dist, "resolute")
         self.assertEqual(recipe.wrap_bins, ["usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/*/*",
-                                            "usr/lib/x86_64-linux-gnu/gimp/3.0/extensions/*/*"])
+                                            "usr/lib/x86_64-linux-gnu/gimp/3.0/extensions/*/*",
+                                            "usr/lib/x86_64-linux-gnu/gimp/gimp-debug-tool-3.2"])
+        self.assertTrue(recipe.loader_in_bin)
         for key in ("GIMP3_DATADIR", "GIMP3_SYSCONFDIR", "GIMP3_PLUGINDIR", "GIMP3_LOCALEDIR",
                     "GEGL_PATH", "BABL_PATH"):
             self.assertTrue(recipe.env[key].startswith("$HERE/"), key)

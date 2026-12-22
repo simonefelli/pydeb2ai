@@ -9,6 +9,9 @@
 
 app: obs-studio
 bundle_libc: true
+# The app looks up its own executable (/proc/self/exe or Qt's applicationDirPath());
+# start it through a loader copy in usr/bin (v1.0.43; --draft adds it since v1.0.44).
+loader_in_bin: true
 prune_docs: true
 # Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)
 binpatch_files:

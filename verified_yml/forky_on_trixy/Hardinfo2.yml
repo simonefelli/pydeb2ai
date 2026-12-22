@@ -26,6 +26,7 @@ ingredients:
     - libgcc_s.so.1
     - libharfbuzz.so.0
     - libfontconfig.so.1
+    - libwayland-client.so.0
   exclude:
     - mesa-libgallium
     - libegl-mesa0
