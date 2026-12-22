@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 36)
+        self.assertEqual(len(ymls), 37)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -395,6 +395,26 @@ class TestVerifiedGimpResolute(unittest.TestCase):
                     "GEGL_PATH", "BABL_PATH"):
             self.assertTrue(recipe.env[key].startswith("$HERE/"), key)
         self.assertEqual(recipe.env["GIMP3_SYSCONFDIR"], "$HERE/etc/gimp/3.0")
+
+
+
+class TestVerifiedKritaResolute(unittest.TestCase):
+    """v1.0.37: Krita-resolute = --draft + KRITA_PLUGIN_PATH + prefix symlinks + QML modules."""
+
+    def test_recipe(self):
+        from pathlib import Path
+        path = Path(__file__).resolve().parent.parent / "verified_yml/resolute_on_trixy/Krita-resolute.yml"
+        recipe = load_recipe_text(path.read_text(encoding="utf-8"))
+        self.assertTrue(recipe.bundle_libc)
+        self.assertEqual(recipe.ingredients.dist, "resolute")
+        self.assertEqual(recipe.env["KRITA_PLUGIN_PATH"], "$HERE/usr/lib/x86_64-linux-gnu/kritaplugins")
+        script = "\n".join(recipe.script)
+        for line in ("ln -s ../share usr/lib/share",
+                     "ln -s ../lib/x86_64-linux-gnu/krita-python-libs usr/share/krita-python-libs",
+                     "ln -s x86_64-linux-gnu/mlt-7 usr/lib/mlt-7"):
+            self.assertIn(line, script)
+        for pkg in ("qml6-module-qtquick-controls", "python3-pyqt6", "libheif-plugin-aomenc"):
+            self.assertIn(pkg, recipe.ingredients.packages)
 
 
 

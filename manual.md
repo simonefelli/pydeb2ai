@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.36`  
+**Version:** `1.0.37`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.36.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.37.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.36` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.37` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -461,6 +461,15 @@ Audio comes from the host: `libasound` and `libjack` are excluded, so ALSA uses 
 
 Known harmless: `Application icon missing: /usr/share/icons/hicolor/...` lines. GIMP takes its window icon from its compiled-in `/usr` prefix; the desktop uses the AppImage's own icon.
 
+### H. An App That Finds Its Files From Its Own Path (`Krita-resolute.yml`)
+`verified_yml/resolute_on_trixy/Krita-resolute.yml` runs Krita 6.0.1 (Qt6, KF6, Python plug-ins via PyQt6) from Ubuntu 26.04 on trixie. Krita works out its install prefix as `<directory of its executable>/../`. Under `bundle_libc` that executable (`/proc/self/exe`) is the bundled `ld-linux` in `usr/lib/x86_64-linux-gnu`, so the prefix is `usr/lib/`. The `--draft` output needed these additions:
+* **`KRITA_PLUGIN_PATH` in `env:`.** Without it Krita finds none of its 169 plugins (colour engines, tools, file formats) and crashes at startup in `KoSvgTextShape::collectPaths` while drawing font previews.
+* **Symlinks in `script:`** that point the paths Krita builds from `usr/lib/` back into the AppDir: `usr/lib/share -> ../share` (without it: "You don't have any resource bundles enabled") and `usr/share/krita-python-libs -> ../lib/x86_64-linux-gnu/krita-python-libs` (without it: "Cannot set Python paths", no Python plug-ins). Inside an AppImage Krita also sets `MLT_REPOSITORY` to `$APPDIR/usr/lib/mlt-7`, so `usr/lib/mlt-7 -> x86_64-linux-gnu/mlt-7`.
+* **Packages the Ubuntu package does not depend on:** `qml6-module-qtquick-controls`, `-layouts`, `-shapes` and `-window` (the Text Properties docker failed with 'module "QtQuick.Controls" plugin "qtquickcontrols2plugin" not found'), `python3-pyqt6` and `qml6-module-qtmultimedia` (Recommends), and `libheif-plugin-aomenc`, `-x265`, `-libde265` (HEIF and AVIF export failed without encoders).
+* **An upstream Scripter fix.** Scripter's editor sets `_documentChanged` but reads `_documentModified`, so Run on a script not yet edited failed with `AttributeError`. A same-line `sed` renames it.
+
+Known harmless: "NOT COOL: Duplicated action name" lines and QML "Binding loop detected" warnings, both from Krita itself.
+
 ---
 
 ## 11. Debugging, Logging & Troubleshooting
@@ -514,6 +523,6 @@ All tests use Python's built-in `unittest` module and verify:
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
 * `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)
 * `--draft` `QML_IMPORT_PATH` for Qt6 QML apps, the KDE platform theme, Qt image formats and commented-out Recommends; `Recommends:` parsing (`tests/test_drafter.py`)
-* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`)
+* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks (`tests/test_recipe.py`)
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes
