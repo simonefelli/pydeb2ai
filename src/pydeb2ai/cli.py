@@ -74,7 +74,13 @@ from .apt import (
 from .drafter import draft_recipe
 from .packager import _human_size, build_type2_appimage, detect_version, resolve_output_target
 from .recipe import RecipeError, load_recipe_file
-from .report import host_library_report, largest_debs, log_host_library_report
+from .report import (
+    host_library_report,
+    largest_debs,
+    log_host_library_report,
+    log_unwrapped_helpers,
+    unwrapped_helpers,
+)
 
 log = logging.getLogger("pydeb2ai")
 
@@ -543,6 +549,8 @@ def run_build(args: argparse.Namespace) -> int:
         excluded_libs = set(read_list_file(data_dir / "excludelist")) - set(recipe.all_include_libs)
         package_names = set(apt_index.by_name) if apt_index is not None else None
         log_host_library_report(host_library_report(appdir, excluded_libs, package_names, excluded_debs))
+        if bundle_libc:
+            log_unwrapped_helpers(appdir, unwrapped_helpers(appdir))
         deb_paths = [work_dir / d for d in dict.fromkeys(active_debs)] if active_debs else sorted(work_dir.glob("*.deb"))
         biggest = largest_debs(deb_paths)
         if biggest:

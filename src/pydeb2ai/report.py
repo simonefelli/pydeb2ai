@@ -213,6 +213,88 @@ def log_host_library_report(report: HostLibraryReport) -> None:
                     "(these files fail to load on hosts without them): %s", ", ".join(items))
 
 
+# Programs here are on AppRun's PATH and wrapped by auto_wrap_bins.
+_BIN_DIRS = ("usr/bin", "usr/sbin", "usr/games", "bin", "sbin")
+
+
+def unwrapped_helpers(appdir: Path) -> List[str]:
+    """Programs outside the bin dirs that would still start with the HOST loader.
+
+    Under bundle_libc a dynamically linked program that the app starts by its full
+    path (OBS's `obs-plugins/obs-ffmpeg/obs-ffmpeg-mux`, GIMP's plug-ins) bypasses
+    AppRun, so the kernel runs it with the host's ld-linux and glibc and it fails
+    ("libobs.so.30: cannot open shared object file") unless `wrap_bins:` lists it.
+    Wrapped programs are shell scripts by now, and `.bin` backups lose their execute
+    bit, so neither is reported. Libraries (`.so` in the name, glibc's libc.so.6 is
+    executable) and glycin loaders (run through the bwrap shim) are skipped.
+    """
+    out: List[str] = []
+    for path, info in iter_elf_files(appdir):
+        rel = path.relative_to(appdir).as_posix()
+        if not info.has_interp or ".so" in path.name or "glycin-loaders" in path.parts:
+            continue
+        if any(rel.startswith(d + "/") for d in _BIN_DIRS) or "/" not in rel:
+            continue
+        try:
+            if not path.stat().st_mode & 0o111:
+                continue
+        except OSError:
+            continue
+        out.append(rel)
+    return out
+
+
+_BUILD_TIME_TOOLS = frozenset({"gdk-pixbuf-query-loaders"})
+
+
+def helpers_named_in_binaries(appdir: Path, helpers: Sequence[str]) -> List[str]:
+    """The helpers whose file name appears as a string in another bundled ELF file.
+
+    A program a library or the app names (`obs-ffmpeg-mux` in obs-ffmpeg.so,
+    `ov511-decomp` in libv4lconvert) is one it likely starts by path; the rest
+    (udev tools, glib's command-line tools) usually only came along with a package.
+    """
+    names = sorted({Path(h).name for h in helpers}, key=len, reverse=True)
+    if not names:
+        return []
+    pattern = re.compile(b"|".join(re.escape(n.encode()) for n in names))
+    helper_set = set(helpers)
+    seen: Set[str] = set()
+    for path, _info in iter_elf_files(appdir):
+        if path.relative_to(appdir).as_posix() in helper_set:
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        seen.update(m.group().decode() for m in pattern.finditer(data))
+        if len(seen) == len(names):
+            break
+    return [h for h in helpers if Path(h).name in seen]
+
+
+def _shorten(items: Sequence[str], limit: int) -> str:
+    return ", ".join(items[:limit]) + (f" and {len(items) - limit} more" if len(items) > limit else "")
+
+
+def log_unwrapped_helpers(appdir: Path, helpers: Sequence[str], limit: int = 12) -> None:
+    """Report unwrapped helper programs: WARNING for those another bundled file names
+    (likely started by the app), INFO for the rest."""
+    if not helpers:
+        return
+    # pydeb2ai writes the gdk-pixbuf loaders.cache itself at build time.
+    named = [h for h in helpers_named_in_binaries(appdir, helpers)
+             if Path(h).name not in _BUILD_TIME_TOOLS]
+    rest = [h for h in helpers if h not in named]
+    if named:
+        log.warning("%d program(s) outside the bin dirs are named in bundled binaries but would "
+                    "start with the host's loader and glibc; add them to wrap_bins: (globs work): %s",
+                    len(named), _shorten(named, limit))
+    if rest:
+        log.info("%d other program(s) outside the bin dirs are not wrapped (add to wrap_bins: "
+                 "if the app runs them): %s", len(rest), _shorten(rest, limit))
+
+
 def largest_debs(deb_paths: Sequence[Path], top: int = 10) -> List[Tuple[str, int]]:
     """Return the `top` biggest .deb files as (package name, size in bytes), largest first."""
     sized: List[Tuple[str, int]] = []

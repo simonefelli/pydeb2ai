@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,8 @@ from pydeb2ai.drafter import (
     needs_bundle_libc,
 )
 from pydeb2ai.recipe import load_recipe_text
+
+_SAMPLE = next((p for p in ("/bin/ls", "/usr/bin/ls", "/bin/true", "/usr/bin/true") if os.path.isfile(p)), None)
 
 
 FORKY_SAMPLE_INDEX = """Package: hardinfo
@@ -605,3 +608,123 @@ class TestAptRecommendsV1035(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDrafterAppPackagesV1039(unittest.TestCase):
+    """v1.0.39: sibling packages, helpers outside bin dirs, same-source Recommends, QML imports."""
+
+    def _index(self):
+        entries = parse_packages_text(
+            "Package: obs-studio\nSource: obs-studio\nVersion: 32.1.0-1\n"
+            "Filename: pool/universe/o/obs-studio/obs-studio_32.1.0-1_amd64.deb\n"
+            "Depends: libobs0t64, libqt6core6t64, libqt6qml6, libc6\nRecommends: obs-plugins, vlc\n\n"
+            "Package: libobs0t64\nSource: obs-studio\nVersion: 32.1.0-1\n"
+            "Filename: pool/universe/o/obs-studio/libobs0t64_32.1.0-1_amd64.deb\n\n"
+            "Package: obs-plugins\nSource: obs-studio\nVersion: 32.1.0-1\n"
+            "Filename: pool/universe/o/obs-studio/obs-plugins_32.1.0-1_amd64.deb\n\n"
+            "Package: obs-studio-data\nSource: obs-studio\nVersion: 32.1.0-1\n"
+            "Filename: pool/universe/o/obs-studio/obs-studio-data_32.1.0-1_all.deb\n\n"
+            "Package: libobs-dev\nSource: obs-studio\nVersion: 32.1.0-1\n"
+            "Filename: pool/universe/o/obs-studio/libobs-dev_32.1.0-1_amd64.deb\n\n"
+            "Package: vlc\nVersion: 3.0-1\nFilename: pool/universe/v/vlc/vlc_3.0-1_amd64.deb\n\n"
+            "Package: libqt6core6t64\nSource: qt6-base (6.10.2-1)\nVersion: 6.10.2-1\n"
+            "Filename: pool/main/q/qt6-base/libqt6core6t64_6.10.2-1_amd64.deb\n\n"
+            "Package: libqt6qml6\nVersion: 6.10.2-1\nFilename: pool/main/q/libqt6qml6_6.10.2-1_amd64.deb\n\n"
+            "Package: qml6-module-qtquick\nVersion: 6.10.2-1\nFilename: pool/main/q/q1_6.10.2-1_amd64.deb\n\n"
+            "Package: qml6-module-qtquick-controls\nVersion: 6.10.2-1\nFilename: pool/main/q/q2_6.10.2-1_amd64.deb\n\n"
+            "Package: qml6-module-qtqml\nVersion: 6.10.2-1\nFilename: pool/main/q/q3_6.10.2-1_amd64.deb\n\n"
+            "Package: libc6\nVersion: 2.43-1\nFilename: pool/main/g/glibc/libc6_2.43-1_amd64.deb\n",
+            base_url="http://archive.ubuntu.com/ubuntu",
+        )
+        idx = AptIndex()
+        idx.add_entries(entries)
+        return idx
+
+    def test_source_field_parsed(self):
+        idx = self._index()
+        self.assertEqual(idx.select_best("libqt6core6t64")[0].source, "qt6-base")
+        self.assertEqual(idx.select_best("libc6")[0].source, "libc6")
+
+    def test_app_source_packages(self):
+        from pydeb2ai.drafter import _collect_transitive_deps, app_source_packages
+        idx = self._index()
+        entry = idx.select_best("obs-studio")[0]
+        # -dev and _all.deb siblings are skipped; vlc is another source.
+        self.assertEqual(app_source_packages(idx, entry, _collect_transitive_deps(idx, entry)),
+                         ["libobs0t64", "obs-plugins"])
+
+    def _inspection(self, td):
+        from pydeb2ai.drafter import inspect_extracted_deb
+        root = Path(td)
+        elf = Path(_SAMPLE).read_bytes().replace(b"/usr", b"/opt")  # a program with no /usr strings
+        files = {
+            "usr/lib/x86_64-linux-gnu/libobs.so.30": b"\x7fELF\x00/usr/share/obs/libobs/\x00",
+            "usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg.so":
+                b"\x7fELF\x00/usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg/obs-ffmpeg-mux\x00",
+            "usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg/obs-ffmpeg-mux": elf,
+            "usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/blur/blur": elf,
+            "usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/sharpen/sharpen": elf,
+            "usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/foggify/foggify.py": b"#!/usr/bin/python3\n",
+            "usr/share/obs/qml/Main.qml": "import QtQuick 2.15\nimport QtQuick.Controls as QQC2\n"
+                                          "import org.example.own 1.0\n  import QtQml.Models\n".encode(),
+        }
+        for rel, data in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(data)
+            os.chmod(root / rel, 0o755 if data is elf else 0o644)
+        return inspect_extracted_deb(root, "obs-studio")
+
+    @unittest.skipUnless(_SAMPLE, "needs a dynamic host program")
+    def test_inspection_and_draft(self):
+        with tempfile.TemporaryDirectory() as td:
+            insp = self._inspection(td)
+        self.assertEqual(insp.hardcoded_usr_paths, [
+            "usr/lib/x86_64-linux-gnu/libobs.so.30",
+            "usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg.so"])
+        self.assertIn("usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg/obs-ffmpeg-mux", insp.other_helpers)
+        self.assertNotIn("usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/foggify/foggify.py", insp.other_helpers)
+        self.assertEqual(insp.qml_imports, ["QtQml.Models", "QtQuick", "QtQuick.Controls", "org.example.own"])
+
+        res = draft_recipe_from_index(index=self._index(), package_name="obs-studio", dist="resolute",
+                                      host_dist="trixie", sources=default_sources_for_dist("resolute"),
+                                      inspection=insp)
+        recipe = load_recipe_text(res.yaml_text)
+        self.assertEqual(recipe.binpatch_files, [
+            "usr/lib/x86_64-linux-gnu/libobs.so.30",
+            "usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg.so"])
+        self.assertIn("  # has /usr/share/obs", res.yaml_text)
+        self.assertEqual(recipe.wrap_bins, [
+            "usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/*/*",
+            "usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg/obs-ffmpeg-mux"])
+        pkgs = recipe.ingredients.packages
+        # Same-source Recommend added, other Recommends stay commented out.
+        self.assertIn("obs-plugins", pkgs)
+        self.assertNotIn("vlc", pkgs)
+        self.assertIn("    # - vlc", res.yaml_text)
+        # QtQml.Models falls back to qml6-module-qtqml; the app's own module matches nothing.
+        for p in ("qml6-module-qtquick", "qml6-module-qtquick-controls", "qml6-module-qtqml"):
+            self.assertIn(p, pkgs)
+        self.assertTrue(any("QML modules" in n for n in res.notes))
+
+    def test_relocation_never_globs_shared_lib_dir(self):
+        from pydeb2ai.drafter import _collapse_relocation_targets
+        self.assertEqual(
+            _collapse_relocation_targets(["usr/lib/x86_64-linux-gnu/liba.so", "usr/lib/x86_64-linux-gnu/libb.so",
+                                          "usr/lib/x86_64-linux-gnu/app/m1.so", "usr/lib/x86_64-linux-gnu/app/m2.so"]),
+            ["usr/lib/x86_64-linux-gnu/liba.so", "usr/lib/x86_64-linux-gnu/libb.so",
+             "usr/lib/x86_64-linux-gnu/app/*.so"])
+
+    def test_helper_globs(self):
+        from pydeb2ai.drafter import _collapse_helper_targets
+        self.assertEqual(_collapse_helper_targets([
+            "usr/lib/x86_64-linux-gnu/app/tool",
+            "usr/lib/x86_64-linux-gnu/app/ext/x/a", "usr/lib/x86_64-linux-gnu/app/ext/x/b",
+            "usr/lib/x86_64-linux-gnu/app/plug-ins/p/p", "usr/lib/x86_64-linux-gnu/app/plug-ins/q/q",
+        ]), ["usr/lib/x86_64-linux-gnu/app/ext/x/*", "usr/lib/x86_64-linux-gnu/app/tool",
+             "usr/lib/x86_64-linux-gnu/app/plug-ins/*/*"])
+
+    def test_vlc_is_not_a_runtime_library(self):
+        from pydeb2ai.drafter import _runtime_library_packages
+        idx = AptIndex()
+        idx.add_entries(parse_packages_text("Package: libvlc5\nVersion: 3.0-1\nFilename: pool/v/libvlc5_3.0-1_amd64.deb\n"))
+        self.assertEqual(_runtime_library_packages(idx, ["libvlc.so.5"], set(), None, None), [])

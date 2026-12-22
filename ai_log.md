@@ -436,3 +436,17 @@ Improvements from the Audacity and Kdenlive work: the manual fixes those two rec
   * `wrap_bins:` `obs-ffmpeg-mux`, outside the `bin` dirs `auto_wrap_bins` scans; without it MKV recording failed with "libobs.so.30: cannot open shared object file".
 * **Not tested:** virtual camera (needs host `v4l2loopback-dkms`), NVENC, PipeWire portal capture on Wayland.
 * **Docs & Tests:** Updated `README.md` and `manual.md` (new recipe pattern I, test list). Added 1 test (152 total).
+
+
+## v1.0.39 (2026-12-22)
+Improvements from the GIMP, Krita and OBS Studio work, so `--draft` produces the fixes those recipes needed by hand:
+* **`--draft` inspects the app's sibling packages:** `PackageEntry` now keeps the `Source:` field. Besides the root `.deb`, the draft downloads the packages built from the same source that it bundles (dependencies or Recommends; not `-dev`/`-dbg`/`-doc`, not `_all.deb`), e.g. OBS's `libobs0t64` and `obs-plugins`, GIMP's `libgimp-3.0-0`.
+* **More `binpatch_files:`:** every ELF file under `usr/lib` of those packages is checked for compiled-in `/usr` paths (before: only `.so*` files in a directory named after the package), finding `libobs.so.30` and `obs-plugins/obs-ffmpeg.so`. Each entry gets a `# has /usr/...` comment. Libraries in `usr/lib` or `usr/lib/<triplet>` are never collapsed into a `*.so` glob, which would patch the bundled glibc.
+* **Helpers outside the bin dirs:** dynamically linked executables under `usr/lib` (OBS's `obs-ffmpeg-mux`, GIMP's 121 plug-ins and extensions) go to `wrap_bins:`, as `dir/*` or `parent/*/*` globs. The OBS draft now builds and records MKV without changes.
+* **Same-source Recommends** are added instead of commented out (`obs-plugins`).
+* **QML imports:** `import` lines of the app's `.qml` files are mapped to `qml6-module-*`/`qml-module-*` packages the app does not depend on (Krita: the four `qml6-module-qtquick-*` it lacked; Kdenlive: `qml6-module-qtquick-effects`).
+* **`libvlc5` skipped** as a `dlopen()` library (useless without VLC's plugins; OBS's VLC source names it).
+* **Logging:** each draft addition is logged as `INFO Draft: <what> (<why>)`. `binpatch_files:` log lines name the `/usr` paths each file had. New build report (`bundle_libc`): ELF programs outside the bin dirs that are not wrapped; those named in another bundled binary are a `WARNING` (OBS without the `wrap_bins:` entry: `obs-ffmpeg-mux`), the rest `INFO`.
+* **Checked:** `--draft` re-run for OBS Studio, Krita, GIMP, Kdenlive and Audacity. The OBS draft built and was smoke-tested unchanged (plugins, Python/Lua scripts, MKV recording via the wrapped muxer). The GIMP draft now binpatches `libgimpbase`/`libgimpwidgets` (the verified recipe sets `GIMP3_*` env vars instead) and wraps `plug-ins/*/*`; built in the sandbox with `GEGL_PATH`/`BABL_PATH` exported by hand, all plug-ins registered and PNG/JPEG export worked. It still needs those two variables (GEGL is a dependency, not part of GIMP's source) and `GIMP3_SYSCONFDIR` (`/etc/gimp/3.0/templaterc`).
+* **Log fix:** the path list in `binpatch_files:` log lines only names real `/usr/<share|lib|bin|...>` paths, not random bytes such as `/usr/shaI3` in compressed data.
+* **Docs & Tests:** Updated `manual.md` (draft section, build reports, test list). Added 8 tests (160 total).

@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.38`  
+**Version:** `1.0.39`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.38.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.39.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.38` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.39` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -124,6 +124,13 @@ pydeb2ai [OPTIONS] RECIPE
 For Qt6 apps with a QML user interface (they depend on `libqt6qml6`), `--draft` sets `QML_IMPORT_PATH` to the bundled `usr/lib/<triplet>/qt6/qml`: Qt otherwise looks next to its executable, which is `ld-linux` under `bundle_libc`, and in its compiled-in `/usr` path (Kdenlive's splash and welcome screens failed with "plugin qtquickcontrols2plugin not found"). Every Qt6 app also gets `qt6-image-formats-plugins` (WebP, TIFF, ...: Kdenlive's splash is a WebP). KDE Frameworks apps (they depend on `libkf6iconthemes6`) get `plasma-integration` and `QT_QPA_PLATFORMTHEME: "kde"`: only the KDE platform theme recolours Breeze icons for the active colour scheme, and the host's platform theme cannot load under `bundle_libc`, so with a dark scheme the toolbar icons were dark on dark. The app's `Recommends:` that the draft does not add are listed under `packages:` as commented-out lines (`# - frei0r-plugins`), ready to uncomment. For KDE apps that use the Sonnet spell checker, `--draft` adds its backend plugins (`sonnet6-plugins` for KF6, `sonnet-plugins` for KF5), which apps only recommend; the dictionaries come from the host. Under `bundle_libc`, `--draft` also lists the ELF helper programs the app ships in `usr/libexec/` (except glycin loaders) under `wrap_bins:`. If the app links GStreamer directly but depends on no plugin packages, it adds the common playback set: `gstreamer1.0-plugins-base`, `-good`, `-libav`, `-gl`, `-pulseaudio`, plus `-gtk4` or `-gtk3` for the toolkit. It then notes this in the draft header.
 
 `--draft` also looks for libraries the app loads at runtime with `dlopen()`, which are never package dependencies. It collects the library names (`libmp3lame.so.0`, or `libavformat.so.%d` for "any major version") written as strings in the app's own binaries and modules, including the UTF-32 strings wxWidgets uses. It then adds the matching packages that are not already in the dependency tree and are not left to the host by the exclude lists. For Audacity this adds `libavformat62` (FFmpeg import/export) and notes it in the draft header. The `/usr/lib/debug/.dwz/...` debug link that Ubuntu and Debian binaries carry no longer counts as a hardcoded `/usr` path for `binpatch_files:`.
+
+Since v1.0.39 `--draft` inspects the app's whole source package, not only the root `.deb`. It reads the `Source:` field and also downloads the sibling packages the draft bundles (dependencies or Recommends built from the same source, skipping `-dev`/`-doc` and architecture-independent `_all.deb` packages: for OBS Studio `libobs0t64` and `obs-plugins`). In all of them it checks every ELF file under `usr/lib`, so it finds:
+* **More `binpatch_files:`.** The app's shared libraries and plugins with compiled-in `/usr` paths (OBS's `libobs.so.30` and `obs-plugins/obs-ffmpeg.so`, GIMP's `libgimpbase`). Each entry has a comment line naming the paths found (`# has /usr/share/obs`). Libraries in `usr/lib` or `usr/lib/<triplet>` are always listed one by one, never as a `*.so` glob that would also patch the bundled glibc.
+* **More `wrap_bins:`.** Dynamically linked, executable programs outside the `bin` directories, which `auto_wrap_bins` does not reach (OBS's `obs-ffmpeg-mux`, GIMP's plug-ins). Two or more in one directory become `dir/*`; one per directory under a common parent becomes `parent/*/*` (GIMP's `plug-ins/*/*`).
+* **QML modules.** For Qt apps that use QML, the modules the app's `.qml` files import are mapped to `qml6-module-*` (Qt5: `qml-module-*`) packages and added when the app does not depend on them (Krita: `qml6-module-qtquick-controls`, `-layouts`, `-shapes`, `-window`). When the full module id has no package the last part is dropped (`QtQml.Models` -> `qml6-module-qtqml`).
+
+Recommends built from the app's own source package are added to `packages:` rather than commented out (OBS's `obs-plugins`). `libvlc5` is never added as a `dlopen()` library: it does nothing without VLC's plugin tree. Every addition is logged as an `INFO Draft: ...` line with its reason.
 
 ### Runtime Environment Variables (When Running the Built AppImage)
 * `APPIMAGE_DEBUG_LOG=/tmp/app.log` — Supported by `bundle_libc` `AppRun` scripts; logs `HERE`, `LOADER`, `LIB_PATH`, `TARGET_BIN`, `SCRIPT_INTERP`, arguments, and full stdout/stderr to the specified file.
@@ -251,7 +258,7 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
 * **C++ / Qt / Rust apps:** Add `libstdc++6` to `include_debs` and `libstdc++.so.6`, `libgcc_s.so.1`, `libharfbuzz.so.0` to `include_libs` so the newer GCC runtime matches the bundled glibc.
 * **GTK 3/4 / Pango / Fontconfig apps:** Add `libpango-1.0-0`, `libpangocairo-1.0-0`, `libpangoft2-1.0-0`, `libfontconfig1` to `include_debs` and their `.so` names (plus `libharfbuzz.so.0`, and optionally `libfreetype.so.6`) to `include_libs`.
 * **GPU drivers:** Always exclude `mesa-libgallium`, `libegl-mesa0`, and `libglx-mesa0` so the app uses the host's GPU driver stack rather than bundling hundreds of megabytes of mismatched Mesa drivers.
-* **Helper programs and media:** List the app's own helper programs (typically under `usr/libexec/<app>/`) in `wrap_bins:`; `--draft` does this automatically. Media playback needs the GStreamer plugin packages in `packages:`; the plugins that `data/excludedeblist` blocks (`-base`, `-good`, `-ugly`, `-pulseaudio`) also need `include_debs:`. The `GST_*` settings and the scanner wrapper are automatic.
+* **Helper programs and media:** List the app's own helper programs (under `usr/libexec/<app>/` or the app's `usr/lib` directories) in `wrap_bins:`; `--draft` does this automatically, and the build log warns about any it can see that are still unwrapped. Media playback needs the GStreamer plugin packages in `packages:`; the plugins that `data/excludedeblist` blocks (`-base`, `-good`, `-ugly`, `-pulseaudio`) also need `include_debs:`. The `GST_*` settings and the scanner wrapper are automatic.
 * **Hardcoded `/usr` paths:** Never use global `binpatch: true` (it would rewrite the bundled glibc). List the app's own binaries/modules in `binpatch_files:` instead; this replaces the older `sed -i 's|/usr|././|g' ...` + `sed -i '/^EXEC_LINE=/i cd "$HERE/usr"' ./AppRun` script pair, which `--draft` no longer emits.
 
 ---
@@ -471,7 +478,7 @@ Known harmless: `Application icon missing: /usr/share/icons/hicolor/...` lines. 
 Known harmless: "NOT COOL: Duplicated action name" lines and QML "Binding loop detected" warnings, both from Krita itself.
 
 ### I. An App That Starts Helpers by Full Path (`Obs-studio-resolute.yml`)
-`verified_yml/resolute_on_trixy/Obs-studio-resolute.yml` runs OBS Studio 32.1.0 (Qt6, Python and Lua scripting) from Ubuntu 26.04 on trixie. The `--draft` output needed these additions:
+`verified_yml/resolute_on_trixy/Obs-studio-resolute.yml` runs OBS Studio 32.1.0 (Qt6, Python and Lua scripting) from Ubuntu 26.04 on trixie. The v1.0.37 `--draft` output needed these additions; since v1.0.39 `--draft` produces all three itself:
 * **`obs-plugins`.** `--draft` lists it only as a skipped Recommend, but it holds the PipeWire (Wayland) screen capture, ALSA, JACK, DeckLink and VLC source plugins.
 * **`binpatch_files:` for `libobs.so.30` and `obs-plugins/obs-ffmpeg.so`.** libobs looks for its plugins and their data under the compiled-in `/usr/lib/x86_64-linux-gnu/obs-plugins` and `/usr/share/obs`, and `obs-ffmpeg` starts `obs-ffmpeg-mux` by its `/usr` path.
 * **`wrap_bins:` for `usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg/obs-ffmpeg-mux`.** `auto_wrap_bins` only looks in the `bin` directories, so this helper started with the host loader and MKV recording failed with "libobs.so.30: cannot open shared object file". Hybrid MP4 recording is muxed inside OBS and worked without it.
@@ -489,6 +496,8 @@ Known harmless: "Failed to load 'en-US' text" for the DeckLink modules and "A De
   * `Host must provide N excluded libraries: libOpenGL.so.0 (libopengl0), ...`: libraries bundled files need that `data/excludelist`, `data/excludedeblist` or the recipe's `exclude:` leave to the host, with the likely package. Check these are installed on the target system (the package name is derived from the soname, e.g. `libjack.so.0` is listed as `libjack0`, while Debian desktops usually have `libjack-jackd2-0`);
   * `WARNING Needed but neither bundled nor left to the host by the exclude lists`: a real gap; each entry names the first file that needs the library (often an optional plugin, such as libcaca's GL plugin needing `libGLU.so.1`);
   * `Largest bundled packages (.deb size)`: the ten biggest `.deb`s, to spot candidates for `exclude:` (Kdenlive's 38 MB `breeze-wallpaper`).
+  * (v1.0.39, `bundle_libc` only) `WARNING N program(s) outside the bin dirs are named in bundled binaries but would start with the host's loader and glibc`: programs another bundled file names (so it probably starts them by path) that no `wrap_bins:` entry covers. Without a wrapper they fail on the host (OBS's `obs-ffmpeg-mux`: "libobs.so.30: cannot open shared object file"). Add the app's own ones to `wrap_bins:`. Library tools such as glib's `gio-launch-desktop` and libv4l's `ov511-decomp` also show up here. Programs nothing names (udev tools, `glib-compile-schemas`) are listed at `INFO` level.
+* **`binpatch_files:` log lines (v1.0.39)** name the `/usr` paths each file contained, e.g. `relocated /usr -> ././ in usr/lib/x86_64-linux-gnu/libobs.so.30 (/usr/share/obs, /usr/local/share, /usr/lib/x86_64-linux-gnu)`.
 * **Trace runtime launches (`bundle_libc`):**
   ```sh
   APPIMAGE_DEBUG_LOG=/tmp/run.log ./out/MyApp.AppImage
@@ -535,4 +544,5 @@ All tests use Python's built-in `unittest` module and verify:
 * `--draft` `QML_IMPORT_PATH` for Qt6 QML apps, the KDE platform theme, Qt image formats and commented-out Recommends; `Recommends:` parsing (`tests/test_drafter.py`)
 * ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks and the OBS Studio recipe's binpatched libobs and wrapped `obs-ffmpeg-mux` (`tests/test_recipe.py`)
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
+* `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes
