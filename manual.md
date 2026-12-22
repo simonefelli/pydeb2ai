@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.39`  
+**Version:** `1.0.40`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.39.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.40.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.39` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.40` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -131,6 +131,8 @@ Since v1.0.39 `--draft` inspects the app's whole source package, not only the ro
 * **QML modules.** For Qt apps that use QML, the modules the app's `.qml` files import are mapped to `qml6-module-*` (Qt5: `qml-module-*`) packages and added when the app does not depend on them (Krita: `qml6-module-qtquick-controls`, `-layouts`, `-shapes`, `-window`). When the full module id has no package the last part is dropped (`QtQml.Models` -> `qml6-module-qtqml`).
 
 Recommends built from the app's own source package are added to `packages:` rather than commented out (OBS's `obs-plugins`). `libvlc5` is never added as a `dlopen()` library: it does nothing without VLC's plugin tree. Every addition is logged as an `INFO Draft: ...` line with its reason.
+
+Since v1.0.40, for apps that use Python, `--draft` adds the `python3-*` packages the app recommends instead of commenting them out: they are what its Python scripts import, and the bundled Python cannot use the host's modules (Inkscape's extensions need `python3-lxml`, `-numpy`, `-scour`, ...). Under `bundle_libc`, an app that pulls in `libgcrypt20` also keeps `libgpg-error0` (`include_debs:`/`include_libs:`): the host's copy can be too old for the bundled libgcrypt (resolute's libgcrypt 1.12 needs libgpg-error 1.56, trixie has 1.51; Inkscape failed at startup with "undefined symbol: gpgrt_add_post_log_func").
 
 ### Runtime Environment Variables (When Running the Built AppImage)
 * `APPIMAGE_DEBUG_LOG=/tmp/app.log` — Supported by `bundle_libc` `AppRun` scripts; logs `HERE`, `LOADER`, `LIB_PATH`, `TARGET_BIN`, `SCRIPT_INTERP`, arguments, and full stdout/stderr to the specified file.
@@ -248,7 +250,7 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
   ```sh
   exec "$LOADER" --library-path "$LIB_PATH" "$TARGET_BIN" $BIN_ARGS "$@"
   ```
-* Automatically exports `GCONV_PATH`, `GSETTINGS_SCHEMA_DIR`, relocatable `GDK_PIXBUF_MODULE_FILE`, `PYTHONHOME`/`PYTHONPATH`/`PYTHONDONTWRITEBYTECODE=1`, `GI_TYPELIB_PATH`, and `LIBHEIF_PLUGIN_PATH`. `GI_TYPELIB_PATH` also lists private typelib dirs such as gjs's `usr/lib/<triplet>/gjs/girepository-1.0` (`GjsPrivate`), after the public ones.
+* Automatically exports `GCONV_PATH`, `GSETTINGS_SCHEMA_DIR`, relocatable `GDK_PIXBUF_MODULE_FILE`, `PYTHONHOME`/`PYTHONPATH`/`PYTHONDONTWRITEBYTECODE=1`, `GI_TYPELIB_PATH`, and `LIBHEIF_PLUGIN_PATH`. Since v1.0.40 it also raises the soft open-file limit (`ulimit -n`) to the hard limit, at most 65536 (native AppRuns too): GtkSourceView 4 with libxml2 2.15 keeps about 700 language files open, and Inkscape crashed with "Too many open files" under the usual 1024. `GI_TYPELIB_PATH` also lists private typelib dirs such as gjs's `usr/lib/<triplet>/gjs/girepository-1.0` (`GjsPrivate`), after the public ones.
 * Detects `#!` script entrypoints (Python, gjs, shell launchers) and runs them through the bundled interpreter, keeping the shebang's options (`#!/usr/bin/gjs -m`, `#!/usr/bin/env -S gjs -m`). An ELF interpreter such as `gjs` is started through the bundled `ld-linux`; a shim such as the bundled `python3` is run directly.
 * Handles `Exec=env NAME=VALUE ... prog` launchers (Audacity: `env GDK_BACKEND=x11 audacity %F`). AppRun sets the variables itself and runs `prog` through the bundled loader; before v1.0.33, `env` started `prog` with the host's loader and the bundled libraries were never found. A variable that is already set (by the recipe's `env:` or the user) keeps its value. `env` with options (`-u`, `-i`, `-S`) is left as it is.
 * The loader is found by the name `ld-linux*.so.<digit>`, so an alias such as Audacity's `ld-linux-x86-64.so.2-h` symlink to AppRun is never picked by mistake.
@@ -487,6 +489,19 @@ Host-side features: VAAPI encoding uses the host's VA driver; NVENC needs the NV
 
 Known harmless: "Failed to load 'en-US' text" for the DeckLink modules and "A DeckLink iterator could not be created" without DeckLink hardware.
 
+### J. An App With Python Extensions (`Inkscape-resolute.yml`)
+`verified_yml/resolute_on_trixy/Inkscape-resolute.yml` runs Inkscape 1.4.3 (GTK3, Python extensions) from Ubuntu 26.04 on trixie. The v1.0.39 `--draft` output needed these additions; since v1.0.40 `--draft` produces the first two itself, and the third is in every AppRun:
+* **Python modules.** The extensions import `lxml`, `numpy`, `scour`, `cssselect` and `platformdirs`, which `inkscape` only recommends.
+* **`libgpg-error0` kept.** Resolute's libgcrypt needs a newer libgpg-error than trixie has, so Inkscape did not start.
+* **A higher open-file limit.** The XML editor's GtkSourceView keeps about 700 files open; with a 1024 limit Inkscape crashed with "Too many open files" while loading icons.
+
+Added by hand:
+* **`env: INKSCAPE_COMMAND: "$HERE/AppRun"`.** Extensions that convert text to paths (HPGL, plotter, DXF) run `inkscape` again through `inkex`. The raw `usr/bin/inkscape` needs AppRun's loader and environment and failed with "libgiomm-2.4.so.1: cannot open shared object file".
+* **`python3-gi` and `gir1.2-gtk-3.0`** for `inkex.gui`, which some extension dialogs use.
+* **`wrap_bins:`** `gio-launch-desktop` and `dconf-service`, which the build report flags.
+
+Known harmless: `CMSSystem::load_profiles` lines about duplicate or invalid ICC profiles in the host's `/usr/share/color/icc`, and on the command line "Failed to wrap object of type 'PangoFT2FontMap'".
+
 ---
 
 ## 11. Debugging, Logging & Troubleshooting
@@ -542,7 +557,7 @@ All tests use Python's built-in `unittest` module and verify:
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
 * `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)
 * `--draft` `QML_IMPORT_PATH` for Qt6 QML apps, the KDE platform theme, Qt image formats and commented-out Recommends; `Recommends:` parsing (`tests/test_drafter.py`)
-* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks and the OBS Studio recipe's binpatched libobs and wrapped `obs-ffmpeg-mux` (`tests/test_recipe.py`)
+* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks and the OBS Studio recipe's binpatched libobs and wrapped `obs-ffmpeg-mux` and the Inkscape recipe's `INKSCAPE_COMMAND` (`tests/test_recipe.py`); `--draft` Python Recommends and `libgpg-error0` (`tests/test_drafter.py`); the AppRun open-file limit (`tests/test_apprun.py`)
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes
