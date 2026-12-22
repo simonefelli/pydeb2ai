@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .apprun import bundled_lib_path, detect_private_lib_dirs, render_ld_shim
+from .apprun import LOADER_BIN_DIR, bundled_lib_path, detect_private_lib_dirs, render_ld_shim, sh_find_loader
 from .apt import download_file, read_list_file
 from .debver import version_sort_key
 
@@ -535,6 +535,47 @@ def _find_bundled_loader(appdir: Path) -> Optional[Path]:
     return None
 
 
+def install_loader_in_bin(appdir: Path, bundle_libc: bool, enabled: bool) -> Optional[Path]:
+    """Copy the bundled ld-linux into usr/bin for `loader_in_bin: true` (bundle_libc only).
+
+    Under bundle_libc every program runs as `ld-linux --library-path ... prog`, so the
+    kernel's idea of the running executable (/proc/self/exe, Qt's applicationDirPath,
+    Blender's program path) is the loader, not the program. Apps that build paths from
+    their executable's directory (`<exe dir>/../share`, `<exe dir>/../lib/...`) then
+    look under usr/lib/<triplet>/ instead of usr/ (Krita: no resources, no plug-ins).
+    With a real copy of the loader in usr/bin, which AppRun and every shim prefer, those
+    paths land in the AppDir's usr/ again. It must be a copy: /proc/self/exe resolves
+    symlinks, and a hard link would be stored as one file anyway by mksquashfs.
+    """
+    if not enabled:
+        return None
+    if not bundle_libc:
+        log.warning("loader_in_bin: true has no effect without bundle_libc: true")
+        return None
+    bin_dir = appdir / LOADER_BIN_DIR
+    for existing in bin_dir.glob("ld-linux*.so.[0-9]"):
+        if existing.is_file() and not existing.is_symlink():
+            return existing
+    loader = None
+    for p in sorted(appdir.rglob("ld-linux*.so.[0-9]")):
+        if p.is_file() and len(p.relative_to(appdir).parts) <= 4:
+            loader = p
+            break
+    if loader is None:
+        log.warning("loader_in_bin: no bundled ld-linux found; AppRun keeps its default loader")
+        return None
+    src = loader.resolve()
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    dest = bin_dir / loader.name
+    if dest.is_symlink():
+        dest.unlink()
+    shutil.copy2(src, dest)
+    os.chmod(dest, 0o755)
+    log.info("loader_in_bin: copied %s to %s, so apps see usr/bin as their executable's directory",
+             loader.relative_to(appdir), dest.relative_to(appdir))
+    return dest
+
+
 def generate_pixbuf_cache(appdir: Path, bundle_libc: bool) -> None:
     """Auto-generate relocatable gdk-pixbuf loaders.cache when loaders exist.
 
@@ -642,7 +683,7 @@ def install_glycin_bwrap_shim(
         '    /usr/libexec/glycin-loaders/*)\n'
         '      BIN="$HERE$1"\n'
         '      shift\n'
-        '      LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.[0-9]\' 2>/dev/null | head -n 1)"\n'
+        + sh_find_loader("      ") +
         f'      LIB_PATH="{lib_path}"\n'
         '      exec "$LOADER" --library-path "$LIB_PATH" "$BIN" "$@"\n'
         '      ;;\n'

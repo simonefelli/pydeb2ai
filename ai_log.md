@@ -468,6 +468,14 @@ Improvements from the GIMP, Krita and OBS Studio work, so `--draft` produces the
 * **Docs & Tests:** Updated `README.md` and `manual.md` (draft section, AppRun section, new recipe pattern K, test list). Added 5 tests (170 total).
 
 
+## v1.0.43 (2026-12-22)
+Apps see their own executable in usr/bin.
+* **`loader_in_bin: true` (new recipe key, opt-in, `bundle_libc` only):** the build copies the bundled `ld-linux` to `usr/bin/` (a real copy, since `/proc/self/exe` resolves symlinks), and AppRun, every `ld-linux` shim (`python3`, `wrap_bins:`, auto-wrapped helpers, QtWebEngine, gst-plugin-scanner) and the glycin `bwrap` shim prefer that copy. Programs run as `ld-linux prog` see the loader as their own executable, so apps that build paths from its directory now find `usr/` instead of `usr/lib/<triplet>/`. Off by default (Simone's choice), so the other recipes start exactly as before; the default can flip after more recipes prove it.
+* **Krita recipe:** `loader_in_bin: true` replaces `KRITA_PLUGIN_PATH` and the `usr/lib/share` and `krita-python-libs` symlinks. Sandbox: identical resource database (brushes, presets, patterns, bundles), Python plug-in path, KRA/WebP/JXL export, GUI starts; the "Duplicated action name" lines are gone (the `usr/lib/share` link made Krita read its action files twice).
+* **Blender recipe:** `loader_in_bin: true` replaces `BLENDER_SYSTEM_PYTHON`. Sandbox: GUI, Cycles render, glTF/FBX export with numpy, also with a venv first in `PATH`. `BLENDER_SYSTEM_RESOURCES` stays (absolute scripts path).
+* **Audacity** keeps the old layout: its `<loader>-h` plugin-host link would have to move to `usr/bin`.
+* **Docs & Tests:** `manual.md` (key table, bundle_libc section, patterns E, H, K, test list), `examples/example.yml`, README. Added 5 tests (183 total).
+
 ## v1.0.42 (2026-12-22)
 Lessons from the Inkscape and Blender recipes.
 * **AppRun hides a host venv from the bundled Python:** when Python is bundled, `PATH` entries whose parent holds a `pyvenv.cfg` are dropped and `VIRTUAL_ENV` is unset. Blender's numpy failure on the user's machine came from a venv `bin` on `PATH` (v1.0.41 fixed it for Blender with the `python3.14` link).

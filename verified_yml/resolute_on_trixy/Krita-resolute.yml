@@ -3,9 +3,15 @@
 # Verified: sandbox (brush presets/bundles, ICC profiles, painting, Python plug-ins and the
 # Krita Python API, QML dockers, export to PNG/JPEG/WebP/TIFF/PSD/ORA/KRA/EXR/JXL/HEIF/AVIF),
 # then confirmed on the user's trixie machine (2026-12-22, incl. the Scripter).
+# v1.0.43: loader_in_bin replaces KRITA_PLUGIN_PATH and the usr/lib/share and
+# krita-python-libs symlinks (sandbox: same resources, plug-ins and Python plug-ins).
 
 app: krita
 bundle_libc: true
+# Krita takes its install prefix as "<dir of its executable>/../" and finds its plugins,
+# resources and Python libs from there. Under bundle_libc that executable is the bundled
+# ld-linux; this puts a copy of it in usr/bin, so the prefix is usr/ as in a normal install.
+loader_in_bin: true
 prune_docs: true
 # Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)
 binpatch_files:
@@ -15,20 +21,9 @@ binpatch_files:
 env:
   QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"
   QML_IMPORT_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml"
-  # Krita looks for its plugins (colour engines, tools, filters, file formats) next to
-  # its own executable, which under bundle_libc is the bundled ld-linux. Without this it
-  # finds none and crashes at startup while drawing font previews (KoSvgTextShape).
-  KRITA_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/kritaplugins"
 
 script:
   - |
-    # Krita takes its install prefix as "<dir of its executable>/../". Under bundle_libc
-    # that executable is the bundled ld-linux in usr/lib/x86_64-linux-gnu, so the prefix
-    # is usr/lib/ and Krita finds no resources ("You don't have any resource bundles
-    # enabled") and no Python plug-ins ("Cannot set Python paths"). Point the paths it
-    # builds from that prefix back into the AppDir.
-    ln -s ../share usr/lib/share
-    ln -s ../lib/x86_64-linux-gnu/krita-python-libs usr/share/krita-python-libs
     # Inside an AppImage Krita sets MLT_REPOSITORY to $APPDIR/usr/lib/mlt-7 (animation
     # audio); Ubuntu installs the MLT modules under the multiarch directory.
     ln -s x86_64-linux-gnu/mlt-7 usr/lib/mlt-7

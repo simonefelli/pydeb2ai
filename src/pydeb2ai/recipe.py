@@ -49,6 +49,7 @@ VALID_TOP_KEYS = {
     "chdir_usr",
     "prune_docs",
     "bundle_libc",
+    "loader_in_bin",
     "enable_di",
     "updateinformation",
     "output",
@@ -507,6 +508,8 @@ class Recipe:
     chdir_usr: bool = False
     prune_docs: bool = False
     bundle_libc: bool = False
+    # Under bundle_libc, start programs through a copy of ld-linux in usr/bin (v1.0.43).
+    loader_in_bin: bool = False
     enable_di: bool = False
     updateinformation: str = ""
     output: str = ""
@@ -628,6 +631,7 @@ def load_recipe_text(
         chdir_usr=_parse_bool(data.get("chdir_usr")),
         prune_docs=_parse_bool(data.get("prune_docs")),
         bundle_libc=_parse_bool(data.get("bundle_libc")),
+        loader_in_bin=_parse_bool(data.get("loader_in_bin")),
         enable_di=_parse_bool(data.get("enable_di")),
         updateinformation=str(data.get("updateinformation") or "").strip(),
         output=str(data.get("output") or "").strip(),
