@@ -78,6 +78,10 @@ class PackageEntry:
     provides: List[str] = field(default_factory=list)
     # Only used by --draft, to list what the app recommends but the draft did not add.
     recommends: List[List[str]] = field(default_factory=list)
+    # Source package name (the `Source:` field without its version; defaults to the
+    # package name). --draft uses it to find the app's sibling packages (obs-studio ->
+    # libobs0t64, obs-plugins) that carry its libraries, plugins and helpers.
+    source: str = ""
 
 
 def parse_dep_field(raw: str) -> List[List[str]]:
@@ -141,6 +145,7 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
                     depends=deps,
                     provides=provs,
                     recommends=parse_dep_field(cur.get("Recommends", "")),
+                    source=cur.get("Source", "").split("(", 1)[0].strip() or pkg,
                 )
             )
         cur.clear()
@@ -161,7 +166,7 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
             k, v = raw_line.split(":", 1)
             k = k.strip()
             last_key = k
-            if k in ("Package", "Version", "Filename", "Depends", "Pre-Depends", "Provides", "Recommends"):
+            if k in ("Package", "Source", "Version", "Filename", "Depends", "Pre-Depends", "Provides", "Recommends"):
                 cur[k] = v.strip()
     flush()
     return entries
@@ -236,6 +241,7 @@ def index_local_deb(deb_path: Path) -> Optional[PackageEntry]:
             "-f",
             str(deb_path),
             "Package",
+            "Source",
             "Version",
             "Depends",
             "Pre-Depends",

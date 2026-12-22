@@ -1131,6 +1131,24 @@ def relocate_webkitgtk(appdir: Path) -> List[str]:
     return helpers
 
 
+_USR_STRING_RE = re.compile(
+    rb"/usr/(?:share|lib|lib64|libexec|bin|sbin|games|local)(?:/[A-Za-z0-9._+-]+)?(?![A-Za-z0-9._+-])"
+)
+
+
+def _describe_usr_strings(data: bytes, limit: int = 4) -> str:
+    """Name the /usr paths a binpatch relocates, for the build log."""
+    found: List[str] = []
+    for m in _USR_STRING_RE.finditer(data):
+        text = m.group().decode("ascii", "replace")
+        if text.startswith(("/usr/lib/debug", "/usr/include", "/usr/bin/env")) or text in found:
+            continue
+        found.append(text)
+    if not found:
+        return "no path strings"
+    return ", ".join(found[:limit]) + (f" and {len(found) - limit} more" if len(found) > limit else "")
+
+
 def _binpatch_bytes(data: bytes) -> bytes:
     """Replace `/usr` with the same-length `././`, keeping `/usr/bin/env` shebangs intact."""
     return data.replace(b"/usr", b"././").replace(b"././/bin/env", b"/usr/bin/env")
@@ -1189,7 +1207,8 @@ def apply_binpatch_files(appdir: Path, patterns: Sequence[str]) -> int:
             if patched != data:
                 p.write_bytes(patched)
                 count += 1
-                log.info("binpatch_files: relocated /usr -> ././ in %s", p.relative_to(appdir))
+                log.info("binpatch_files: relocated /usr -> ././ in %s (%s)", p.relative_to(appdir),
+                         _describe_usr_strings(data))
             else:
                 log.debug("binpatch_files: no /usr strings in %s", p.relative_to(appdir))
     return count

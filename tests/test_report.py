@@ -133,3 +133,37 @@ class TestAutoWrap(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(_SAMPLE and _sample_info() and _sample_info().has_interp, "needs a dynamic host program")
+class TestUnwrappedHelpersV1039(unittest.TestCase):
+    def test_reports_named_helpers_as_warnings(self):
+        from pydeb2ai.report import helpers_named_in_binaries, log_unwrapped_helpers, unwrapped_helpers
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            for rel in ("usr/bin/app", "usr/lib/x86_64-linux-gnu/app/mux", "usr/lib/udev/tool",
+                        "usr/lib/x86_64-linux-gnu/libc.so.6"):
+                (appdir / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(_SAMPLE, appdir / rel)
+                os.chmod(appdir / rel, 0o755)
+            # A non-executable .bin backup and a library naming the helper.
+            shutil.copy(_SAMPLE, appdir / "usr/lib/x86_64-linux-gnu/app/old.bin")
+            os.chmod(appdir / "usr/lib/x86_64-linux-gnu/app/old.bin", 0o644)
+            (appdir / "usr/lib/x86_64-linux-gnu/libapp.so.1").write_bytes(
+                Path(_SAMPLE).read_bytes() + b"\x00/usr/lib/x86_64-linux-gnu/app/mux\x00")
+            helpers = unwrapped_helpers(appdir)
+            self.assertEqual(helpers, ["usr/lib/udev/tool", "usr/lib/x86_64-linux-gnu/app/mux"])
+            self.assertEqual(helpers_named_in_binaries(appdir, helpers), ["usr/lib/x86_64-linux-gnu/app/mux"])
+            with self.assertLogs("pydeb2ai.report", level="INFO") as logs:
+                log_unwrapped_helpers(appdir, helpers)
+        warn = [m for m in logs.output if m.startswith("WARNING")]
+        self.assertEqual(len(warn), 1)
+        self.assertIn("app/mux", warn[0])
+        self.assertNotIn("udev", warn[0])
+
+    def test_binpatch_log_names_paths(self):
+        from pydeb2ai.appdir import _describe_usr_strings
+        self.assertEqual(
+            _describe_usr_strings(b"\x00/usr/share/obs/libobs/\x00/usr/lib/debug/.dwz/x\x00/usr/bin/env\x00"),
+            "/usr/share/obs")
+        self.assertEqual(_describe_usr_strings(b"nothing"), "no path strings")

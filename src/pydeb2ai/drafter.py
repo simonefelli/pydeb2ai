@@ -220,6 +220,12 @@ def _load_list_entries(path: Optional[Path]) -> Optional[Set[str]]:
 # `.gnu_debugaltlink` to `/usr/lib/debug/.dwz/<triplet>/<pkg>.debug`, which only a
 # debugger reads. Audacity 3.7.7 had nothing else, yet every one of its 60+ libraries
 # matched and the draft listed them all in binpatch_files.
+_SHARED_LIB_DIRS = frozenset(
+    ["usr/lib", "lib"] + [f"{d}/{t}" for d in ("usr/lib", "lib")
+                          for t in ("x86_64-linux-gnu", "aarch64-linux-gnu", "i386-linux-gnu",
+                                    "arm-linux-gnueabihf")]
+)
+
 _HARDCODED_USR_RE = re.compile(rb"/usr/(?:share/|lib/(?!debug/))[A-Za-z0-9._+-]+")
 
 # Library sonames named as strings in the app's own ELF files. A library the app
@@ -239,6 +245,11 @@ def _find_sonames(data: bytes) -> Set[str]:
         text = run.group().decode("utf-32-le").encode("ascii")
         found.update(m.group().decode("ascii") for m in _SONAME_RE.finditer(text))
     return found
+
+
+# dlopen() targets that are useless on their own: libvlc does nothing without VLC's
+# plugin tree (dozens of vlc-plugin-* packages). OBS's optional VLC source names it.
+_DLOPEN_SKIP_PACKAGES = frozenset({"libvlc5"})
 
 
 def _runtime_library_packages(
@@ -277,6 +288,8 @@ def _runtime_library_packages(
                 continue
         if excl_debs is not None and pkg in excl_debs:
             continue
+        if pkg in _DLOPEN_SKIP_PACKAGES:
+            continue
         if pkg not in out:
             out.append(pkg)
     return out
@@ -297,11 +310,35 @@ class DebInspection:
     # Library sonames named in the app's ELF files (dlopen() candidates), e.g.
     # `libmp3lame.so.0`, or `libavformat.so.%d` for "any major version".
     sonames: List[str] = field(default_factory=list)
+    # Dynamically linked programs outside the bin dirs and usr/libexec that the app
+    # starts by their full path (OBS's obs-plugins/obs-ffmpeg/obs-ffmpeg-mux, GIMP's
+    # plug-ins/<name>/<name>).
+    other_helpers: List[str] = field(default_factory=list)
+    # QML module ids the app's .qml files import (`QtQuick.Controls`, `org.kde.kirigami`).
+    qml_imports: List[str] = field(default_factory=list)
+    # AppDir-relative file -> the hardcoded /usr strings found in it (for draft comments).
+    usr_strings: Dict[str, List[str]] = field(default_factory=dict)
+
+    def merge(self, other: "DebInspection") -> None:
+        """Add another package's findings (the app's sibling packages) to this one."""
+        for name in ("hardcoded_usr_paths", "desktop_icons", "libexec_helpers", "other_helpers"):
+            mine = getattr(self, name)
+            mine.extend(x for x in getattr(other, name) if x not in mine)
+        self.sonames = sorted(set(self.sonames) | set(other.sonames))
+        self.qml_imports = sorted(set(self.qml_imports) | set(other.qml_imports))
+        for k, v in other.usr_strings.items():
+            self.usr_strings.setdefault(k, v)
+
+
+_QML_IMPORT_RE = re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)", re.M)
+# Where AppRun and auto_wrap_bins already put programs on PATH / wrap them.
+_BIN_DIR_PREFIXES = ("usr/bin/", "usr/sbin/", "usr/games/", "bin/", "sbin/")
 
 
 def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
     """Scan extracted root .deb for hardcoded /usr/share or /usr/lib paths in ELF binaries/modules and usr/bin scripts."""
     matched_paths: List[str] = []
+    usr_strings: Dict[str, List[str]] = {}
     desktop_icons: List[str] = []
     found: Set[str] = set()
 
@@ -312,14 +349,29 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             if p.is_file() and not p.is_symlink():
                 candidates.append(p)
 
+    # Every ELF file under usr/lib: the app's plugins and private libraries, and, for
+    # the app's sibling packages, its shared libraries (OBS's libobs.so.30 has its
+    # plugin and data dirs compiled in as /usr/lib/x86_64-linux-gnu/obs-plugins and
+    # /usr/share/obs; obs-plugins/obs-ffmpeg.so starts obs-ffmpeg-mux by its /usr path).
+    # Only the app's own packages are inspected, never its dependencies.
+    other_helpers: List[str] = []
     usr_lib = root_dir / "usr/lib"
     if usr_lib.is_dir():
-        for p in sorted(usr_lib.rglob("*.so*")):
+        for p in sorted(usr_lib.rglob("*")):
             if not p.is_file() or p.is_symlink():
                 continue
-            rel_parts = p.relative_to(root_dir).parts
-            if pkg_name in rel_parts:
-                candidates.append(p)
+            rel = p.relative_to(root_dir).as_posix()
+            if rel.startswith("usr/lib/debug/"):
+                continue
+            try:
+                with p.open("rb") as fh:
+                    if fh.read(4) != b"\x7fELF":
+                        continue
+            except OSError:
+                continue
+            candidates.append(p)
+            if _is_helper_program(p) and "glycin-loaders" not in p.parts:
+                other_helpers.append(rel)
 
     for cand in candidates:
         try:
@@ -336,8 +388,11 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             pattern = _HARDCODED_USR_SCRIPT_RE
         else:
             continue
-        if pattern.search(data):
-            matched_paths.append(cand.relative_to(root_dir).as_posix())
+        hits = sorted({m.group().decode("ascii", "replace") for m in pattern.finditer(data)})
+        if hits:
+            rel_cand = cand.relative_to(root_dir).as_posix()
+            matched_paths.append(rel_cand)
+            usr_strings[rel_cand] = hits
         if pattern is _HARDCODED_USR_RE:
             found.update(_find_sonames(data))
 
@@ -370,12 +425,40 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             if is_elf:
                 libexec_helpers.append(p.relative_to(root_dir).as_posix())
 
+    qml_imports: Set[str] = set()
+    for qml in sorted(root_dir.rglob("*.qml")):
+        if qml.is_file() and not qml.is_symlink():
+            text = qml.read_text(encoding="utf-8", errors="replace")
+            qml_imports.update(m.group(1) for m in _QML_IMPORT_RE.finditer(text))
+
     return DebInspection(
         hardcoded_usr_paths=matched_paths,
         desktop_icons=desktop_icons,
         libexec_helpers=libexec_helpers,
         sonames=sorted(found),
+        other_helpers=other_helpers,
+        qml_imports=sorted(qml_imports),
+        usr_strings=usr_strings,
     )
+
+
+def _is_helper_program(path: Path) -> bool:
+    """True for a dynamically linked, executable program (not a shared library).
+
+    glibc's libc.so.6 is executable and has a program interpreter too, so anything
+    named like a library (`.so` in its name) is never a program here.
+    """
+    from .report import read_elf_info
+
+    if ".so" in path.name:
+        return False
+    try:
+        if not path.stat().st_mode & 0o111:
+            return False
+    except OSError:
+        return False
+    info = read_elf_info(path)
+    return info is not None and info.has_interp
 
 
 def inspect_root_deb_entry(entry: PackageEntry) -> Optional[DebInspection]:
@@ -399,13 +482,93 @@ def inspect_root_deb_entry(entry: PackageEntry) -> Optional[DebInspection]:
         return inspect_extracted_deb(extract_dir, entry.name)
 
 
+def app_source_packages(index: AptIndex, entry: PackageEntry, deps: Set[str]) -> List[str]:
+    """The app's sibling packages worth inspecting: same source package, installed.
+
+    That is the packages built from the app's source (`Source:` field) that the draft
+    bundles, as dependencies or as Recommends it adds: OBS's `libobs0t64` and
+    `obs-plugins`, GIMP's `libgimp-3.0-0`. Architecture-independent (`_all.deb`) data
+    packages hold no programs and are skipped, as are -dev/-dbg/-doc packages.
+    """
+    src = entry.source or entry.name
+    recommended = {alt for group in entry.recommends for alt in group}
+    out: List[str] = []
+    for name in sorted(deps | recommended):
+        if name == entry.name or name.endswith(("-dev", "-dbg", "-dbgsym", "-doc")):
+            continue
+        sib, _ = index.select_best(name)
+        if sib is None or sib.name != name or (sib.source or sib.name) != src:
+            continue
+        if sib.filename.endswith("_all.deb"):
+            continue
+        out.append(name)
+    return out
+
+
+def _collapse_helper_targets(paths: Sequence[str]) -> List[str]:
+    """Collapse helper programs into `wrap_bins:` globs.
+
+    Two or more programs in one directory become `dir/*`; two or more directories under
+    one parent that each hold a single program become `parent/*/*` (GIMP's
+    `plug-ins/<name>/<name>`). `wrap_bins:` globs only wrap ELF programs, so scripts in
+    the same directories are left alone.
+    """
+    by_dir: Dict[str, List[str]] = {}
+    for p in paths:
+        by_dir.setdefault(Path(p).parent.as_posix(), []).append(p)
+    singles_by_parent: Dict[str, List[str]] = {}
+    out: List[str] = []
+    for d, items in sorted(by_dir.items()):
+        if len(items) == 1:
+            singles_by_parent.setdefault(Path(d).parent.as_posix(), []).append(items[0])
+        else:
+            out.append(f"{d}/*")
+    for parent, items in sorted(singles_by_parent.items()):
+        if len(items) > 1 and parent not in _SHARED_LIB_DIRS:
+            out.append(f"{parent}/*/*")
+        else:
+            out.extend(items)
+    return out
+
+
+def _qml_module_packages(
+    index: AptIndex, imports: Sequence[str], deps: Set[str], qt_major: int
+) -> List[str]:
+    """Map QML imports to `qml6-module-*` (Qt6) or `qml-module-*` (Qt5) packages.
+
+    Debian names QML module packages after the module id: `QtQuick.Controls` ->
+    `qml6-module-qtquick-controls`, `org.kde.kirigami` -> `qml6-module-org-kde-kirigami`.
+    When the full id has no package the last component is dropped (`QtQml.Models` ->
+    `qml6-module-qtqml`). Krita 6.0.1 imports QtQuick.Controls, .Layouts, .Shapes and
+    .Window without depending on their packages ('module "QtQuick.Controls" plugin
+    "qtquickcontrols2plugin" not found'). The app's own modules match no package.
+    """
+    prefix = "qml6-module-" if qt_major == 6 else "qml-module-"
+    names = set(index.by_name)
+    out: List[str] = []
+    for module in imports:
+        parts = module.lower().split(".")
+        while parts:
+            cand = prefix + "-".join(parts)
+            if cand in names:
+                if cand not in deps and cand not in out:
+                    out.append(cand)
+                break
+            parts.pop()
+    return out
+
+
 def _collapse_relocation_targets(paths: Sequence[str]) -> List[str]:
-    """Collapse multiple .so files in the same directory into a clean `dir/*.so` glob."""
+    """Collapse multiple .so files in the same directory into a clean `dir/*.so` glob.
+
+    Never in the shared library dirs (usr/lib, usr/lib/<triplet>): a glob there would
+    also patch the bundled glibc and every other bundled library.
+    """
     by_dir: Dict[str, List[str]] = {}
     others: List[str] = []
     for p in paths:
         pp = Path(p)
-        if pp.suffix == ".so":
+        if pp.suffix == ".so" and pp.parent.as_posix() not in _SHARED_LIB_DIRS:
             by_dir.setdefault(pp.parent.as_posix(), []).append(p)
         else:
             others.append(p)
@@ -664,6 +827,32 @@ def draft_recipe_from_index(
     if "polkitd" in deps:
         exclude.append("polkitd")
 
+    # QML modules the app imports but does not depend on (Krita 6: QtQuick.Controls,
+    # .Layouts, .Shapes, .Window). Only for apps that use QML at all.
+    if inspection and inspection.qml_imports and any(p.startswith(("libqt6qml6", "libqt5qml5")) for p in deps):
+        qml_pkgs = _qml_module_packages(index, inspection.qml_imports, deps, 6 if has_qt6 else 5)
+        qml_pkgs = [p for p in qml_pkgs if p not in packages]
+        if qml_pkgs:
+            packages.extend(qml_pkgs)
+            notes.append("QML modules the app imports but does not depend on: " + ", ".join(qml_pkgs) + ".")
+
+    # Recommends built from the app's own source package carry parts of the app itself
+    # (OBS's obs-plugins: PipeWire screen capture, ALSA and JACK), so they are added.
+    app_src = entry.source or entry.name
+    same_source: List[str] = []
+    for group in entry.recommends:
+        for alt in group:
+            alt_entry, _ = index.select_best(alt)
+            if alt_entry is not None and alt_entry.name == alt and (alt_entry.source or alt) == app_src:
+                if alt not in packages and alt not in same_source:
+                    same_source.append(alt)
+                break
+    if same_source:
+        packages.extend(same_source)
+        notes.append(
+            f"Recommends built from the app's source package '{app_src}' added: " + ", ".join(same_source) + "."
+        )
+
     packages = _dedupe(packages)
     # Recommends the draft did not add (Kdenlive: frei0r-plugins, mediainfo, swh-plugins)
     # are listed as commented-out packages, so they are one uncomment away.
@@ -700,6 +889,7 @@ def draft_recipe_from_index(
     ]
     for note in notes:
         lines.append(f"# Note     : {note}")
+        log.info("Draft: %s", note)
     lines.append("")
     needs_binpatch = bool(inspection and inspection.hardcoded_usr_paths and not bundle_libc)
     if inspection and inspection.hardcoded_usr_paths:
@@ -724,12 +914,23 @@ def draft_recipe_from_index(
         lines.append("# Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)")
         lines.append("binpatch_files:")
         for target in relocation_targets:
+            found_strings = _usr_strings_for(inspection, target)
+            if found_strings:
+                lines.append(f"  # has {', '.join(found_strings)}")
+                log.info("Draft: binpatch_files %s (has %s)", target, ", ".join(found_strings))
             lines.append(f"  - {target}")
-    if bundle_libc and inspection and inspection.libexec_helpers:
-        log.debug("Detected libexec helper programs: %s", ", ".join(inspection.libexec_helpers))
-        lines.append("# Helper programs the app starts itself must also use the bundled glibc")
+    helper_targets: List[str] = []
+    if bundle_libc and inspection:
+        helper_targets = list(inspection.libexec_helpers) + [
+            t for t in _collapse_helper_targets(inspection.other_helpers) if t not in inspection.libexec_helpers
+        ]
+    if helper_targets:
+        log.debug("Detected helper programs: %s", ", ".join(inspection.libexec_helpers + inspection.other_helpers))
+        lines.append("# Helper programs the app starts itself (outside usr/bin, so auto_wrap_bins")
+        lines.append("# does not reach them) must also use the bundled glibc")
         lines.append("wrap_bins:")
-        for helper in inspection.libexec_helpers:
+        for helper in helper_targets:
+            log.info("Draft: wrap_bins %s (program outside the bin dirs)", helper)
             lines.append(f"  - {helper}")
 
     if env:
@@ -787,6 +988,17 @@ def draft_recipe_from_index(
     )
 
 
+def _usr_strings_for(inspection: Optional[DebInspection], target: str, limit: int = 4) -> List[str]:
+    """The hardcoded /usr strings found in the file(s) a binpatch_files entry covers."""
+    if inspection is None:
+        return []
+    found: List[str] = []
+    for rel, hits in sorted(inspection.usr_strings.items()):
+        if rel == target or Path(rel).match(target):
+            found.extend(h for h in hits if h not in found)
+    return found[:limit] + (["..."] if len(found) > limit else [])
+
+
 def draft_recipe(
     package_name: str,
     dist: Optional[str] = None,
@@ -816,6 +1028,16 @@ def draft_recipe(
                 inspection = inspect_root_deb_entry(entry)
             except Exception as exc:
                 log.warning("Root .deb inspection skipped (%s)", exc)
+            if inspection is not None:
+                for sib_name in app_source_packages(index, entry, _collect_transitive_deps(index, entry)):
+                    sib, _ = index.select_best(sib_name)
+                    try:
+                        sib_insp = inspect_root_deb_entry(sib) if sib is not None else None
+                    except Exception as exc:
+                        log.warning("Inspection of %s skipped (%s)", sib_name, exc)
+                        continue
+                    if sib_insp is not None:
+                        inspection.merge(sib_insp)
 
     excl_debs = (data_dir / "excludedeblist") if data_dir else None
     excl_libs = (data_dir / "excludelist") if data_dir else None
