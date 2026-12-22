@@ -266,6 +266,28 @@ class TestBuildPipeline(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertIn("Line 2: Unknown top-level key 'exclude'", (self.tmp / "bad.log").read_text())
 
+    def test_unreachable_ppa_stops_the_build(self):
+        """v1.0.46: no silent fallback to the main archive when a PPA can't be read."""
+        recipe = RECIPE.replace(
+            "ingredients:\n", "ingredients:\n  dist: resolute\n  ppas:\n    - owner/name\n"
+        )
+        (self.tmp / "Ppa.yml").write_text(recipe, encoding="utf-8")
+
+        def fake_get(url, timeout=60, errors=None):
+            if errors is not None:
+                errors.append("HTTP Error 404: Not Found")
+            return None
+
+        with mock.patch("pydeb2ai.apt._http_get_bytes", side_effect=fake_get):
+            rc, calls = self._run("--log", "ppa.log", "Ppa.yml")
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [])
+        log_text = (self.tmp / "ppa.log").read_text(encoding="utf-8")
+        self.assertIn("FAILED after", log_text)
+        self.assertIn("APT source(s) unreachable", log_text)
+        self.assertIn("ppa.launchpadcontent.net/owner/name/ubuntu/ resolute main", log_text)
+        self.assertFalse((self.tmp / "demo/demo.AppDir/script_ran").exists())
+
     def test_missing_recipe_and_version_flag(self):
         with mock.patch("sys.stderr"):
             self.assertEqual(main(["--no-log", "Nope.yml"]), 1)

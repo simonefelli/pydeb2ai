@@ -468,6 +468,13 @@ Improvements from the GIMP, Krita and OBS Studio work, so `--draft` produces the
 * **Docs & Tests:** Updated `README.md` and `manual.md` (draft section, AppRun section, new recipe pattern K, test list). Added 5 tests (170 total).
 
 
+## v1.0.46 (2026-12-22)
+An unreachable PPA or source stops the build.
+* **No silent fallback:** a `ppas:` or `sources:` line where no component's `Packages` index can be read (host down, proxy refusal, PPA name typo, PPA without builds for the dist) now stops the build and `--draft` with `N APT source(s) unreachable, stopping so no package comes from the wrong archive`, listing each line with its HTTP/network reason and what to check. Before, the failure was a DEBUG line and the resolver took the package from the main archive: the recipe review built Gthumb-resolute as gThumb 3.12 instead of the PPA's 4.0.4. Every line is tried first, so all broken lines are reported at once.
+* **Missing components only warn:** a line where some components have an index and others don't logs a WARNING naming each missing one (it was DEBUG). A published but empty index counts as reachable.
+* **Checked:** the verified Gthumb-resolute recipe still resolves gThumb 4.0.4 from the PPA with `--dry-run`; the same recipe with a misspelt PPA name stops after the index step.
+* **Docs & Tests:** `manual.md` (`ppas` key, common errors, test list). Added 6 tests (194 total).
+
 ## v1.0.45 (2026-12-22)
 Review of all 40 verified recipes against v1.0.44 (recipes and tests only, no code change).
 * **Checked:** every recipe parses with strict key validation and resolves (`--dry-run`); Pdfbooklet, Weasis and Zoom need the user's local `.deb` files. The 12 Ubuntu and 10 forky recipes were compared with fresh v1.0.44 `--draft` output. The 21 changed recipes were built in the dev sandbox and started under Xvfb (Kdenlive also rendered an MP4 through the auto-wrapped `melt`).

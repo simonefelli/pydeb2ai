@@ -217,7 +217,7 @@ class TestAptIndexFetchV1028(unittest.TestCase):
         from pydeb2ai import apt
         tried = []
 
-        def fake_get(url, timeout=60):
+        def fake_get(url, timeout=60, errors=None):
             tried.append(url)
             return responses.get(url)
 
@@ -278,6 +278,79 @@ class TestAptIndexFetchV1028(unittest.TestCase):
             ("https://deb.example/debian/dists/forky/contrib/binary-arm64", "https://deb.example/debian/"),
             ("https://flat.example/repo", "https://flat.example/repo/"),
         ])
+
+
+class TestUnreachableSourcesV1046(unittest.TestCase):
+    """v1.0.46: an APT source with no readable index stops the build (no silent fallback)."""
+
+    STANZA = TestAptIndexFetchV1028.STANZA
+
+    def _update(self, sources, responses):
+        from unittest import mock
+        from pydeb2ai import apt
+
+        def fake_get(url, timeout=60, errors=None):
+            if url in responses:
+                return responses[url]
+            if errors is not None:
+                errors.append("HTTP Error 404: Not Found")
+            return None
+
+        index = apt.AptIndex()
+        with mock.patch.object(apt, "_http_get_bytes", side_effect=fake_get):
+            total = index.update_from_sources(sources, deb_arch="amd64")
+        return index, total
+
+    def test_unreachable_ppa_raises_with_hint(self):
+        from pydeb2ai import apt
+        main = "https://archive.example/ubuntu/dists/resolute/main/binary-amd64/Packages"
+        with self.assertRaises(apt.SourceUnreachableError) as ctx:
+            self._update(
+                [
+                    "deb https://archive.example/ubuntu resolute main",
+                    "deb https://ppa.launchpadcontent.net/owner/name/ubuntu/ resolute main",
+                ],
+                {main: self.STANZA.encode()},
+            )
+        msg = str(ctx.exception)
+        self.assertIn("1 APT source(s) unreachable", msg)
+        self.assertIn("ppa.launchpadcontent.net/owner/name", msg)
+        self.assertIn("HTTP Error 404", msg)
+        self.assertIn("ppas:", msg)
+        self.assertNotIn("archive.example", msg)
+
+    def test_all_failed_lines_are_listed_after_trying_every_line(self):
+        from pydeb2ai import apt
+        with self.assertRaises(apt.SourceUnreachableError) as ctx:
+            self._update(["deb https://a.example/ x main", "deb https://b.example/repo/ /"], {})
+        msg = str(ctx.exception)
+        self.assertIn("2 APT source(s) unreachable", msg)
+        self.assertIn("a.example", msg)
+        self.assertIn("b.example", msg)
+        self.assertNotIn("ppas:", msg)
+
+    def test_partly_missing_components_only_warn(self):
+        main = "https://repo.example/dists/forky/main/binary-amd64/Packages"
+        with self.assertLogs("pydeb2ai", level="WARNING") as logs:
+            index, total = self._update(
+                ["deb https://repo.example forky main non-free"], {main: self.STANZA.encode()}
+            )
+        self.assertEqual(total, 1)
+        self.assertIn("non-free/binary-amd64", "\n".join(logs.output))
+
+    def test_empty_index_is_not_a_failure(self):
+        # A published but empty Packages file (e.g. a fresh -security pocket) is reachable.
+        idx = "https://repo.example/dists/resolute-security/main/binary-amd64/Packages"
+        index, total = self._update(["deb https://repo.example resolute-security main"], {idx: b""})
+        self.assertEqual(total, 0)
+
+    def test_http_get_bytes_records_reason(self):
+        from unittest import mock
+        from pydeb2ai import apt
+        errors = []
+        with mock.patch.object(apt, "urlopen", side_effect=OSError("Tunnel connection failed: 403 Forbidden")):
+            self.assertIsNone(apt._http_get_bytes("https://ppa.example/Packages.xz", errors=errors))
+        self.assertEqual(errors, ["Tunnel connection failed: 403 Forbidden"])
 
 
 if __name__ == "__main__":

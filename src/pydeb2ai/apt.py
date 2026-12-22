@@ -172,8 +172,17 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
     return entries
 
 
-def _http_get_bytes(url: str, timeout: int = 60) -> Optional[bytes]:
-    """Fetch raw bytes from an HTTP/HTTPS URL, returning None on network/HTTP error."""
+class SourceUnreachableError(RuntimeError):
+    """An APT source line (PPA, `sources:` entry) gave no Packages index at all."""
+
+
+def _http_get_bytes(
+    url: str, timeout: int = 60, errors: Optional[List[str]] = None
+) -> Optional[bytes]:
+    """Fetch raw bytes from an HTTP/HTTPS URL, returning None on network/HTTP error.
+
+    When `errors` is given, the reason of a failure is appended to it.
+    """
     req = Request(url, headers={"User-Agent": _USER_AGENT})
     try:
         with urlopen(req, timeout=timeout) as resp:
@@ -181,6 +190,8 @@ def _http_get_bytes(url: str, timeout: int = 60) -> Optional[bytes]:
     except _NETWORK_ERRORS as exc:
         # Missing indexes (404 on Packages.xz -> try .gz) are expected, so log at DEBUG.
         log.debug("HTTP fetch failed for %s: %s", url, exc)
+        if errors is not None:
+            errors.append(str(exc))
         return None
 
 
@@ -314,6 +325,8 @@ class AptIndex:
     def __init__(self) -> None:
         self.by_name: Dict[str, List[PackageEntry]] = {}
         self.by_provides: Dict[str, List[PackageEntry]] = {}
+        # (idx_dir, reason) of every index directory where no Packages file could be read.
+        self.missing_indexes: List[Tuple[str, str]] = []
 
     def add_entry(self, entry: PackageEntry) -> None:
         """Register `entry` under its real package name and any virtual names it provides."""
@@ -337,9 +350,10 @@ class AptIndex:
             (f"{idx_dir}/Packages.gz", "gz"),
             (f"{idx_dir}/Packages", "plain"),
         ]
+        errors: List[str] = []
         for url, fmt in candidates:
-            raw = _http_get_bytes(url)
-            if not raw:
+            raw = _http_get_bytes(url, errors=errors)
+            if raw is None:
                 continue
             try:
                 if fmt == "gz":
@@ -350,17 +364,29 @@ class AptIndex:
                     text = raw.decode("utf-8", errors="replace")
             except Exception as exc:
                 log.debug("Failed to decompress %s: %s", url, exc)
+                errors.append(f"cannot decompress {url.rsplit('/', 1)[-1]}: {exc}")
                 continue
             entries = parse_packages_text(text, base_url=base_url)
             self.add_entries(entries)
             log.debug("Indexed %d entries from %s", len(entries), url)
             return len(entries)
-        log.debug("No Packages index found at %s", idx_dir)
+        reason = errors[-1] if errors else "no Packages index"
+        log.debug("No Packages index found at %s (%s)", idx_dir, reason)
+        self.missing_indexes.append((idx_dir, reason))
         return 0
 
     def update_from_sources(self, sources: Sequence[str], deb_arch: str) -> int:
-        """Download and index all remote APT source lines for `deb_arch`."""
+        """Download and index all remote APT source lines for `deb_arch`.
+
+        A source line none of whose index directories can be read (host down, proxy
+        refusal, PPA name typo, PPA without builds for the dist) raises
+        SourceUnreachableError once every line has been tried: going on would silently
+        resolve its packages from the other sources, e.g. the main archive's older
+        version instead of the PPA's. A line where only some components are missing
+        logs a WARNING and the build continues.
+        """
         total = 0
+        failed: List[Tuple[str, List[Tuple[str, str]]]] = []
         for line in sources:
             parsed = parse_source_line(line)
             if not parsed:
@@ -368,13 +394,27 @@ class AptIndex:
             base_url, dist_name, components = parsed
             if dist_name == "/":
                 # Flat APT repository layout (e.g. third-party repos with Packages at root).
+                idx_dirs = [base_url.rstrip("/")]
                 log.info("Caching %s / ...", base_url)
-                total += self.fetch_index_dir(base_url.rstrip("/"), base_url)
             else:
-                for comp in components:
+                idx_dirs = [
+                    f"{base_url.rstrip('/')}/dists/{dist_name}/{comp}/binary-{deb_arch}"
+                    for comp in components
+                ]
+            missing: List[Tuple[str, str]] = []
+            for comp, idx_dir in zip(components or ["/"], idx_dirs):
+                if dist_name != "/":
                     log.info("Caching %s %s %s ...", base_url, dist_name, comp)
-                    idx_dir = f"{base_url.rstrip('/')}/dists/{dist_name}/{comp}/binary-{deb_arch}"
-                    total += self.fetch_index_dir(idx_dir, base_url)
+                before = len(self.missing_indexes)
+                total += self.fetch_index_dir(idx_dir, base_url)
+                missing.extend(self.missing_indexes[before:])
+            if idx_dirs and len(missing) == len(idx_dirs):
+                failed.append((line.strip(), missing))
+            else:
+                for idx_dir, reason in missing:
+                    log.warning("No Packages index at %s (%s); continuing without it", idx_dir, reason)
+        if failed:
+            raise SourceUnreachableError(_unreachable_message(failed))
         return total
 
     def select_best(
@@ -612,6 +652,24 @@ def acquire_recipe_debs(
                     shutil.copy2(src, dest)
                 acquired.append(dest.resolve())
     return acquired
+
+
+def _unreachable_message(failed: Sequence[Tuple[str, Sequence[Tuple[str, str]]]]) -> str:
+    """Explain which APT source lines gave no index, why, and what to check."""
+    lines = [f"{len(failed)} APT source(s) unreachable, stopping so no package comes from the wrong archive:"]
+    ppa_hint = False
+    for line, missing in failed:
+        reasons = sorted({reason for _, reason in missing})
+        lines.append(f"  {line}  ->  {'; '.join(reasons)}")
+        ppa_hint = ppa_hint or "ppa.launchpadcontent.net" in line
+    lines.append("  Check the network/proxy and the URL; an HTTP 403 or 404 usually means a wrong name or dist.")
+    if ppa_hint:
+        lines.append(
+            "  For a PPA, check `ppas:` spelling (owner/name) and that the PPA publishes for this dist "
+            "(https://launchpad.net/~OWNER/+archive/ubuntu/NAME/+packages)."
+        )
+    lines.append("  Remove or comment out the line in the recipe to build without it.")
+    return "\n".join(lines)
 
 
 def build_sources_list(recipe: Recipe) -> List[str]:
