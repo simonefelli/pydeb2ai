@@ -7,8 +7,10 @@ interpreter (a dynamically linked executable), and which sonames does it list as
 `DT_NEEDED`.
 """
 import logging
+import os
 import re
 import struct
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -245,6 +247,9 @@ def unwrapped_helpers(appdir: Path) -> List[str]:
 
 
 _BUILD_TIME_TOOLS = frozenset({"gdk-pixbuf-query-loaders"})
+# Named in a bundled library, but only started for features apps rarely use:
+# libgstreamer starts gst-ptp-helper only for PTP network clocks (Blender's warning).
+_RARELY_STARTED = frozenset({"gst-ptp-helper"})
 
 
 def helpers_named_in_binaries(appdir: Path, helpers: Sequence[str]) -> List[str]:
@@ -284,7 +289,7 @@ def log_unwrapped_helpers(appdir: Path, helpers: Sequence[str], limit: int = 12)
         return
     # pydeb2ai writes the gdk-pixbuf loaders.cache itself at build time.
     named = [h for h in helpers_named_in_binaries(appdir, helpers)
-             if Path(h).name not in _BUILD_TIME_TOOLS]
+             if Path(h).name not in _BUILD_TIME_TOOLS and Path(h).name not in _RARELY_STARTED]
     rest = [h for h in helpers if h not in named]
     if named:
         log.warning("%d program(s) outside the bin dirs are named in bundled binaries but would "
@@ -305,3 +310,189 @@ def largest_debs(deb_paths: Sequence[Path], top: int = 10) -> List[Tuple[str, in
             continue
     sized.sort(key=lambda item: (-item[1], item[0]))
     return sized[:top]
+
+
+# --- Python modules the app's own scripts import -------------------------------------
+
+# A real import statement, not prose in a docstring ("import it into the drawing"):
+# `import a.b as c, d` with nothing else on the line but a comment, or `from a.b import`.
+_PY_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+_PY_DOTTED = _PY_NAME + r"(?:\." + _PY_NAME + r")*"
+_PY_IMPORT_RE = re.compile(
+    r"^([ \t]*)(?:import[ \t]+(" + _PY_NAME + r")(?:\." + _PY_NAME + r")*(?:[ \t]+as[ \t]+" + _PY_NAME + r")?"
+    r"(?:[ \t]*,[ \t]*" + _PY_DOTTED + r"(?:[ \t]+as[ \t]+" + _PY_NAME + r")?)*[ \t]*(?:#.*)?$"
+    r"|from[ \t]+(" + _PY_NAME + r")(?:\." + _PY_NAME + r")*[ \t]+import\b)",
+    re.M,
+)
+# Import names whose Debian package is not python3-<name>.
+_PY_MODULE_PACKAGES = {"PIL": "python3-pil", "yaml": "python3-yaml", "cv2": "python3-opencv",
+                       "OpenImageIO": "python3-openimageio", "PyOpenColorIO": "python3-pyopencolorio"}
+
+
+def python_module_package(module: str) -> str:
+    """The Debian package that normally provides top-level Python module `module`."""
+    return _PY_MODULE_PACKAGES.get(module, "python3-" + module.lower().replace("_", "-"))
+_PY_STDLIB = frozenset(getattr(sys, "stdlib_module_names", ())) | frozenset(sys.builtin_module_names) | {"__future__"}
+_PY_TEST_DIRS = frozenset({"test", "tests", "tester"})
+
+
+def _is_test_file(rel_parts: Sequence[str]) -> bool:
+    name = rel_parts[-1]
+    return name.startswith("test_") or name == "conftest.py" or bool(_PY_TEST_DIRS & set(rel_parts[:-1]))
+
+
+def scan_python_imports(
+    root_dir: Path, skip_dirs: Sequence[str] = ()
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Top-level modules imported by the .py files under `root_dir`, each mapped to the
+    first file (relative path) importing it: (unindented imports, indented imports).
+
+    Unindented imports run when the file loads; indented ones sit in a function or a
+    `try:` block and are usually optional. Standard-library modules, modules shipped
+    under `root_dir` itself (Inkscape's own `barcode` extension package) and imports
+    in test files (pytest) are left out. `skip_dirs` (relative paths) are not scanned.
+    """
+    always: Dict[str, str] = {}
+    optional: Dict[str, str] = {}
+    own: Set[str] = set()
+    files: List[Tuple[Path, str]] = []
+    skip = tuple(d.rstrip("/") + "/" for d in skip_dirs)
+    for py in sorted(root_dir.rglob("*.py")):
+        if not py.is_file() or py.is_symlink():
+            continue
+        rel = py.relative_to(root_dir)
+        rel_s = rel.as_posix()
+        if skip and rel_s.startswith(skip):
+            continue
+        own.add(py.stem)
+        own.update(rel.parts[:-1])
+        if _is_test_file(rel.parts):
+            continue
+        files.append((py, rel_s))
+    for py, rel_s in files:
+        try:
+            text = py.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for m in _PY_IMPORT_RE.finditer(text):
+            name = m.group(2) or m.group(3)
+            if name in _PY_STDLIB or name in own:
+                continue
+            (optional if m.group(1) else always).setdefault(name, rel_s)
+    for name in always:
+        optional.pop(name, None)
+    return always, optional
+
+
+def _bundled_python_dirs(appdir: Path) -> List[Path]:
+    """sys.path of the bundled Python: usr/lib/python3.X (+ lib-dynload) and dist-packages."""
+    lib = appdir / "usr/lib"
+    dirs = [d for d in sorted(lib.glob("python3.*")) if d.is_dir() and (d / "os.py").is_file()]
+    dirs += [d / "lib-dynload" for d in list(dirs)]
+    dirs += [lib / "python3/dist-packages"]
+    return [d for d in dirs if d.is_dir()]
+
+
+def _module_in(dirs: Sequence[Path], name: str) -> bool:
+    for d in dirs:
+        if (d / name).is_dir() or (d / f"{name}.py").is_file():
+            return True
+        if any(d.glob(f"{name}.*.so")) or (d / f"{name}.so").is_file():
+            return True
+    return False
+
+
+def missing_python_modules(appdir: Path) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Modules the bundled app's scripts import that the bundled Python cannot find.
+
+    Only scripts outside the Python library dirs are scanned (the app's own code:
+    Blender's usr/lib/blender/scripts, Inkscape's extensions, GIMP's Python plug-ins),
+    so optional imports inside bundled libraries are not reported. Returns
+    (missing unindented imports, missing indented imports), module -> importing file.
+    """
+    py_dirs = _bundled_python_dirs(appdir)
+    if not py_dirs:
+        return {}, {}
+    skip = [d.relative_to(appdir).as_posix() for d in py_dirs] + ["usr/share/python3", "usr/lib/python3", "etc"]
+    always, optional = scan_python_imports(appdir, skip_dirs=skip)
+    miss_a = {m: f for m, f in always.items() if not _module_in(py_dirs, m)}
+    miss_o = {m: f for m, f in optional.items() if not _module_in(py_dirs, m)}
+    embedded = _embedded_modules(appdir, set(miss_a) | set(miss_o))
+    return ({m: f for m, f in miss_a.items() if m not in embedded},
+            {m: f for m, f in miss_o.items() if m not in embedded})
+
+
+def _embedded_modules(appdir: Path, names: Set[str]) -> Set[str]:
+    """Modules an app that embeds Python builds into its own executable (Blender's
+    `_bpy`, `mathutils`, `bl_math`, `_cycles`): their names appear as whole words in
+    the strings of a program under the bin dirs."""
+    if not names:
+        return set()
+    alts = b"|".join(re.escape(n.encode()) for n in sorted(names, key=len, reverse=True))
+    pattern = re.compile(rb"(?<![A-Za-z0-9_])(" + alts + rb")(?![A-Za-z0-9_])")
+    found: Set[str] = set()
+    for d in _BIN_DIRS:
+        base = appdir / d
+        if not base.is_dir():
+            continue
+        for path in sorted(base.iterdir()):
+            if path.is_symlink() or not path.is_file() or read_elf_info(path) is None:
+                continue
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            found.update(m.group(1).decode() for m in pattern.finditer(data))
+    return found
+
+
+def log_missing_python_modules(appdir: Path, package_names: Optional[Set[str]] = None, limit: int = 12) -> None:
+    """WARNING for modules imported when a script loads that a python3-* package in the
+    APT index provides (the recipe should add it), INFO for the rest: optional imports,
+    and modules no package provides (Inkscape's `scribus`, which only Scribus has)."""
+    always, optional = missing_python_modules(appdir)
+
+    def _pkg(mod: str) -> str:
+        pkg = python_module_package(mod)
+        return pkg if package_names is None or pkg in package_names else ""
+
+    fixable = {m: f for m, f in always.items() if _pkg(m)}
+    other = {m: f for m, f in always.items() if m not in fixable}
+    if fixable:
+        items = [f"{_pkg(m)} ({m}, imported by {f})" for m, f in sorted(fixable.items())]
+        log.warning("%d Python module(s) the app's scripts import are not bundled; add to packages: %s",
+                    len(items), _shorten(items, limit))
+    if other:
+        items = [f"{m} ({f})" for m, f in sorted(other.items())]
+        log.info("%d Python module(s) the app's scripts import are not bundled and no package provides them: %s",
+                 len(items), _shorten(items, limit))
+    if optional:
+        items = [f"{_pkg(m) or m} ({f})" for m, f in sorted(optional.items())]
+        log.info("%d Python module(s) the app's scripts import optionally are not bundled: %s",
+                 len(items), _shorten(items, limit))
+
+
+# --- Absolute symlinks out of the bundle ---------------------------------------------
+
+def outside_links(appdir: Path) -> List[Tuple[str, str]]:
+    """Symlinks with an absolute target, which resolve on the HOST at run time
+    (`usr/lib/ssl/certs -> /etc/ssl/certs` on purpose, `sitecustomize.py ->
+    /etc/python3.14/...` by accident). Returns (AppDir-relative link, target)."""
+    out: List[Tuple[str, str]] = []
+    for path in sorted(appdir.rglob("*")):
+        if not path.is_symlink():
+            continue
+        try:
+            target = os.readlink(path)
+        except OSError:
+            continue
+        if target.startswith("/"):
+            out.append((path.relative_to(appdir).as_posix(), target))
+    return out
+
+
+def log_outside_links(links: Sequence[Tuple[str, str]], limit: int = 12) -> None:
+    if not links:
+        return
+    log.info("%d symlink(s) point outside the AppImage and resolve on the host: %s", len(links),
+             _shorten([f"{rel} -> {t}" for rel, t in links], limit))

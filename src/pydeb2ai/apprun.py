@@ -259,6 +259,25 @@ _SH_PYTHON = (
     '  export PYTHONPATH="$HERE/usr/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"\n'
     "  export PYTHONDONTWRITEBYTECODE=1\n"
     "fi\n"
+    # A Python virtual environment on the host must not leak into the bundled Python.
+    # Apps that look for a `python` on PATH (Blender sets sys.executable that way)
+    # would pick the venv's, and its pyvenv.cfg then makes the venv sys.prefix, so the
+    # bundled modules are not found (Blender: "No module named 'numpy'"). Drop PATH
+    # entries whose parent holds a pyvenv.cfg, and the activation variables.
+    'if [ -e "$HERE/usr/bin/python3" ] || [ -d "$HERE/usr/lib/python3/dist-packages" ]; then\n'
+    '  _PY_REST="$PATH:"\n'
+    '  _PY_PATH=""\n'
+    '  while [ -n "$_PY_REST" ]; do\n'
+    '    _PY_DIR="${_PY_REST%%:*}"\n'
+    '    _PY_REST="${_PY_REST#*:}"\n'
+    '    if [ -n "$_PY_DIR" ] && [ ! -f "$_PY_DIR/../pyvenv.cfg" ]; then\n'
+    '      _PY_PATH="${_PY_PATH:+$_PY_PATH:}$_PY_DIR"\n'
+    "    fi\n"
+    "  done\n"
+    '  PATH="$_PY_PATH"\n'
+    "  export PATH\n"
+    "  unset _PY_REST _PY_PATH _PY_DIR VIRTUAL_ENV VIRTUAL_ENV_PROMPT\n"
+    "fi\n"
 )
 
 # Aggregate GObject Introspection typelib directories for PyGObject / GTK apps.

@@ -1056,3 +1056,17 @@ class TestGtk4EnvDefaultsV1032(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSitecustomizeLinkV1042(unittest.TestCase):
+    def test_drop_python_sitecustomize_links(self):
+        from pydeb2ai.appdir import drop_python_sitecustomize_links
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "usr/lib/python3.14").mkdir(parents=True)
+            (root / "usr/lib/python3.13").mkdir(parents=True)
+            (root / "usr/lib/python3.14/sitecustomize.py").symlink_to("/etc/python3.14/sitecustomize.py")
+            (root / "usr/lib/python3.13/sitecustomize.py").write_text("# real file\n")
+            self.assertEqual(drop_python_sitecustomize_links(root), ["usr/lib/python3.14/sitecustomize.py"])
+            self.assertFalse((root / "usr/lib/python3.14/sitecustomize.py").is_symlink())
+            self.assertTrue((root / "usr/lib/python3.13/sitecustomize.py").is_file())

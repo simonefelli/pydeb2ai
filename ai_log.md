@@ -466,3 +466,14 @@ Improvements from the GIMP, Krita and OBS Studio work, so `--draft` produces the
 * **`--draft` no longer adds ROCm's HIP runtime** (`libamdhip64-*`) as a `dlopen()` library: it pulls in LLVM (~200 MB) and Debian/Ubuntu ship no HIP kernels.
 * **Wrapped Python keeps `usr/bin/python3.<minor>`** as a link to the `python3` shim. The user's first trixie run failed FBX/glTF export with "No module named 'numpy'": Blender looks for `python3.14` to set `sys.executable`, took `python` from `PATH` instead, and the user's activated venv (`pyvenv.cfg`) became Python's prefix.
 * **Docs & Tests:** Updated `README.md` and `manual.md` (draft section, AppRun section, new recipe pattern K, test list). Added 5 tests (170 total).
+
+
+## v1.0.42 (2026-12-22)
+Lessons from the Inkscape and Blender recipes.
+* **AppRun hides a host venv from the bundled Python:** when Python is bundled, `PATH` entries whose parent holds a `pyvenv.cfg` are dropped and `VIRTUAL_ENV` is unset. Blender's numpy failure on the user's machine came from a venv `bin` on `PATH` (v1.0.41 fixed it for Blender with the `python3.14` link).
+* **Build report: Python modules not bundled.** The app's own `.py` imports are checked against the bundled Python; a missing module that a `python3-*` package provides is a WARNING naming the package, other misses are INFO. Modules built into the app's executable (Blender's `bl_math`) are recognised and skipped. Found the Inkscape recipe's missing pyparsing/PIL/zstandard.
+* **Python import scan** (shared by `--draft` and the report) only counts real import statements, not docstring prose ("import it into ..."), and `--draft` logs the importing file for each added or suggested `python3-*` package.
+* **Symlinks out of the AppImage:** listed in the build report; `usr/lib/python3.X/sitecustomize.py -> /etc/python3.X/...` is removed.
+* **`gst-ptp-helper`** moved from the unwrapped-helper WARNING to the INFO line.
+* **Inkscape recipe:** added `python3-pyparsing` (HPGL import, sandbox-tested), `python3-pil` and `python3-zstandard` (Affinity Designer / Vectornator import).
+* **Docs & Tests:** Updated `manual.md` (draft section, AppRun section, new build-report section, test list). Added 8 tests (178 total).

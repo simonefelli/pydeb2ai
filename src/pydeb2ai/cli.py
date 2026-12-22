@@ -48,6 +48,7 @@ from .appdir import (
     install_glycin_bwrap_shim,
     install_gst_plugin_scanner_shim,
     install_python3_libc_shim,
+    drop_python_sitecustomize_links,
     install_qtwebengine_libc_shim,
     install_wrap_bins_shims,
     auto_wrap_path_bins,
@@ -78,7 +79,10 @@ from .report import (
     host_library_report,
     largest_debs,
     log_host_library_report,
+    log_missing_python_modules,
+    log_outside_links,
     log_unwrapped_helpers,
+    outside_links,
     unwrapped_helpers,
 )
 
@@ -491,6 +495,7 @@ def run_build(args: argparse.Namespace) -> int:
         # Declarative replacements for the most common first lines of `script:`.
         if recipe.prune_docs:
             prune_doc_dirs(appdir)
+        drop_python_sitecustomize_links(appdir)
         if recipe.binpatch_files:
             apply_binpatch_files(appdir, recipe.binpatch_files)
 
@@ -551,6 +556,8 @@ def run_build(args: argparse.Namespace) -> int:
         log_host_library_report(host_library_report(appdir, excluded_libs, package_names, excluded_debs))
         if bundle_libc:
             log_unwrapped_helpers(appdir, unwrapped_helpers(appdir))
+        log_missing_python_modules(appdir, package_names)
+        log_outside_links(outside_links(appdir))
         deb_paths = [work_dir / d for d in dict.fromkeys(active_debs)] if active_debs else sorted(work_dir.glob("*.deb"))
         biggest = largest_debs(deb_paths)
         if biggest:

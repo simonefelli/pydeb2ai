@@ -420,3 +420,23 @@ class TestAppRunNofileV1040(unittest.TestCase):
         script = "set -e\nulimit -Sn 64\n" + _SH_NOFILE + "ulimit -n\n"
         out = subprocess.run([sh, "-c", script], capture_output=True, text=True, check=True).stdout.strip()
         self.assertNotEqual(out, "64")
+
+
+class TestAppRunHidesVenvV1042(unittest.TestCase):
+    def test_venv_dropped_from_path(self):
+        import subprocess
+        from pydeb2ai.apprun import _SH_PYTHON
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "app/usr/bin").mkdir(parents=True)
+            (root / "app/usr/bin/python3").write_text("")
+            (root / "venv/bin").mkdir(parents=True)
+            (root / "venv/pyvenv.cfg").write_text("home = /usr/bin\n")
+            script = f'HERE="{root}/app"\n' + _SH_PYTHON + 'echo "$PATH|${VIRTUAL_ENV:-unset}"\n'
+            env = {"PATH": f"{root}/app/usr/bin:{root}/venv/bin:/usr/bin:/bin", "VIRTUAL_ENV": f"{root}/venv"}
+            out = subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(out.stdout.strip(), f"{root}/app/usr/bin:/usr/bin:/bin|unset")
+            # Without a bundled Python the PATH is left alone.
+            (root / "app/usr/bin/python3").unlink()
+            out = subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(out.stdout.strip(), f"{env['PATH']}|{root}/venv")
