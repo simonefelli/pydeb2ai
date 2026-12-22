@@ -455,7 +455,8 @@ class TestVerifiedInkscapeResolute(unittest.TestCase):
         self.assertTrue(recipe.bundle_libc)
         self.assertEqual(recipe.ingredients.dist, "resolute")
         self.assertEqual(recipe.env.get("INKSCAPE_COMMAND"), "$HERE/AppRun")
-        for pkg in ("python3-lxml", "python3-numpy", "python3-scour", "python3-gi"):
+        for pkg in ("python3-lxml", "python3-numpy", "python3-scour", "python3-gi",
+                    "python3-pyparsing", "python3-pil", "python3-zstandard"):
             self.assertIn(pkg, recipe.ingredients.packages)
         self.assertIn("libgpg-error0", recipe.ingredients.include_debs)
         self.assertIn("libgpg-error.so.0", recipe.ingredients.include_libs)

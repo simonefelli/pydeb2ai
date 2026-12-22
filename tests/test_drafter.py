@@ -813,8 +813,11 @@ class TestDrafterPythonImportsV1041(unittest.TestCase):
     def test_scan_python_imports(self):
         with tempfile.TemporaryDirectory() as td:
             insp = self._tree(td)
-        self.assertEqual(insp.python_imports, ["bpy", "numpy", "requests", "urllib3"])
-        self.assertEqual(insp.python_optional_imports, ["OpenImageIO", "zstandard"])
+        self.assertEqual(sorted(insp.python_imports), ["bpy", "numpy", "requests", "urllib3"])
+        self.assertEqual(sorted(insp.python_optional_imports), ["OpenImageIO", "zstandard"])
+        # v1.0.42: each module names the first file importing it (for the draft log).
+        self.assertEqual(insp.python_imports["requests"],
+                         "usr/lib/blender/scripts/modules/_bpy_internal/http/downloader.py")
 
     def test_draft_adds_imported_modules(self):
         with tempfile.TemporaryDirectory() as td:
@@ -830,6 +833,17 @@ class TestDrafterPythonImportsV1041(unittest.TestCase):
         self.assertIn("    # - python3-openimageio", res.yaml_text)
         self.assertIn("    # - python3-zstandard", res.yaml_text)
         self.assertTrue(any("scripts import added" in n for n in res.notes))
+
+    def test_draft_logs_importing_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            insp = self._tree(td)
+        with self.assertLogs("pydeb2ai.drafter", level="INFO") as cm:
+            draft_recipe_from_index(index=self._index("python3, libpython3.14"), package_name="blender",
+                                    dist="resolute", host_dist="trixie",
+                                    sources=default_sources_for_dist("resolute"), inspection=insp)
+        self.assertTrue(any("added python3-numpy (`numpy` imported by usr/lib/blender/scripts/addons_core/"
+                            "io_scene_gltf2/blender/exp.py)" in m for m in cm.output), cm.output)
+        self.assertTrue(any("suggested python3-zstandard" in m for m in cm.output), cm.output)
 
     def test_no_python_modules_without_python(self):
         with tempfile.TemporaryDirectory() as td:

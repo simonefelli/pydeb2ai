@@ -1171,6 +1171,24 @@ PRUNE_DOC_DIRS = (
 )
 
 
+def drop_python_sitecustomize_links(appdir: Path) -> List[str]:
+    """Remove `usr/lib/python3.X/sitecustomize.py` links into the host's /etc.
+
+    Debian/Ubuntu ship it as a link to `/etc/python3.X/sitecustomize.py` (Ubuntu's
+    apport crash hook). Inside an AppImage the link resolves on the host, where that
+    file is missing (trixie has no /etc/python3.14) or belongs to another Python.
+    """
+    removed: List[str] = []
+    lib = appdir / "usr/lib"
+    for link in sorted(lib.glob("python3*/sitecustomize.py")):
+        if link.is_symlink() and os.readlink(link).startswith("/"):
+            link.unlink()
+            removed.append(link.relative_to(appdir).as_posix())
+    if removed:
+        log.info("Removed host-pointing Python sitecustomize link(s): %s", ", ".join(removed))
+    return removed
+
+
 def prune_doc_dirs(appdir: Path) -> List[str]:
     """Delete `PRUNE_DOC_DIRS` from the AppDir and return the ones that existed."""
     removed: List[str] = []

@@ -167,3 +167,84 @@ class TestUnwrappedHelpersV1039(unittest.TestCase):
             _describe_usr_strings(b"\x00/usr/share/obs/libobs/\x00/usr/lib/debug/.dwz/x\x00/usr/bin/env\x00"),
             "/usr/share/obs")
         self.assertEqual(_describe_usr_strings(b"nothing"), "no path strings")
+
+
+class TestPythonAndLinkReportsV1042(unittest.TestCase):
+    """v1.0.42: missing Python modules, links out of the bundle, quieter gst-ptp-helper."""
+
+    def _appdir(self, td):
+        root = Path(td)
+        files = {
+            "usr/lib/python3.14/os.py": "",
+            "usr/lib/python3.14/lib-dynload/_zstd.cpython-314-x86_64-linux-gnu.so": "",
+            "usr/lib/python3/dist-packages/numpy/__init__.py": "import yaml\n",
+            "usr/lib/python3/dist-packages/fast.cpython-314-x86_64-linux-gnu.so": "",
+            "usr/lib/blender/scripts/exp.py": "import numpy\nimport fast\nimport pyparsing\nfrom . import own\n",
+            "usr/lib/blender/scripts/own.py": "def f():\n    import PIL\n    import numpy\n",
+            "usr/lib/blender/scripts/tests/test_x.py": "import pytest\n",
+        }
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text)
+        return root
+
+    def test_missing_python_modules(self):
+        from pydeb2ai.report import missing_python_modules
+        with tempfile.TemporaryDirectory() as td:
+            always, optional = missing_python_modules(self._appdir(td))
+        # yaml (imported inside numpy) and pytest (tests) are not the app's own imports.
+        self.assertEqual(always, {"pyparsing": "usr/lib/blender/scripts/exp.py"})
+        self.assertEqual(optional, {"PIL": "usr/lib/blender/scripts/own.py"})
+
+    def test_no_bundled_python_no_report(self):
+        from pydeb2ai.report import missing_python_modules
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "usr/share/app").mkdir(parents=True)
+            (root / "usr/share/app/x.py").write_text("import numpy\n")
+            self.assertEqual(missing_python_modules(root), ({}, {}))
+
+    @unittest.skipUnless(_SAMPLE, "needs a host ELF program")
+    def test_log_missing_python_modules(self):
+        from pydeb2ai.report import log_missing_python_modules
+        with tempfile.TemporaryDirectory() as td:
+            root = self._appdir(td)
+            (root / "usr/lib/blender/scripts/exp.py").write_text(
+                "import numpy\nimport scribus\nimport pyparsing as pp\nimport bl_math\n"
+                '"""Docstring prose: import it into the drawing."""\n')
+            # Blender builds bl_math into its own executable.
+            (root / "usr/bin").mkdir()
+            (root / "usr/bin/blender").write_bytes(Path(_SAMPLE).read_bytes() + b"\x00bl_math\x00")
+            with self.assertLogs("pydeb2ai.report", level="INFO") as cm:
+                log_missing_python_modules(root, {"python3-pyparsing", "python3-pil"})
+        warnings = [m for m in cm.output if m.startswith("WARNING")]
+        self.assertEqual(len(warnings), 1, cm.output)
+        self.assertIn("python3-pyparsing (pyparsing, imported by usr/lib/blender/scripts/exp.py)", warnings[0])
+        text = "\n".join(cm.output)
+        self.assertIn("no package provides them: scribus", text)
+        self.assertIn("optionally are not bundled: python3-pil (usr/lib/blender/scripts/own.py)", text)
+        self.assertNotIn("bl_math", text)
+        self.assertNotIn(" it ", text)
+
+    def test_outside_links(self):
+        from pydeb2ai.report import outside_links
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "usr/lib/ssl").mkdir(parents=True)
+            (root / "usr/lib/ssl/certs").symlink_to("/etc/ssl/certs")
+            (root / "usr/lib/ssl/rel").symlink_to("certs")
+            self.assertEqual(outside_links(root), [("usr/lib/ssl/certs", "/etc/ssl/certs")])
+
+    def test_gst_ptp_helper_is_info(self):
+        from unittest import mock
+        from pydeb2ai import report
+        helpers = ["usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-ptp-helper",
+                   "usr/lib/x86_64-linux-gnu/app/tool"]
+        with mock.patch.object(report, "helpers_named_in_binaries", return_value=helpers):
+            with self.assertLogs("pydeb2ai.report", level="INFO") as cm:
+                report.log_unwrapped_helpers(Path("/nonexistent"), helpers)
+        warning = [m for m in cm.output if m.startswith("WARNING")]
+        self.assertEqual(len(warning), 1)
+        self.assertIn("app/tool", warning[0])
+        self.assertNotIn("gst-ptp-helper", warning[0])
+        self.assertTrue(any(m.startswith("INFO") and "gst-ptp-helper" in m for m in cm.output))

@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.41`  
+**Version:** `1.0.42`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.41.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.42.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.41` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.42` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -134,7 +134,7 @@ Recommends built from the app's own source package are added to `packages:` rath
 
 Since v1.0.40, for apps that use Python, `--draft` adds the `python3-*` packages the app recommends instead of commenting them out: they are what its Python scripts import, and the bundled Python cannot use the host's modules (Inkscape's extensions need `python3-lxml`, `-numpy`, `-scour`, ...). Under `bundle_libc`, an app that pulls in `libgcrypt20` also keeps `libgpg-error0` (`include_debs:`/`include_libs:`): the host's copy can be too old for the bundled libgcrypt (resolute's libgcrypt 1.12 needs libgpg-error 1.56, trixie has 1.51; Inkscape failed at startup with "undefined symbol: gpgrt_add_post_log_func").
 
-Since v1.0.41, for apps that use Python, `--draft` also reads the app's own `.py` files and adds the `python3-<module>` package of each module they import at the top of a file, because apps that embed Python often do not depend on them (Blender's glTF exporter needs `python3-numpy`, its downloader `python3-requests`). Imports inside a function or `try:` block are usually optional and are listed as commented-out packages (Blender's `python3-openimageio`, `python3-zstandard`). Standard-library modules, modules the app ships itself and imports in test files are skipped. `--draft` no longer adds ROCm's HIP runtime (`libamdhip64-*`) as a runtime-loaded library: it pulls in LLVM (about 200 MB) and is useless without GPU kernels, which Debian and Ubuntu do not ship.
+Since v1.0.41, for apps that use Python, `--draft` also reads the app's own `.py` files and adds the `python3-<module>` package of each module they import at the top of a file, because apps that embed Python often do not depend on them (Blender's glTF exporter needs `python3-numpy`, its downloader `python3-requests`). Imports inside a function or `try:` block are usually optional and are listed as commented-out packages (Blender's `python3-openimageio`, `python3-zstandard`). Standard-library modules, modules the app ships itself and imports in test files are skipped. `--draft` no longer adds ROCm's HIP runtime (`libamdhip64-*`) as a runtime-loaded library: it pulls in LLVM (about 200 MB) and is useless without GPU kernels, which Debian and Ubuntu do not ship. Since v1.0.42 each added or suggested Python package is logged with the file that imports it, e.g. `Draft: added python3-numpy (`numpy` imported by usr/lib/blender/scripts/addons_core/io_scene_gltf2/blender/exp/tree.py)`, and lines of docstring prose such as "import it into the drawing" no longer count as imports.
 
 ### Runtime Environment Variables (When Running the Built AppImage)
 * `APPIMAGE_DEBUG_LOG=/tmp/app.log` — Supported by `bundle_libc` `AppRun` scripts; logs `HERE`, `LOADER`, `LIB_PATH`, `TARGET_BIN`, `SCRIPT_INTERP`, arguments, and full stdout/stderr to the specified file.
@@ -252,7 +252,7 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
   ```sh
   exec "$LOADER" --library-path "$LIB_PATH" "$TARGET_BIN" $BIN_ARGS "$@"
   ```
-* Automatically exports `GCONV_PATH`, `GSETTINGS_SCHEMA_DIR`, relocatable `GDK_PIXBUF_MODULE_FILE`, `PYTHONHOME`/`PYTHONPATH`/`PYTHONDONTWRITEBYTECODE=1`, `GI_TYPELIB_PATH`, and `LIBHEIF_PLUGIN_PATH`. Since v1.0.40 it also raises the soft open-file limit (`ulimit -n`) to the hard limit, at most 65536 (native AppRuns too): GtkSourceView 4 with libxml2 2.15 keeps about 700 language files open, and Inkscape crashed with "Too many open files" under the usual 1024. Since v1.0.41 the wrapped Python keeps its versioned name (`usr/bin/python3.14`) as a link to the `python3` shim: Blender looks for it to set `sys.executable`, and without it took `python` from `PATH`, which inside an activated venv made the venv Python's prefix (the bundled numpy was not found). `GI_TYPELIB_PATH` also lists private typelib dirs such as gjs's `usr/lib/<triplet>/gjs/girepository-1.0` (`GjsPrivate`), after the public ones.
+* Automatically exports `GCONV_PATH`, `GSETTINGS_SCHEMA_DIR`, relocatable `GDK_PIXBUF_MODULE_FILE`, `PYTHONHOME`/`PYTHONPATH`/`PYTHONDONTWRITEBYTECODE=1`, `GI_TYPELIB_PATH`, and `LIBHEIF_PLUGIN_PATH`. Since v1.0.40 it also raises the soft open-file limit (`ulimit -n`) to the hard limit, at most 65536 (native AppRuns too): GtkSourceView 4 with libxml2 2.15 keeps about 700 language files open, and Inkscape crashed with "Too many open files" under the usual 1024. Since v1.0.41 the wrapped Python keeps its versioned name (`usr/bin/python3.14`) as a link to the `python3` shim: Blender looks for it to set `sys.executable`, and without it took `python` from `PATH`, which inside an activated venv made the venv Python's prefix (the bundled numpy was not found). Since v1.0.42, when Python is bundled, AppRun also removes from `PATH` every directory whose parent holds a `pyvenv.cfg` (a virtual environment's `bin`, activated or only added to `PATH`) and unsets `VIRTUAL_ENV`, so no app can pick the venv's Python. `GI_TYPELIB_PATH` also lists private typelib dirs such as gjs's `usr/lib/<triplet>/gjs/girepository-1.0` (`GjsPrivate`), after the public ones.
 * Detects `#!` script entrypoints (Python, gjs, shell launchers) and runs them through the bundled interpreter, keeping the shebang's options (`#!/usr/bin/gjs -m`, `#!/usr/bin/env -S gjs -m`). An ELF interpreter such as `gjs` is started through the bundled `ld-linux`; a shim such as the bundled `python3` is run directly.
 * Handles `Exec=env NAME=VALUE ... prog` launchers (Audacity: `env GDK_BACKEND=x11 audacity %F`). AppRun sets the variables itself and runs `prog` through the bundled loader; before v1.0.33, `env` started `prog` with the host's loader and the bundled libraries were never found. A variable that is already set (by the recipe's `env:` or the user) keeps its value. `env` with options (`-u`, `-i`, `-S`) is left as it is.
 * The loader is found by the name `ld-linux*.so.<digit>`, so an alias such as Audacity's `ld-linux-x86-64.so.2-h` symlink to AppRun is never picked by mistake.
@@ -520,6 +520,11 @@ Host side: OpenGL/Vulkan drivers and `libjack.so.0` come from the host. Ubuntu s
 
 ## 11. Debugging, Logging & Troubleshooting
 
+
+### Build Report Lines (v1.0.42)
+* **Python modules not bundled.** When the AppDir has a Python, the build scans the app's own `.py` files (not the Python library dirs) and checks each imported module against the bundled `usr/lib/python3.X`, `lib-dynload` and `usr/lib/python3/dist-packages`. A module imported at the top of a file that a `python3-*` package in the APT index provides is a WARNING naming that package (`add to packages: python3-pyparsing (pyparsing, imported by usr/share/inkscape/extensions/hpgl_parser.py)`). Optional imports (inside a function or `try:`) and modules no package provides (Inkscape's `scribus`) are INFO lines. Modules an app builds into its own executable (Blender's `bl_math`, `mathutils`) are recognised from the program's strings and left out.
+* **Symlinks out of the AppImage.** Links with an absolute target resolve on the host at run time; they are listed as one INFO line (`usr/lib/ssl/certs -> /etc/ssl/certs` is intended). `usr/lib/python3.X/sitecustomize.py`, which Debian/Ubuntu link to `/etc/python3.X/sitecustomize.py` (Ubuntu's crash-report hook), is removed during the build, because the host has no such file or one for another Python.
+* **`gst-ptp-helper`** is reported as an INFO line, not a WARNING: GStreamer only starts it for PTP network clocks.
 * **Inspect the build log:** Every run creates `./pydeb2ai-<recipe>-<timestamp>.log` with full `DEBUG` output, including the exact recipe, every resolved/cached `.deb`, every pruned library, and full Python tracebacks on failure.
 * **Read the build reports (v1.0.35):** after library pruning the build logs
   * `Host must provide N excluded libraries: libOpenGL.so.0 (libopengl0), ...`: libraries bundled files need that `data/excludelist`, `data/excludedeblist` or the recipe's `exclude:` leave to the host, with the likely package. Check these are installed on the target system (the package name is derived from the soname, e.g. `libjack.so.0` is listed as `libjack0`, while Debian desktops usually have `libjack-jackd2-0`);
@@ -571,7 +576,7 @@ All tests use Python's built-in `unittest` module and verify:
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
 * `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)
 * `--draft` `QML_IMPORT_PATH` for Qt6 QML apps, the KDE platform theme, Qt image formats and commented-out Recommends; `Recommends:` parsing (`tests/test_drafter.py`)
-* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks and the OBS Studio recipe's binpatched libobs and wrapped `obs-ffmpeg-mux` and the Inkscape recipe's `INKSCAPE_COMMAND` and the Blender recipe's Python home and 3.14 fixes (`tests/test_recipe.py`); `--draft` Python Recommends and `libgpg-error0`, imported Python modules and the ROCm HIP skip (`tests/test_drafter.py`); the AppRun open-file limit (`tests/test_apprun.py`); the versioned Python link (`tests/test_appdir.py`)
+* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks and the OBS Studio recipe's binpatched libobs and wrapped `obs-ffmpeg-mux` and the Inkscape recipe's `INKSCAPE_COMMAND` and the Blender recipe's Python home and 3.14 fixes (`tests/test_recipe.py`); `--draft` Python Recommends and `libgpg-error0`, imported Python modules and the ROCm HIP skip (`tests/test_drafter.py`); the AppRun open-file limit (`tests/test_apprun.py`); the versioned Python link and the `sitecustomize.py` link removal (`tests/test_appdir.py`); the Python module and outside-link reports and the quieter `gst-ptp-helper` (`tests/test_report.py`); AppRun hiding a host venv (`tests/test_apprun.py`)
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

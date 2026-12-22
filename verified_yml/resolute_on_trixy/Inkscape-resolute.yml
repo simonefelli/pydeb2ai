@@ -6,6 +6,8 @@
 # Python effect (Color > Greyscale) run through the bundled Python 3.14. Confirmed on the
 # user's trixie machine (2026-12-22). Needs pydeb2ai v1.0.40+: earlier AppRuns keep the
 # 1024 open-file limit, and Inkscape crashed with "Too many open files".
+# v1.0.42: python3-pyparsing/-pil/-zstandard added (found by the build's Python module check);
+# HPGL import sandbox-tested.
 
 app: inkscape
 bundle_libc: true
@@ -41,6 +43,10 @@ ingredients:
     - python3-numpy
     - python3-platformdirs
     - python3-scour
+    # HPGL import (pyparsing); Affinity Designer and Vectornator import (PIL, zstandard)
+    - python3-pyparsing
+    - python3-pil
+    - python3-zstandard
     # inkex.gui (GTK dialogs of some extensions, e.g. Import Web Image / clip art)
     - python3-gi
     - gir1.2-gtk-3.0
