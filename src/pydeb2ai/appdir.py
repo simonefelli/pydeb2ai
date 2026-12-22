@@ -817,6 +817,11 @@ def install_python3_libc_shim(
         encoding="utf-8",
     )
     os.chmod(py3_link, 0o755)
+    # Keep the versioned name, pointing at the shim: apps that embed Python look for
+    # `python3.<minor>` to set sys.executable (Blender searches its own bin dir, then
+    # PATH). Without it Blender picked the host's `python` from an activated venv, whose
+    # pyvenv.cfg made that venv sys.prefix, so the bundled numpy was not on sys.path.
+    os.symlink("python3", str(bundled_py))
     log.info("Wrapped %s -> usr/bin/python3.bin with ld-linux --argv0 shim", bundled_py.name)
 
 
