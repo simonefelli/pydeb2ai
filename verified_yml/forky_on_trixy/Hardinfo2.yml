@@ -1,3 +1,5 @@
+# v1.0.49: no include_debs/include_libs for libstdc++, Pango, Fontconfig, HarfBuzz, Wayland
+# or libgpg-error: the build's host check (v1.0.48) keeps the ones the host has too old.
 app: hardinfo2
 bundle_libc: true
 prune_docs: true
@@ -15,18 +17,6 @@ ingredients:
   packages:
     - hardinfo2
     - librsvg2-common
-  include_debs:
-    - libstdc++6
-    - libpango-1.0-0
-    - libpangocairo-1.0-0
-    - libpangoft2-1.0-0
-    - libfontconfig1
-  include_libs:
-    - libstdc++.so.6
-    - libgcc_s.so.1
-    - libharfbuzz.so.0
-    - libfontconfig.so.1
-    - libwayland-client.so.0
   exclude:
     - mesa-libgallium
     - libegl-mesa0
