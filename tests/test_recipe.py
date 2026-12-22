@@ -293,27 +293,28 @@ class TestVerifiedGthumbResolute(unittest.TestCase):
 class TestVerifiedRecipesExcludeMesa(unittest.TestCase):
     """v1.0.30: every verified recipe must keep the host GPU driver stack (project rule)."""
 
-    def test_verified_libgpg_error_is_kept_as_deb_and_lib(self):
-        """v1.0.45: a bundled libgpg-error0 must also survive the excludelist (and vice versa).
+    def test_verified_cross_release_recipes_leave_abi_libraries_to_host_check(self):
+        """v1.0.49: no hand-written libstdc++/Pango/Fontconfig/HarfBuzz/Wayland/libgpg-error lists.
 
-        Resolute, stonking and forky ship libgcrypt 1.12, which needs libgpg-error >= 1.56;
-        trixie has 1.51 ("undefined symbol: gpgrt_add_post_log_func"). The review of the
-        verified recipes added both entries wherever the v1.0.44 --draft adds them.
+        The build's host check (v1.0.48) bundles the ones the building host has too old
+        (on trixie: libgpg-error0 for libgcrypt 1.12, libfontconfig1, libharfbuzz.so.0).
         """
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
-        mismatched = []
+        debs = {"libstdc++6", "libpango-1.0-0", "libpangocairo-1.0-0", "libpangoft2-1.0-0",
+                "libfontconfig1", "libgpg-error0"}
+        libs = {"libstdc++.so.6", "libgcc_s.so.1", "libharfbuzz.so.0", "libfontconfig.so.1",
+                "libgpg-error.so.0", "libwayland-client.so.0"}
+        found = []
         for yml in sorted(verified_dir.glob("*/*.yml")):
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
-            has_deb = "libgpg-error0" in recipe.all_include_debs
-            has_lib = "libgpg-error.so.0" in recipe.all_include_libs
-            if has_deb != has_lib:
-                mismatched.append(yml.name)
-        self.assertEqual(mismatched, [])
-        for name in ("resolute_on_trixy/Kdenlive-resolute.yml", "forky_on_trixy/Okular.yml",
-                     "stonking_on_trixy/Geeqie-stonking.yml"):
-            recipe = load_recipe_text((verified_dir / name).read_text(encoding="utf-8"))
-            self.assertIn("libgpg-error0", recipe.all_include_debs, name)
+            if not recipe.bundle_libc:
+                continue
+            extra = (debs & set(recipe.all_include_debs)) | (libs & set(recipe.all_include_libs))
+            if extra:
+                found.append((yml.name, sorted(extra)))
+            self.assertTrue(recipe.host_check, yml.name)
+        self.assertEqual(found, [])
 
     def test_every_verified_recipe_excludes_mesa(self):
         from pathlib import Path
@@ -490,8 +491,8 @@ class TestVerifiedInkscapeResolute(unittest.TestCase):
         for pkg in ("python3-lxml", "python3-numpy", "python3-scour", "python3-gi",
                     "python3-pyparsing", "python3-pil", "python3-zstandard"):
             self.assertIn(pkg, recipe.ingredients.packages)
-        self.assertIn("libgpg-error0", recipe.ingredients.include_debs)
-        self.assertIn("libgpg-error.so.0", recipe.ingredients.include_libs)
+        # v1.0.49: libgpg-error0 is bundled by the build's host check, not listed.
+        self.assertNotIn("libgpg-error0", recipe.ingredients.include_debs)
 
 
 class TestVerifiedBlenderResolute(unittest.TestCase):

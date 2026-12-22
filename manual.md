@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.48`  
+**Version:** `1.0.49`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.48.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.49.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -96,7 +96,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.48` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.49` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -380,6 +380,8 @@ Since v1.0.48 the [host check](#host-check-v1048) adds both kinds of override by
 
 All patterns below have been built and verified end-to-end on Debian 13 (Trixie):
 
+Since v1.0.49 the verified cross-release recipes list no `include_debs:`/`include_libs:` for libstdc++, Pango, Fontconfig, HarfBuzz, Wayland or libgpg-error: the build's [host check](#host-check-v1048) keeps the ones the building host has too old. The lists left are functional: `glib-networking` (TLS), GStreamer plugins, the bundled Python.
+
 ### A. Debian Forky GTK 4 App (`Font-Manager.yml`)
 ```yaml
 app: font-manager
@@ -393,17 +395,6 @@ ingredients:
     - glib-networking
   include_debs:
     - glib-networking
-    - libpango-1.0-0
-    - libpangocairo-1.0-0
-    - libpangoft2-1.0-0
-    - libfontconfig1
-  include_libs:
-    - libharfbuzz.so.0
-    - libpango-1.0.so.0
-    - libpangocairo-1.0.so.0
-    - libpangoft2-1.0.so.0
-    - libfontconfig.so.1
-    - libfreetype.so.6
   exclude:
     - mesa-libgallium
     - libegl-mesa0
@@ -438,12 +429,6 @@ ingredients:
     - libtext-multimarkdown-perl
     - cmark
     - libre2-11
-  include_debs:
-    - libstdc++6
-  include_libs:
-    - libstdc++.so.6
-    - libgcc_s.so.1
-    - libharfbuzz.so.0
   exclude:
     - mesa-libgallium
     - libegl-mesa0
@@ -491,7 +476,7 @@ Audio comes from the host: `libasound` and `libjack` are excluded, so ALSA uses 
 
 ### F. An App That Runs Helper Programs (`Kdenlive-resolute.yml`)
 `verified_yml/resolute_on_trixy/Kdenlive-resolute.yml` runs Kdenlive 25.12.3 (Qt6/KF6, MLT 7) from Ubuntu 26.04 on trixie. Kdenlive does its real work in other programs and libraries it finds at runtime, so the `--draft` output needed these additions:
-Since v1.0.45 the recipe lists neither the helpers nor the MLT paths below: `auto_wrap_bins` (v1.0.35) wraps the helpers and AppRun sets the MLT, frei0r and LADSPA paths for bundled plugins. It also uses `loader_in_bin: true` and bundles `libgpg-error0` and `qml6-module-qtquick-effects`, as the v1.0.44 `--draft` does.
+Since v1.0.45 the recipe lists neither the helpers nor the MLT paths below: `auto_wrap_bins` (v1.0.35) wraps the helpers and AppRun sets the MLT, frei0r and LADSPA paths for bundled plugins. It also uses `loader_in_bin: true` and bundles `qml6-module-qtquick-effects`, as the v1.0.44 `--draft` does; since v1.0.49 `libgpg-error0` is bundled by the host check instead of the recipe.
 * **Helper programs in `wrap_bins:`** (automatic since v1.0.35, see `auto_wrap_bins`). Kdenlive renders with `kdenlive_render` and `melt`, probes media with `ffprobe`/`mediainfo` and registers its MIME types with `update-mime-database`, all found through `PATH`. Under `bundle_libc` each must be wrapped, or the kernel starts it with the host loader and glibc (`update-mime-database: ... libxml2.so.16: cannot open shared object file`). `melt` is a symlink, so the real ELF `melt-7` is listed; `wrap_bins:` skips symlinks.
 * **MLT paths in `env:`.** MLT hardcodes `/usr` for its modules, profiles and presets, and its frei0r and LADSPA effects: `MLT_REPOSITORY`, `MLT_DATA`, `MLT_PROFILES_PATH`, `MLT_PRESETS_PATH`, `FREI0R_PATH`, `LADSPA_PATH`. Kdenlive's recommended effect packages (`frei0r-plugins`, `swh-plugins`, `mediainfo`) are added to `packages:`.
 * **KDE platform theme.** With no platform theme, Qt draws the Breeze icons in their light-theme colours, so with the dark colour scheme Kdenlive picks on first run the toolbar icons (New, Open, Save, Paste) were invisible. The host's platform theme cannot be used under `bundle_libc`, so the recipe bundles `plasma-integration` and sets `QT_QPA_PLATFORMTHEME=kde`, which recolours icons for the active scheme. Kdenlive's own "force Breeze icons" settings did not help.
@@ -528,7 +513,7 @@ Known harmless: "Failed to load 'en-US' text" for the DeckLink modules and "A De
 ### J. An App With Python Extensions (`Inkscape-resolute.yml`)
 `verified_yml/resolute_on_trixy/Inkscape-resolute.yml` runs Inkscape 1.4.3 (GTK3, Python extensions) from Ubuntu 26.04 on trixie. The v1.0.39 `--draft` output needed these additions; since v1.0.40 `--draft` produces the first two itself, and the third is in every AppRun:
 * **Python modules.** The extensions import `lxml`, `numpy`, `scour`, `cssselect` and `platformdirs`, which `inkscape` only recommends.
-* **`libgpg-error0` kept.** Resolute's libgcrypt needs a newer libgpg-error than trixie has, so Inkscape did not start.
+* **`libgpg-error0` kept.** Resolute's libgcrypt needs a newer libgpg-error than trixie has, so Inkscape did not start. Since v1.0.48 the build's host check bundles it by itself (`libgcrypt20 needs libgpg-error0 (>= 1.56), host has 1.51-4`), and since v1.0.49 the recipe no longer lists it.
 * **A higher open-file limit.** The XML editor's GtkSourceView keeps about 700 files open; with a 1024 limit Inkscape crashed with "Too many open files" while loading icons.
 
 Added by hand:
@@ -611,7 +596,7 @@ All tests use Python's built-in `unittest` module and verify:
 * `.desktop` normalization, library blacklisting, `.DirIcon` selection, exact hicolor icon size matching, ELF `GLIBC_2.x` scanning, permission normalization, `python3`/`QtWebEngineProcess`/`wrap_bins:` shims, the `ar`+`tar` extraction fallback, stale-artifact handling during packaging, runtime execution of the glycin `bwrap` shim, icon preference order, relocatable `loaders.cache` generation, `-o` output/`.zsync` naming, uruntime update-info embedding and tool-failure reporting (`tests/test_appdir.py`)
 * setuid/setgid bits cleared during permission normalization (`tests/test_appdir.py`); Sonnet plugins in `--draft` (`tests/test_drafter.py`)
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
-* Every verified recipe that bundles `libgpg-error0` also keeps `libgpg-error.so.0` (v1.0.45, `tests/test_recipe.py`)
+* No verified `bundle_libc` recipe lists the libstdc++/Pango/Fontconfig/HarfBuzz/Wayland/libgpg-error overrides the host check covers (v1.0.49, replacing the v1.0.45 libgpg-error pairing test, `tests/test_recipe.py`)
 * The host check: versioned relation parsing, dpkg status reading (multiarch, `Provides`), bundling too-old or missing host packages with their dependencies, skipped pins, drivers and glibc left to the host, needless `include_debs:`; ELF `.dynsym`/symbol-version reading, keeping libraries whose host copy is missing or lacks a version node or symbol, host-only libraries, symbol-version gaps of host libraries, `.deb` member listing, the `host_check:` key and `--no-host-check` (v1.0.48, `tests/test_v1048.py`; the compiled-library tests need `gcc`); `--draft` without hand-written ABI overrides (`tests/test_drafter.py`)
 * `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)
 * `--draft` `QML_IMPORT_PATH` for Qt6 QML apps, the KDE platform theme, Qt image formats and commented-out Recommends; `Recommends:` parsing (`tests/test_drafter.py`)

@@ -13,6 +13,8 @@
 # glTF export (Ubuntu's package has no Draco library).
 # v1.0.43: loader_in_bin replaces BLENDER_SYSTEM_PYTHON (sandbox: GUI, renders, glTF/FBX
 # export with numpy, also with a venv first in PATH).
+# v1.0.49: no include_debs/include_libs for libstdc++, Pango, Fontconfig, HarfBuzz, Wayland
+# or libgpg-error: the build's host check (v1.0.48) keeps the ones the host has too old.
 
 app: blender
 bundle_libc: true
@@ -74,16 +76,6 @@ ingredients:
     # Python modules the app's scripts import optionally; uncomment the ones you want:
     # - python3-pyopencolorio
     # - python3-enchant
-  include_debs:
-    - libstdc++6
-    - libfontconfig1
-    - libgpg-error0
-  include_libs:
-    - libstdc++.so.6
-    - libgcc_s.so.1
-    - libharfbuzz.so.0
-    - libfontconfig.so.1
-    - libgpg-error.so.0
   exclude:
     - mesa-libgallium
     - libegl-mesa0

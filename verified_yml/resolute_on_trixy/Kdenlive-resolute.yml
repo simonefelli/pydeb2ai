@@ -2,6 +2,8 @@
 # Started from pydeb2ai --draft (v1.0.34 adds QML_IMPORT_PATH itself); manual additions are commented below.
 # Confirmed on the user's trixie machine (2026-12-22): editing, effects, transitions and rendering.
 # v1.0.44 review: loader_in_bin, libgpg-error0, qtquick-effects; wrap_bins/MLT env now automatic.
+# v1.0.49: no include_debs/include_libs for libstdc++, Pango, Fontconfig, HarfBuzz, Wayland
+# or libgpg-error: the build's host check (v1.0.48) keeps the ones the host has too old.
 
 app: kdenlive
 bundle_libc: true
@@ -53,21 +55,6 @@ ingredients:
   include_debs:
     - gstreamer1.0-plugins-base
     - gstreamer1.0-plugins-good
-    - libstdc++6
-    - libpango-1.0-0
-    - libpangocairo-1.0-0
-    - libpangoft2-1.0-0
-    - libfontconfig1
-    # The bundled libgcrypt 1.12 needs libgpg-error >= 1.56, trixie has 1.51
-    # ("undefined symbol: gpgrt_add_post_log_func"); --draft adds it since v1.0.40.
-    - libgpg-error0
-  include_libs:
-    - libstdc++.so.6
-    - libgcc_s.so.1
-    - libharfbuzz.so.0
-    - libfontconfig.so.1
-    - libwayland-client.so.0
-    - libgpg-error.so.0
   exclude:
     - mesa-libgallium
     - libegl-mesa0
