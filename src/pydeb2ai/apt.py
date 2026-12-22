@@ -11,6 +11,7 @@ Replaces legacy bash/awk/sed cache.txt pipelines with a fast in-memory index:
 
 from dataclasses import dataclass, field
 import gzip
+import hashlib
 import http.client
 import json
 import logging
@@ -82,6 +83,8 @@ class PackageEntry:
     # package name). --draft uses it to find the app's sibling packages (obs-studio ->
     # libobs0t64, obs-plugins) that carry its libraries, plugins and helpers.
     source: str = ""
+    # `SHA256:` of the .deb from the Packages index (v1.0.47); empty for local .debs.
+    sha256: str = ""
 
 
 def parse_dep_field(raw: str) -> List[List[str]]:
@@ -121,7 +124,7 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
     """Parse deb822 `Packages` index content into PackageEntry objects.
 
     Only retains the fields needed for resolution (`Package`, `Version`, `Filename`,
-    `Pre-Depends`, `Depends`, `Provides`, `Recommends`) to keep memory usage low even on Debian's
+    `Pre-Depends`, `Depends`, `Provides`, `Recommends`, `SHA256`) to keep memory usage low even on Debian's
     ~70,000-entry `main` index.
     """
     entries: List[PackageEntry] = []
@@ -146,6 +149,7 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
                     provides=provs,
                     recommends=parse_dep_field(cur.get("Recommends", "")),
                     source=cur.get("Source", "").split("(", 1)[0].strip() or pkg,
+                    sha256=cur.get("SHA256", "").strip().lower(),
                 )
             )
         cur.clear()
@@ -166,10 +170,24 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
             k, v = raw_line.split(":", 1)
             k = k.strip()
             last_key = k
-            if k in ("Package", "Source", "Version", "Filename", "Depends", "Pre-Depends", "Provides", "Recommends"):
+            if k in ("Package", "Source", "Version", "Filename", "Depends", "Pre-Depends", "Provides",
+                     "Recommends", "SHA256"):
                 cur[k] = v.strip()
     flush()
     return entries
+
+
+class ChecksumMismatchError(RuntimeError):
+    """A downloaded .deb does not match the SHA256 of its Packages index entry."""
+
+
+def file_sha256(path: Path) -> str:
+    """Hex SHA256 of a file, read in 1 MiB blocks."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 class SourceUnreachableError(RuntimeError):
@@ -470,6 +488,8 @@ class AptResolver:
         self.active_debs: List[str] = []
         self._active_set: Set[str] = set()
         self.unresolved: List[str] = []
+        # Remote .debs whose SHA256 matched the Packages index (v1.0.47).
+        self.verified = 0
 
     def mark_active_deb(self, deb_filename: str) -> None:
         """Record a `.deb` filename in the ordered, deduplicated active extraction list."""
@@ -535,6 +555,15 @@ class AptResolver:
         local_dest = self.work_dir / deb_filename
         is_local = not entry.filename.startswith(REMOTE_URL_PREFIXES)
 
+        # Remote .debs are checked against the index's SHA256 (v1.0.47): a cached file
+        # that does not match (truncated by hand, or an older build with the same file
+        # name) is downloaded again; a fresh download that does not match stops the build.
+        check = bool(entry.sha256) and not is_local and not self.dry_run
+        if check and local_dest.is_file() and file_sha256(local_dest) != entry.sha256:
+            log.warning("  Cached %s does not match the index's SHA256; downloading it again",
+                        deb_filename)
+            local_dest.unlink()
+
         if local_dest.is_file() or (is_local and Path(entry.filename).is_file()):
             log.debug("  CACHED: %s (skipping download)", deb_filename)
         elif self.dry_run:
@@ -542,6 +571,17 @@ class AptResolver:
         else:
             log.info("  DOWNLOADING: %s", entry.filename)
             download_file(entry.filename, local_dest)
+            if check:
+                got = file_sha256(local_dest)
+                if got != entry.sha256:
+                    local_dest.unlink()
+                    raise ChecksumMismatchError(
+                        f"{deb_filename}: SHA256 {got} does not match the Packages index "
+                        f"({entry.sha256}); the mirror or the connection returned a different "
+                        f"file. Try again later or use another mirror."
+                    )
+        if check:
+            self.verified += 1
 
         self.mark_active_deb(deb_filename)
 

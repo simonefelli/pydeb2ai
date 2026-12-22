@@ -1121,6 +1121,37 @@ def auto_wrap_path_bins(
     return candidates
 
 
+def auto_wrap_named_helpers(
+    appdir: Path,
+    bundle_libc: bool,
+    extra_lib_dirs: Optional[Sequence[str]] = None,
+) -> List[str]:
+    """Wrap programs outside the bin dirs that another bundled file names (bundle_libc only).
+
+    A library or the app that names a program (`kioworker` in libKF6KIOCore,
+    `gio-launch-desktop` in libgio, `dconf-service` in libdconf, OBS's `obs-ffmpeg-mux`)
+    usually starts it by its full path, bypassing AppRun, so the kernel would run it
+    with the HOST loader and glibc. Before v1.0.47 the build report only warned about
+    these and recipes listed them in `wrap_bins:` (Inkscape, Blender, OBS); Kdenlive
+    v1.0.45 still warned about six. Programs found only by scanning a directory (GIMP's
+    plug-ins) are not named anywhere and still need `wrap_bins:`. Build-time tools and
+    `gst-ptp-helper` are left alone, as in the report. Recipes opt out with
+    `auto_wrap_bins: false`. Returns the wrapped paths.
+    """
+    if not bundle_libc:
+        return []
+    from .report import named_helpers_to_wrap, unwrapped_helpers
+
+    named = named_helpers_to_wrap(appdir, unwrapped_helpers(appdir))
+    if not named:
+        return []
+    install_wrap_bins_shims(appdir, named, bundle_libc=True, extra_lib_dirs=extra_lib_dirs, quiet=True)
+    shown = ", ".join(named[:12])
+    more = f" (+{len(named) - 12} more)" if len(named) > 12 else ""
+    log.info("Auto-wrapped %d helper program(s) named by bundled binaries: %s%s", len(named), shown, more)
+    return named
+
+
 # WebKitGTK API versions whose helper programs live in usr/lib/<triplet>/<dir>/.
 _WEBKITGTK_DIRS = ("webkitgtk-6.0", "webkit2gtk-4.1", "webkit2gtk-4.0")
 _WEBKIT_HELPERS = ("WebKitWebProcess", "WebKitNetworkProcess", "WebKitGPUProcess")
@@ -1385,8 +1416,10 @@ def delete_blacklisted(
         if bundle_libc and LIBC_LIB_PATTERNS.match(lib):
             continue
         if lib in keep:
+            # data/excludelist names libgpg-error.so.0 twice: log each kept library once.
+            if lib not in matched_keep:
+                log.info("Keeping excluded library (recipe override): %s", lib)
             matched_keep.add(lib)
-            log.info("Keeping excluded library (recipe override): %s", lib)
             continue
         blacklist.append(lib)
     for lib in sorted(keep - matched_keep):

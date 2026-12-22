@@ -139,6 +139,14 @@ class HostLibraryReport:
     host_provided: Dict[str, str] = field(default_factory=dict)
     # soname -> first AppDir-relative file that needs it
     missing: Dict[str, str] = field(default_factory=dict)
+    # Same, for sonames only optional plugins need (`_OPTIONAL_PLUGIN_RE`, v1.0.47).
+    optional_missing: Dict[str, str] = field(default_factory=dict)
+
+
+# Plugins their library loads with dlopen() and simply skips when they fail to load,
+# for features the bundled apps do not use: libcaca's OpenGL output driver needs
+# libGLU and freeglut (Kdenlive v1.0.45 warned about both through MLT's libcaca).
+_OPTIONAL_PLUGIN_RE = re.compile(r"/caca/libgl_plugin\.so")
 
 
 def host_library_report(
@@ -160,6 +168,8 @@ def host_library_report(
     present = {p.name for p in appdir.rglob("*")}
     report = HostLibraryReport()
     for path, info in iter_elf_files(appdir):
+        rel = path.relative_to(appdir).as_posix()
+        optional = bool(_OPTIONAL_PLUGIN_RE.search(rel))
         for soname in info.needed:
             if soname in present or _GLIBC_SONAME_RE.match(soname):
                 continue
@@ -168,8 +178,12 @@ def host_library_report(
             pkg = soname_package(package_names or set(), soname)
             if soname in excluded_libs or (pkg and pkg in (excluded_debs or set())):
                 report.host_provided[soname] = pkg
+            elif optional:
+                report.optional_missing.setdefault(soname, rel)
             else:
-                report.missing[soname] = path.relative_to(appdir).as_posix()
+                # A regular file needs it too: a real problem, not an optional one.
+                report.optional_missing.pop(soname, None)
+                report.missing[soname] = rel
     return report
 
 
@@ -213,6 +227,10 @@ def log_host_library_report(report: HostLibraryReport) -> None:
         items = [f"{s} (needed by {f})" for s, f in sorted(report.missing.items())]
         log.warning("Needed but neither bundled nor left to the host by the exclude lists "
                     "(these files fail to load on hosts without them): %s", ", ".join(items))
+    if report.optional_missing:
+        items = [f"{s} (needed by {f})" for s, f in sorted(report.optional_missing.items())]
+        log.info("Not bundled, needed only by optional plugins that are skipped when they "
+                 "fail to load: %s", ", ".join(items))
 
 
 # Programs here are on AppRun's PATH and wrapped by auto_wrap_bins.
@@ -282,14 +300,24 @@ def _shorten(items: Sequence[str], limit: int) -> str:
     return ", ".join(items[:limit]) + (f" and {len(items) - limit} more" if len(items) > limit else "")
 
 
-def log_unwrapped_helpers(appdir: Path, helpers: Sequence[str], limit: int = 12) -> None:
+def named_helpers_to_wrap(appdir: Path, helpers: Sequence[str]) -> List[str]:
+    """The unwrapped helpers another bundled file names, minus build-time tools
+    (pydeb2ai writes the gdk-pixbuf loaders.cache itself) and rarely started ones."""
+    return [h for h in helpers_named_in_binaries(appdir, helpers)
+            if Path(h).name not in _BUILD_TIME_TOOLS and Path(h).name not in _RARELY_STARTED]
+
+
+def log_unwrapped_helpers(appdir: Path, helpers: Sequence[str], limit: int = 12,
+                          named_wrapped: bool = False) -> None:
     """Report unwrapped helper programs: WARNING for those another bundled file names
-    (likely started by the app), INFO for the rest."""
+    (likely started by the app), INFO for the rest.
+
+    `named_wrapped` (auto_wrap_bins, v1.0.47): the build has already wrapped every named
+    helper, so whatever is left is reported at INFO without scanning the AppDir again.
+    """
     if not helpers:
         return
-    # pydeb2ai writes the gdk-pixbuf loaders.cache itself at build time.
-    named = [h for h in helpers_named_in_binaries(appdir, helpers)
-             if Path(h).name not in _BUILD_TIME_TOOLS and Path(h).name not in _RARELY_STARTED]
+    named = [] if named_wrapped else named_helpers_to_wrap(appdir, helpers)
     rest = [h for h in helpers if h not in named]
     if named:
         log.warning("%d program(s) outside the bin dirs are named in bundled binaries but would "
