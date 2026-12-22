@@ -468,6 +468,14 @@ Improvements from the GIMP, Krita and OBS Studio work, so `--draft` produces the
 * **Docs & Tests:** Updated `README.md` and `manual.md` (draft section, AppRun section, new recipe pattern K, test list). Added 5 tests (170 total).
 
 
+## v1.0.50 (2026-12-22)
+Native trixie and forky recipe sets for the same 28 apps.
+* **`verified_yml/trixy_on_trixy/`** gains the 10 apps that were only Forky-on-Trixie (Font-Manager, GhostWriter, Gthumb, Hardinfo2, Htmldoc, Okular, Pdfarranger, Qpwgraph, Smplayer, Uget) as native trixie recipes: no `bundle_libc`/`loader_in_bin`, trixie sources, the v1.0.49 `--draft` additions (KDE platform theme, Sonnet, Qt image formats, GStreamer plugins for Font Manager). 28 recipes.
+* **New `verified_yml/forky_on_forky/`:** the same 28 apps as native forky recipes. Qt6 for VLC 3.0.24-6 and QDirStat 2.0 (forky's builds moved from Qt5); HexChat (gone from testing and unstable) and XSane (unstable only) take trixie as a fallback suite; QGIS 3.44 from Debian itself; DVDStyler from deb-multimedia forky; SMPlayer keeps the mpv wrapper that drops `--input-x11-keyboard` (mpv 0.42), without the loader.
+* **AppRun:** a native AppDir with bundled GObject typelibs now gets the generated native script (which sets `GI_TYPELIB_PATH`) instead of the upstream AppRun binary. Native Pdfarranger stopped with "Namespace Gtk not available" before. gnome-disk-utility now also gets the script (checked: starts).
+* **Checked:** every recipe parses and resolves. In real `debian:trixie` and `debian:forky` Docker containers, each recipe was built and started as a normal user under Xvfb, with only the libraries each build says the host must provide installed: all 25 forky recipes and 24 of 25 trixie recipes build and open their main window (Okular and MuPDF opened a PDF, SMPlayer played a video through mpv, VLC/QDirStat Qt6 fixed after the first pass). Not checked: trixie QGIS (qgis.org redirects to a host this sandbox cannot reach), Pdfbooklet, Weasis and Zoom (local `.deb` files), WebHTTrack's browser hand-off (no browser in the container).
+* **Docs & Tests:** `README.md`, `manual.md` (native recipe sets, test list). Added 5 tests (226 total).
+
 ## v1.0.49 (2026-12-22)
 Verified recipes drop the library lists the host check now covers (recipes, tests and docs only, no code change).
 * **21 cross-release recipes** (10 resolute, 9 forky, 2 stonking) no longer list `libstdc++6`, `libpango-1.0-0`, `libpangocairo-1.0-0`, `libpangoft2-1.0-0`, `libfontconfig1`, `libgpg-error0` in `include_debs:` or `libstdc++.so.6`, `libgcc_s.so.1`, `libharfbuzz.so.0`, the Pango sonames, `libfontconfig.so.1`, `libgpg-error.so.0`, `libwayland-client.so.0` in `include_libs:`; each has a header line saying so. Functional entries stay: `glib-networking`, the GStreamer plugin packages, the bundled Python. The four native trixie recipes are unchanged.

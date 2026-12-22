@@ -1,0 +1,43 @@
+# Native Debian forky recipe (build and run on forky): no bundled libc.
+# Ported from trixy_on_trixy/Brasero.yml.
+app: brasero
+binpatch: true
+prune_docs: true
+
+env:
+  GST_PLUGIN_SYSTEM_PATH_1_0: "$HERE/usr/lib/x86_64-linux-gnu/gstreamer-1.0"
+  GST_PLUGIN_SCANNER_1_0: "$HERE/usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
+  GST_REGISTRY_1_0: "/tmp/brasero-gst-registry.bin"
+
+ingredients:
+  dist: forky
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security forky-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian forky-updates main contrib non-free non-free-firmware
+  packages:
+    - brasero
+    - librsvg2-common
+    - cdrdao
+    - dvd+rw-tools
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+    - vcdimager
+  include_debs:
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+    - systemd
+    - dbus-user-session

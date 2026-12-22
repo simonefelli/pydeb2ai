@@ -1,0 +1,35 @@
+# Native Debian forky recipe (build and run on forky): no bundled libc.
+# Ported from trixy_on_trixy/Mupdf.yml.
+app: mupdf
+prune_docs: true
+
+ingredients:
+  dist: forky
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security forky-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian forky-updates main contrib non-free non-free-firmware
+  packages:
+    - mupdf
+    - mupdf-tools
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+
+script:
+  - sed -i 's|/usr/lib/mupdf|${APPDIR}/usr/lib/mupdf|g' usr/bin/mupdf
+  - |
+    sed -i '2i\
+    case "$(basename "${ARGV0:-}")" in mutool) exec "${APPDIR}/usr/bin/mutool" "$@" ;; esac\
+    if [ "${1:-}" = "mutool" ]; then shift; exec "${APPDIR}/usr/bin/mutool" "$@"; fi' usr/bin/mupdf
+  - cp usr/share/icons/hicolor/48x48/apps/mupdf.png . || true

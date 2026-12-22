@@ -1,0 +1,61 @@
+# Native Debian forky recipe (build and run on forky): no bundled libc.
+# Ported from trixy_on_trixy/Qgis.yml.
+# QGIS comes from Debian forky itself (3.44); qgis.org has no forky repository to rely on.
+app: qgis
+prune_docs: true
+
+env:
+  QGIS_PREFIX_PATH: "$HERE/usr"
+  GDAL_DATA: "$HERE/usr/share/gdal"
+  PROJ_DATA: "$HERE/usr/share/proj"
+  PROJ_LIB: "$HERE/usr/share/proj"
+  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt5/plugins"
+  QML2_IMPORT_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt5/qml"
+  PYTHONPATH: "$HERE/usr/share/qgis/python:$HERE/usr/share/qgis/python/plugins:$HERE/usr/lib/python3/dist-packages"
+
+ingredients:
+  dist: forky
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security forky-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian forky-updates main contrib non-free non-free-firmware
+  packages:
+    - qgis
+    - python3-qgis
+    - python3
+    - libqt5svg5
+    - qt5-image-formats-plugins
+  include_debs:
+    - python3
+    - python3-minimal
+    - libpython3-stdlib
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+    # Qt5 dev/doc tools & LLVM/Clang/Z3 chain (pulled via libqgis-customwidgets)
+    - qttools5-dev-tools
+    - qdoc-qt5
+    - qhelpgenerator-qt5
+    - qt5-assistant
+    - qtattributionsscanner-qt5
+    - qtchooser
+    - libclang1-19
+    - libllvm19
+    - libz3-4
+    # Dev headers not needed at runtime
+    - python3-numpy-dev
+
+script:
+  - rm -rf usr/lib/python3.14/test usr/lib/python3.14/idlelib usr/lib/python3.14/turtledemo usr/lib/python3.14/ensurepip usr/lib/python3.14/pydoc_data
+  - cp usr/share/applications/org.qgis.qgis.desktop . || true
+  - if [ -x usr/bin/qgis.bin ]; then sed -i 's|^Exec=qgis\b|Exec=qgis.bin|' org.qgis.qgis.desktop; fi

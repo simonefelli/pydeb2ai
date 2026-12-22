@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 40)
+        self.assertEqual(len(ymls), 78)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -514,3 +514,48 @@ class TestVerifiedBlenderResolute(unittest.TestCase):
         script = "\n".join(recipe.script)
         self.assertIn('hasattr(cls, "__annotate__")', script)
         self.assertIn('"cast_shadow"', script)
+
+
+class TestVerifiedNativeRecipesV1050(unittest.TestCase):
+    """v1.0.50: the same 28 apps as native trixie and native forky recipes."""
+
+    NAMES = {
+        "Bluefish", "Brasero", "DvdStyler", "Font-Manager", "GhostWriter", "Gnome-disk-utility",
+        "Grsync", "Grub-customizer", "Gthumb", "Hardinfo2", "Hexchat", "Htmldoc", "Mumble",
+        "Mupdf", "Okular", "Pdfarranger", "Pdfbooklet", "Qdirstat", "Qgis", "Qpwgraph", "Sigil",
+        "Smplayer", "Uget", "Vlc", "Weasis", "WebHTTrack", "Xsane", "Zoom",
+    }
+
+    def _dir(self, name):
+        from pathlib import Path
+        return Path(__file__).resolve().parent.parent / "verified_yml" / name
+
+    def test_both_directories_hold_the_same_apps(self):
+        for sub in ("trixy_on_trixy", "forky_on_forky"):
+            names = {p.stem for p in self._dir(sub).glob("*.yml")}
+            self.assertEqual(names, self.NAMES, sub)
+
+    def test_recipes_are_native(self):
+        # Fallback suites for packages the target suite lacks (pydeb2ai takes the highest
+        # version, so the target suite still wins for everything it has).
+        fallback = {("forky_on_forky", "Hexchat"): "trixie", ("forky_on_forky", "Xsane"): "trixie"}
+        for sub, dist in (("trixy_on_trixy", "trixie"), ("forky_on_forky", "forky")):
+            for yml in sorted(self._dir(sub).glob("*.yml")):
+                recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
+                self.assertFalse(recipe.bundle_libc, yml.name)
+                self.assertFalse(recipe.loader_in_bin, yml.name)
+                self.assertEqual(recipe.ingredients.dist, dist, yml.name)
+                self.assertTrue(recipe.ingredients.sources, yml.name)
+                allowed = {dist, fallback.get((sub, yml.stem))}
+                for line in recipe.ingredients.sources:
+                    suite = line.split()[2].split("-")[0]
+                    self.assertIn(suite, allowed, f"{sub}/{yml.name}: {line}")
+
+    def test_forky_smplayer_filters_removed_mpv_option(self):
+        recipe = load_recipe_text((self._dir("forky_on_forky") / "Smplayer.yml").read_text())
+        script = "\n".join(recipe.script)
+        self.assertIn("--input-x11-keyboard", script)
+        self.assertIn('exec "$HERE_BIN/mpv.bin" "$@"', script)
+        self.assertNotIn("ld-linux", script)
+        trixie = load_recipe_text((self._dir("trixy_on_trixy") / "Smplayer.yml").read_text())
+        self.assertEqual(trixie.script, [])
