@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 37)
+        self.assertEqual(len(ymls), 38)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -415,6 +415,23 @@ class TestVerifiedKritaResolute(unittest.TestCase):
             self.assertIn(line, script)
         for pkg in ("qml6-module-qtquick-controls", "python3-pyqt6", "libheif-plugin-aomenc"):
             self.assertIn(pkg, recipe.ingredients.packages)
+
+
+
+class TestVerifiedObsStudioResolute(unittest.TestCase):
+    """v1.0.38: Obs-studio-resolute = --draft + obs-plugins + libobs/obs-ffmpeg binpatch + wrapped obs-ffmpeg-mux."""
+
+    def test_recipe(self):
+        from pathlib import Path
+        path = Path(__file__).resolve().parent.parent / "verified_yml/resolute_on_trixy/Obs-studio-resolute.yml"
+        recipe = load_recipe_text(path.read_text(encoding="utf-8"))
+        self.assertTrue(recipe.bundle_libc)
+        self.assertEqual(recipe.ingredients.dist, "resolute")
+        self.assertIn("obs-plugins", recipe.ingredients.packages)
+        for f in ("usr/lib/x86_64-linux-gnu/libobs.so.30",
+                  "usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg.so"):
+            self.assertIn(f, recipe.binpatch_files)
+        self.assertIn("usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg/obs-ffmpeg-mux", recipe.wrap_bins)
 
 
 

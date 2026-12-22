@@ -427,3 +427,12 @@ Improvements from the Audacity and Kdenlive work: the manual fixes those two rec
   * Upstream Scripter bug found by the user: `pythoneditor.py` initialises `_documentChanged` but reads `_documentModified`; a `sed` in `script:` fixes the name.
 * **Idea, not done:** a loader whose real path is in `usr/bin` would give every app that finds its data as `<exe dir>/../share` the right prefix without symlinks; it changes all recipes, so it needs its own testing.
 * **Docs & Tests:** Updated `README.md` and `manual.md` (new recipe pattern H, test list). Added 1 test (151 total).
+
+
+## v1.0.38 (2026-12-22)
+* **New verified recipe: `verified_yml/resolute_on_trixy/Obs-studio-resolute.yml`** (38 total). OBS Studio 32.1.0 (Qt6, Python 3.14 and LuaJIT scripting) from Ubuntu 26.04 "resolute" on Debian trixie, `bundle_libc: true`, 155 MB. Checked in the dev sandbox first (all 19 plugins load, Python and Lua scripts, XSHM screen capture, colour/text sources, MKV and Hybrid MP4 recording), then confirmed by the user on trixie (XFCE/X11, AMD GPU: Xcomposite capture, PulseAudio-on-PipeWire audio, x264 and VAAPI H.264/HEVC/AV1). Added to the `--draft` output:
+  * `obs-plugins` (a Recommend: PipeWire capture, ALSA, JACK, DeckLink, VLC source).
+  * `binpatch_files:` `libobs.so.30` (compiled-in `/usr/...obs-plugins` and `/usr/share/obs` search paths) and `obs-ffmpeg.so` (starts `obs-ffmpeg-mux` by its `/usr` path).
+  * `wrap_bins:` `obs-ffmpeg-mux`, outside the `bin` dirs `auto_wrap_bins` scans; without it MKV recording failed with "libobs.so.30: cannot open shared object file".
+* **Not tested:** virtual camera (needs host `v4l2loopback-dkms`), NVENC, PipeWire portal capture on Wayland.
+* **Docs & Tests:** Updated `README.md` and `manual.md` (new recipe pattern I, test list). Added 1 test (152 total).
