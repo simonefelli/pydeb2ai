@@ -851,6 +851,7 @@ def install_qtwebengine_libc_shim(
 
 
 _WRAP_BIN_SEARCH_DIRS = ("usr/bin", "usr/sbin", "usr/games", "bin", "sbin")
+_WRAP_GLOB_CHARS = re.compile(r"[*?\[]")
 
 
 def _locate_wrap_target(appdir: Path, entry: str) -> Optional[Path]:
@@ -888,8 +889,10 @@ def install_wrap_bins_shims(
     warning), when it is a symlink leaving the AppDir (a symlink inside it wraps its
     target, v1.0.35), when `<name>.bin` already exists, or when it is
     already a script (e.g. a custom arg-filtering wrapper created in `script:`).
-    `quiet` logs each wrapped file at DEBUG instead of INFO (auto-wrapping logs one
-    summary line instead). Returns the number of binaries wrapped.
+    An entry with glob characters (`usr/lib/*/gimp/3.0/plug-ins/*/*`, v1.0.36) wraps
+    every ELF program it matches. Backups lose their execute bit: they are only ever
+    run through ld-linux. `quiet` logs each wrapped file at DEBUG instead of INFO
+    (auto-wrapping logs one summary line instead). Returns the number of binaries wrapped.
     """
     if not wrap_bins:
         return 0
@@ -904,8 +907,26 @@ def install_wrap_bins_shims(
     wrapped = 0
     seen = set()
     appdir_resolved = appdir.resolve()
+    targets: List[Tuple[str, Optional[Path], bool]] = []
     for raw_entry in wrap_bins:
-        target = _locate_wrap_target(appdir, raw_entry)
+        if _WRAP_GLOB_CHARS.search(raw_entry):
+            # `usr/lib/*/gimp/3.0/plug-ins/*/*` (GIMP): every matching file, except
+            # backups of already wrapped programs. Non-ELF matches (Python plug-ins)
+            # are skipped below like any script.
+            pattern = raw_entry.strip().lstrip("/")
+            matches = [
+                m for m in sorted(appdir.glob(pattern))
+                if not m.name.endswith(".bin") and (m.is_file() or m.is_symlink())
+            ] if pattern else []
+            if not matches:
+                log.warning("wrap_bins pattern matched nothing in AppDir (skipping): %s", raw_entry)
+                continue
+            log.info("wrap_bins: %s matched %d file(s)", raw_entry, len(matches))
+            targets.extend((raw_entry, m, True) for m in matches)
+        else:
+            targets.append((raw_entry, _locate_wrap_target(appdir, raw_entry), False))
+
+    for raw_entry, target, from_pattern in targets:
         if target is None:
             log.warning("wrap_bins entry not found in AppDir (skipping): %s", raw_entry)
             continue
@@ -950,6 +971,12 @@ def install_wrap_bins_shims(
             continue
 
         shutil.move(str(target), str(backup))
+        # The backup is only ever started as `ld-linux <backup>`, which needs no
+        # execute bit. Dropping it keeps programs that pick "the executable named
+        # like the directory" from running the backup directly: GIMP takes the first
+        # executable `plug-ins/<name>/<name>[.ext]` it finds, `<name>.bin` included,
+        # and the kernel would start that with the host loader (v1.0.36).
+        os.chmod(backup, stat.S_IMODE(backup.stat().st_mode) & ~0o111)
         wrapper = render_ld_shim(
             here_expr=f'$(cd "$SELF_DIR/{_rel_up(appdir_for_target, target.parent)}" && pwd)',
             target_expr=f"$SELF_DIR/{backup.name}",
@@ -958,7 +985,8 @@ def install_wrap_bins_shims(
         )
         target.write_text(wrapper, encoding="utf-8")
         os.chmod(target, 0o755)
-        log.log(logging.DEBUG if quiet else logging.INFO, "Wrapped %s -> %s with ld-linux shim",
+        # Pattern matches are summed up in one line ("matched N file(s)") instead.
+        log.log(logging.DEBUG if quiet or from_pattern else logging.INFO, "Wrapped %s -> %s with ld-linux shim",
                 target.relative_to(appdir_for_target), backup.name)
         wrapped += 1
     return wrapped

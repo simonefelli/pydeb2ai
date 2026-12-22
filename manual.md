@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.35`  
+**Version:** `1.0.36`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.35.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.36.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.35` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.36` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -144,7 +144,7 @@ For Qt6 apps with a QML user interface (they depend on `libqt6qml6`), `--draft` 
 | `app` | string *(required)* | — | Application name. Used for the build directory (`./<app>/`), AppDir (`./<app>/<app>.AppDir`), and default package name. |
 | `lowerapp` | string | `app.lower()` | Lowercase identifier used to match `.deb` version, `.desktop`, and icon files. |
 | `bundle_libc` | bool | `false` | Bundle target `libc6` / `ld-linux` and generate a loader-aware `AppRun`. |
-| `wrap_bins` | list | `[]` | Helper ELF binaries (bare name like `mpv`/`ffmpeg` or AppDir-relative path) to auto-wrap with a bundled `ld-linux --library-path` POSIX `/bin/sh` shim under `bundle_libc: true` (ignored with a warning otherwise). A symlink inside the AppDir wraps its target (`melt` -> `melt-7`, since v1.0.35); non-ELF scripts (such as custom arg-filtering wrappers) are skipped. Programs in the bin dirs are wrapped anyway (`auto_wrap_bins`), so this is for helpers elsewhere (`usr/libexec/...`). Accepts `- item` lines or `[mpv, ffmpeg]`. |
+| `wrap_bins` | list | `[]` | Helper ELF binaries (bare name like `mpv`/`ffmpeg` or AppDir-relative path) to auto-wrap with a bundled `ld-linux --library-path` POSIX `/bin/sh` shim under `bundle_libc: true` (ignored with a warning otherwise). A symlink inside the AppDir wraps its target (`melt` -> `melt-7`, since v1.0.35). An entry with glob characters wraps every ELF program it matches (`usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/*/*` for GIMP's plug-ins, v1.0.36); the `<name>.bin` backups have no execute bit, since only ld-linux runs them. Non-ELF scripts (such as custom arg-filtering wrappers) are skipped. Programs in the bin dirs are wrapped anyway (`auto_wrap_bins`), so this is for helpers elsewhere (`usr/libexec/...`). Accepts `- item` lines or `[mpv, ffmpeg]`. |
 | `auto_wrap_bins` | bool | `true` | Under `bundle_libc: true`, wrap every dynamically linked program in `usr/bin`, `usr/sbin`, `usr/games`, `bin` and `sbin`, except the `.desktop` `Exec=` program (AppRun starts it), symlinks, scripts and static executables (v1.0.35). Set `false` to wrap only `wrap_bins:`. |
 | `runtime` | string | `appimagetool` | Optional packaging backend: `appimagetool` (SquashFS, default) or `uruntime` (DwarFS via `VHSgunzo/uruntime`). Overridden by `--runtime` / `--dwarfs`. |
 | `output` | string | `""` | Default output file path or directory (overridden by CLI `-o` / `--output`). |
@@ -454,6 +454,13 @@ Audio comes from the host: `libasound` and `libjack` are excluded, so ALSA uses 
 
 `libOpenGL.so.0` is left to the host by `data/excludelist`; install `libopengl0` if Kdenlive stops with that error. Known harmless: about 80 `plugin not available: ...` lines, effects Kdenlive hides on purpose or whose plugins are not packaged; QML `TypeError: Cannot read property ... of undefined` lines from `Ruler.qml`/`Timeline.qml` while the timeline loads and closes.
 
+### G. An App With Plug-in Programs (`Gimp-resolute.yml`)
+`verified_yml/resolute_on_trixy/Gimp-resolute.yml` runs GIMP 3.2.2 (GTK3, GEGL/babl) from Ubuntu 26.04 on trixie (needs v1.0.36). GIMP's plug-ins are separate programs that GIMP starts itself, so the `--draft` output needed these additions:
+* **Install paths in `env:`.** `libgimpbase` has `/usr/share/gimp/3.0`, `/etc/gimp/3.0` and `/usr/lib/<triplet>/gimp/3.0` compiled in, and the plug-ins use the same library, so `binpatch_files:` on the executables is not enough: `GIMP3_DATADIR`, `GIMP3_SYSCONFDIR`, `GIMP3_PLUGINDIR`, `GIMP3_LOCALEDIR`. Without them the first start ends with "User installation failed". GEGL and babl look for their modules in `/usr/lib/<triplet>` too: `GEGL_PATH` and `BABL_PATH` ("GEGL operation missing: gegl:alien-map" without them).
+* **Plug-ins in `wrap_bins:` by pattern.** Each C plug-in is `plug-ins/<name>/<name>`, started by GIMP by path, not through `PATH`, so `auto_wrap_bins` does not reach it; started directly, each one failed with "libgimp-3.0.so.0: cannot open shared object file" and GIMP logged `gimp_wire_read(): unexpected EOF`. `usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/*/*` and `.../extensions/*/*` wrap all 130+ of them. GIMP registers the first executable named `<name>` or `<name>.<ext>` in a plug-in folder, which could be the `<name>.bin` backup, so backups have no execute bit. Python and Script-Fu plug-ins are scripts and start `python3` and `gimp-script-fu-interpreter-3.0` through `PATH`, which are wrapped already.
+
+Known harmless: `Application icon missing: /usr/share/icons/hicolor/...` lines. GIMP takes its window icon from its compiled-in `/usr` prefix; the desktop uses the AppImage's own icon.
+
 ---
 
 ## 11. Debugging, Logging & Troubleshooting
@@ -507,6 +514,6 @@ All tests use Python's built-in `unittest` module and verify:
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
 * `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)
 * `--draft` `QML_IMPORT_PATH` for Qt6 QML apps, the KDE platform theme, Qt image formats and commented-out Recommends; `Recommends:` parsing (`tests/test_drafter.py`)
-* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`)
+* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`)
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

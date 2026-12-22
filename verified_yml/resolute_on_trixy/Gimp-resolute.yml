@@ -1,0 +1,78 @@
+# GIMP 3.2.2 (GTK3, GEGL/babl) from Ubuntu 26.04 "resolute", run on Debian trixie.
+# Started from pydeb2ai --draft; manual additions are commented below.
+# Verified: sandbox (plug-ins register; Python-Fu/Script-Fu batch, Python filters, PNG/JPEG/WebP/TIFF
+# export), then confirmed on the user's trixie machine (2026-12-22). Needs pydeb2ai v1.0.36+ (glob wrap_bins).
+
+app: gimp
+bundle_libc: true
+prune_docs: true
+# Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)
+binpatch_files:
+  - usr/bin/gimp-3.2
+  - usr/bin/gimp-console-3.2
+
+# GIMP's plug-ins are separate programs in plug-ins/<name>/<name>, started by GIMP
+# itself, not through PATH, so auto_wrap_bins does not reach them. Without the shim
+# each one starts with the host loader and fails ("libgimp-3.0.so.0: cannot open
+# shared object file"), and GIMP logs "gimp_wire_read(): unexpected EOF" for all of
+# them. Python and Script-Fu plug-ins are scripts and are left alone: they start
+# `python3` and `gimp-script-fu-interpreter-3.0` through PATH, which are wrapped.
+wrap_bins:
+  - usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/*/*
+  # The bundled "goat exercise" demo extension has C and Vala plug-ins too.
+  - usr/lib/x86_64-linux-gnu/gimp/3.0/extensions/*/*
+
+env:
+  # libgimpbase has its install paths compiled in (/usr/share/gimp/3.0, /etc/gimp/3.0,
+  # /usr/lib/.../gimp/3.0); binpatch_files only covers the executables, and plug-ins
+  # read the same paths. Without these the first start fails with "User installation
+  # failed" and no plug-ins are found.
+  GIMP3_DATADIR: "$HERE/usr/share/gimp/3.0"
+  GIMP3_SYSCONFDIR: "$HERE/etc/gimp/3.0"
+  GIMP3_PLUGINDIR: "$HERE/usr/lib/x86_64-linux-gnu/gimp/3.0"
+  GIMP3_LOCALEDIR: "$HERE/usr/share/locale"
+  # GEGL and babl look for their operations and conversions in /usr/lib/<triplet>;
+  # without these GIMP stops at "GEGL operation missing: gegl:alien-map".
+  GEGL_PATH: "$HERE/usr/lib/x86_64-linux-gnu/gegl-0.4"
+  BABL_PATH: "$HERE/usr/lib/x86_64-linux-gnu/babl-0.1"
+
+ingredients:
+  dist: resolute
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu resolute main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu resolute-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu resolute-security main restricted universe multiverse
+  packages:
+    - gimp
+    - librsvg2-common
+    - python3
+    - python3-minimal
+    # Recommended by gimp but not added (PostScript import uses the bundled libgs):
+    # - ghostscript
+  include_debs:
+    - libstdc++6
+    - libpango-1.0-0
+    - libpangocairo-1.0-0
+    - libpangoft2-1.0-0
+    - libfontconfig1
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+    - libfontconfig.so.1
+    - libwayland-client.so.0
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+    - systemd
+    - dbus-user-session
