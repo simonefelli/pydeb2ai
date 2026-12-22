@@ -1,0 +1,31 @@
+# Native Debian forky recipe (build and run on forky): no bundled libc.
+# Ported from forky_on_trixy/Qpwgraph.yml with pydeb2ai v1.0.49 --draft.
+app: qpwgraph
+prune_docs: true
+
+env:
+  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"
+
+ingredients:
+  dist: forky
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security forky-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian forky-updates main contrib non-free non-free-firmware
+  packages:
+    - qpwgraph
+    - qt6-svg-plugins
+    - qt6-image-formats-plugins
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps

@@ -1,0 +1,29 @@
+# Native Debian forky recipe (build and run on forky): no bundled libc.
+# Ported from trixy_on_trixy/Gnome-disk-utility.yml.
+app: gnome-disk-utility
+prune_docs: true
+
+ingredients:
+  dist: forky
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security forky-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian forky-updates main contrib non-free non-free-firmware
+  exclude:
+    - udisks2
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+
+script:
+  - cp usr/share/applications/org.gnome.DiskUtility.desktop .
+  - cp usr/share/icons/hicolor/scalable/apps/org.gnome.DiskUtility.svg . || true

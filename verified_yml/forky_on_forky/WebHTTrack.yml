@@ -1,0 +1,23 @@
+# Native Debian forky recipe (build and run on forky): no bundled libc.
+# Ported from trixy_on_trixy/WebHTTrack.yml.
+app: WebHTTrack
+binpatch: true
+
+ingredients:
+  dist: forky
+  packages:
+    - webhttrack
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security forky-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian forky-updates main contrib non-free non-free-firmware
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+
+script:
+  # Prefer xdg-open so the desktop's default browser is used even when $BROWSER is unset
+  - sed -i 's|^SRCHBROWSEREXE=(|SRCHBROWSEREXE=(xdg-open |' ./usr/bin/webhttrack
+  # Keep the AppImage mounted until htsserver exits (xdg-open returns immediately)
+  - sed -i 's|wait_for_session "${BROWSERPID}" "${SESSIONPID}"|wait_for_session "" "${SESSIONPID}"|' ./usr/bin/webhttrack

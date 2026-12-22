@@ -519,3 +519,33 @@ class TestLoaderInBinV1043(unittest.TestCase):
         self.assertTrue(r.loader_in_bin)
         r = load_recipe_text("app: demo\ningredients:\n  packages: [demo]\n")
         self.assertFalse(r.loader_in_bin)
+
+
+class TestNativeAppRunForTypelibsV1050(unittest.TestCase):
+    """v1.0.50: a native AppDir with bundled typelibs gets the script that sets GI_TYPELIB_PATH."""
+
+    def test_bundled_typelibs_select_native_script(self):
+        from pydeb2ai.apprun import bundled_gi_typelib_dirs, write_apprun
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            gi = appdir / "usr/lib/x86_64-linux-gnu/girepository-1.0"
+            gi.mkdir(parents=True)
+            (gi / "Gtk-3.0.typelib").write_bytes(b"GOBJ")
+            self.assertEqual(bundled_gi_typelib_dirs(appdir), ["usr/lib/x86_64-linux-gnu/girepository-1.0"])
+            write_apprun(appdir=appdir, bundle_libc=False, union=False, arch="x86_64", env={})
+            text = (appdir / "AppRun").read_text(encoding="utf-8")
+            self.assertTrue(text.startswith("#!/bin/sh"))
+            self.assertIn("GI_TYPELIB_PATH", text)
+
+    def test_without_typelibs_keeps_upstream_binary(self):
+        from pydeb2ai.apprun import bundled_gi_typelib_dirs, write_apprun
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td) / "app"
+            cache = Path(td) / "cache"
+            cache.mkdir()
+            (cache / "AppRun-x86_64").write_bytes(b"\x7fELF-upstream")
+            # An empty typelib dir does not count.
+            (appdir / "usr/lib/x86_64-linux-gnu/girepository-1.0").mkdir(parents=True)
+            self.assertEqual(bundled_gi_typelib_dirs(appdir), [])
+            write_apprun(appdir=appdir, bundle_libc=False, union=False, arch="x86_64", env={}, cache_dir=cache)
+            self.assertEqual((appdir / "AppRun").read_bytes(), b"\x7fELF-upstream")

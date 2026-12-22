@@ -1,0 +1,35 @@
+# Native Debian forky recipe (build and run on forky): no bundled libc.
+# Ported from trixy_on_trixy/Vlc.yml.
+# forky's VLC 3.0.24-6 is a Qt6 build (trixie's is Qt5): Qt6 plugin path and plugins.
+app: vlc
+prune_docs: true
+
+env:
+  VLC_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/vlc/plugins"
+  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"
+
+ingredients:
+  dist: forky
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security forky-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian forky-updates main contrib non-free non-free-firmware
+  packages:
+    - vlc
+    - vlc-plugin-qt
+    - vlc-plugin-video-output
+    - qt6-svg-plugins
+    - qt6-image-formats-plugins
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps

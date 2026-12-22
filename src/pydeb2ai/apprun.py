@@ -661,6 +661,18 @@ def render_native_apprun(
     )
 
 
+def bundled_gi_typelib_dirs(appdir: Path) -> List[str]:
+    """Return the AppDir-relative typelib dirs that AppRun's GI_TYPELIB_PATH would list."""
+    found: List[str] = []
+    patterns = ("usr/lib/*-linux-gnu/girepository-1.0", "usr/lib/girepository-1.0",
+                "usr/lib/*-linux-gnu/*/girepository-1.0")
+    for pattern in patterns:
+        for path in sorted(appdir.glob(pattern)):
+            if path.is_dir() and any(path.glob("*.typelib")):
+                found.append(path.relative_to(appdir).as_posix())
+    return found
+
+
 def write_apprun(
     appdir: Path,
     bundle_libc: bool,
@@ -682,6 +694,11 @@ def write_apprun(
     if extra_lib_dirs:
         log.info("Detected private library dir(s): %s", ", ".join(extra_lib_dirs))
 
+    # The upstream AppRun binary sets no GI_TYPELIB_PATH, so a PyGObject/GJS app whose
+    # typelibs are bundled fails with "Namespace Gtk not available" (v1.0.50, native
+    # Pdfarranger on trixie). Such AppDirs get the generated native script instead.
+    gi_dirs = bundled_gi_typelib_dirs(appdir)
+
     script: Optional[str] = None
     if union:
         script = render_union_apprun(env, extra_lib_dirs=extra_lib_dirs, binpatch=binpatch, chdir_usr=chdir_usr)
@@ -689,7 +706,10 @@ def write_apprun(
     elif bundle_libc:
         script = render_libc_apprun(env, extra_lib_dirs=extra_lib_dirs, binpatch=binpatch, chdir_usr=chdir_usr)
         label = "loader-aware bundle_libc AppRun"
-    elif env or extra_lib_dirs or binpatch or chdir_usr:
+    elif env or extra_lib_dirs or binpatch or chdir_usr or gi_dirs:
+        if gi_dirs and not (env or extra_lib_dirs or binpatch or chdir_usr):
+            log.info("Bundled GObject typelibs (%s): using the generated native AppRun, "
+                     "which sets GI_TYPELIB_PATH", ", ".join(gi_dirs))
         script = render_native_apprun(env, extra_lib_dirs=extra_lib_dirs, binpatch=binpatch, chdir_usr=chdir_usr)
         label = "native POSIX /bin/sh AppRun"
     if script is not None and (binpatch or chdir_usr):

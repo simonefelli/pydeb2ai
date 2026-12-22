@@ -1,0 +1,60 @@
+# Native Debian forky recipe (build and run on forky): no bundled libc.
+# Ported from forky_on_trixy/Smplayer-forky.yml (mpv wrapper kept, without the bundled loader).
+app: smplayer
+prune_docs: true
+binpatch_files:
+  - usr/bin/smplayer
+
+env:
+  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt5/plugins"
+
+ingredients:
+  dist: forky
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security forky-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian forky-updates main contrib non-free non-free-firmware
+  packages:
+    - smplayer
+    - mpv
+    - smplayer-themes
+    - smplayer-l10n
+    - libqt5svg5
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+
+script:
+  # mpv 0.42 dropped --input-x11-keyboard, which SMPlayer 25.6 still passes: wrap mpv
+  # so the option is filtered out.
+  - |
+    if [ -f usr/bin/mpv ] && [ ! -L usr/bin/mpv ]; then
+      mv usr/bin/mpv usr/bin/mpv.bin
+      cat << 'EOF' > usr/bin/mpv
+    #!/bin/sh
+    HERE_BIN="$(dirname "$(readlink -f "$0")")"
+    first=1
+    for arg in "$@"; do
+      if [ "$first" -eq 1 ]; then
+        set --
+        first=0
+      fi
+      case "$arg" in
+        --input-x11-keyboard|--input-x11-keyboard=*) continue ;;
+      esac
+      set -- "$@" "$arg"
+    done
+    exec "$HERE_BIN/mpv.bin" "$@"
+    EOF
+      chmod +x usr/bin/mpv
+    fi

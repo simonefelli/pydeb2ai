@@ -1,0 +1,24 @@
+# Native Debian forky recipe (build and run on forky): no bundled libc.
+# Ported from trixy_on_trixy/Qdirstat.yml.
+# forky's QDirStat 2.0 is a Qt6 build (trixie's 1.9 is Qt5): Qt6 plugin path and plugins.
+app: qdirstat
+binpatch: true
+prune_docs: true
+
+env:
+  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"
+
+ingredients:
+  dist: forky
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security forky-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian forky-updates main contrib non-free non-free-firmware
+  packages:
+    - qdirstat
+    - qt6-svg-plugins
+    - qt6-image-formats-plugins
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0

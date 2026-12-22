@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.49`  
+**Version:** `1.0.50`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.49.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.50.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -96,7 +96,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.49` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.50` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -293,6 +293,15 @@ Once your host itself is upgraded to **stable Debian Forky**, the host already p
 2. Remove `include_debs:` and `include_libs:` entries that only existed to satisfy Forky's newer ABI on Trixie.
 3. Run `./pydeb2ai --dry-run YourRecipe.yml` to verify zero unresolved packages, then rebuild and test launch.
 4. Keep `bundle_libc: true` only if you still plan to copy and run that AppImage on older hosts (such as Debian Trixie or Bookworm).
+
+**Native recipe sets (v1.0.50):** `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes (no `bundle_libc`), for building and running on trixie and on forky. The forky set was made from the trixie set and the earlier Forky-on-Trixie recipes with this checklist; what forky itself changed:
+* **Qt6 instead of Qt5:** forky's VLC (3.0.24-6) and QDirStat (2.0) are Qt6 builds, so their recipes point `QT_PLUGIN_PATH` at `qt6/plugins` and bundle `qt6-svg-plugins` and `qt6-image-formats-plugins` (with the Qt5 path VLC stops with "Could not find the Qt platform plugin xcb").
+* **Packages missing from forky:** HexChat is gone from Debian testing and unstable, and XSane is in unstable only. Their forky recipes add the trixie suite as a fallback source: pydeb2ai takes the highest version, so everything forky has still comes from forky.
+* **QGIS** comes from Debian forky itself (3.44); the trixie recipe keeps the qgis.org LTR repository.
+* **SMPlayer:** forky's mpv 0.42 no longer accepts `--input-x11-keyboard`, which SMPlayer 25.6 passes, so the forky recipe keeps the mpv wrapper that drops it (without the bundled loader). trixie's mpv 0.40 needs none.
+* Pdfbooklet, Weasis and Zoom still take the local `.deb` files named in `debs:`.
+
+A native recipe with no `env:`, `binpatch:` or private library directories gets the upstream AppRun binary, which does not set `GI_TYPELIB_PATH`. Since v1.0.50 an AppDir with bundled GObject typelibs gets the generated native script instead, so PyGObject apps such as PDF Arranger find their bundled `Gtk-3.0.typelib` (before, they stopped with "Namespace Gtk not available").
 
 ### Host Check (v1.0.48)
 
@@ -596,6 +605,7 @@ All tests use Python's built-in `unittest` module and verify:
 * `.desktop` normalization, library blacklisting, `.DirIcon` selection, exact hicolor icon size matching, ELF `GLIBC_2.x` scanning, permission normalization, `python3`/`QtWebEngineProcess`/`wrap_bins:` shims, the `ar`+`tar` extraction fallback, stale-artifact handling during packaging, runtime execution of the glycin `bwrap` shim, icon preference order, relocatable `loaders.cache` generation, `-o` output/`.zsync` naming, uruntime update-info embedding and tool-failure reporting (`tests/test_appdir.py`)
 * setuid/setgid bits cleared during permission normalization (`tests/test_appdir.py`); Sonnet plugins in `--draft` (`tests/test_drafter.py`)
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
+* `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes for their own suite, and the forky SMPlayer recipe filters the mpv option forky dropped (v1.0.50, `tests/test_recipe.py`); a native AppDir with bundled typelibs gets the generated AppRun that sets `GI_TYPELIB_PATH` (v1.0.50, `tests/test_apprun.py`)
 * No verified `bundle_libc` recipe lists the libstdc++/Pango/Fontconfig/HarfBuzz/Wayland/libgpg-error overrides the host check covers (v1.0.49, replacing the v1.0.45 libgpg-error pairing test, `tests/test_recipe.py`)
 * The host check: versioned relation parsing, dpkg status reading (multiarch, `Provides`), bundling too-old or missing host packages with their dependencies, skipped pins, drivers and glibc left to the host, needless `include_debs:`; ELF `.dynsym`/symbol-version reading, keeping libraries whose host copy is missing or lacks a version node or symbol, host-only libraries, symbol-version gaps of host libraries, `.deb` member listing, the `host_check:` key and `--no-host-check` (v1.0.48, `tests/test_v1048.py`; the compiled-library tests need `gcc`); `--draft` without hand-written ABI overrides (`tests/test_drafter.py`)
 * `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)

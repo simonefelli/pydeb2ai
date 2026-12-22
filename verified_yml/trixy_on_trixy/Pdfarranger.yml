@@ -1,0 +1,47 @@
+# Native Debian trixie recipe (build and run on trixie): no bundled libc.
+# Ported from forky_on_trixy/Pdfarranger.yml with pydeb2ai v1.0.49 --draft.
+app: pdfarranger
+prune_docs: true
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - pdfarranger
+    - python3
+    - python3-minimal
+    - python3-img2pdf
+    - poppler-data
+    - librsvg2-common
+  include_debs:
+    - python3
+    - python3-minimal
+    - libpython3-stdlib
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+    - glycin-thumbnailers
+    - bubblewrap
+    - gtk-update-icon-cache
+    - init-system-helpers
+    - user-session-migration
+    - systemd
+    - dbus-user-session
+
+script:
+  - rm -rf usr/lib/python3.13/test usr/lib/python3.13/idlelib usr/lib/python3.13/tkinter usr/lib/python3.13/turtledemo usr/lib/python3.13/ensurepip usr/lib/python3.13/pydoc_data
+  - rm -rf usr/share/icons/Adwaita/cursors
