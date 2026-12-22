@@ -561,5 +561,47 @@ class TestDrafterQmlV1034(unittest.TestCase):
         self.assertIn(line, self._draft(True).yaml_text)
         self.assertNotIn("QML_IMPORT_PATH", self._draft(False).yaml_text)
 
+
+class TestDrafterKdeV1035(unittest.TestCase):
+    """v1.0.35: KF6 platform theme, Qt image formats, and Recommends left as comments."""
+
+    def _draft(self):
+        from pydeb2ai.apt import AptIndex, PackageEntry
+        from pydeb2ai.drafter import draft_recipe_from_index
+        names = ["libqt6core6t64", "libkf6iconthemes6", "plasma-integration", "qt6-image-formats-plugins",
+                 "frei0r-plugins", "mediainfo", "breeze"]
+        idx = AptIndex()
+        idx.add_entries([
+            PackageEntry(name="kdenlive", version="4:25.12.3-0ubuntu1.1",
+                         filename="pool/universe/k/kdenlive/kdenlive_25.12.3-0ubuntu1.1_amd64.deb",
+                         depends=[["libqt6core6t64"], ["libkf6iconthemes6"], ["breeze"]],
+                         # breeze is already a dependency; missing-pkg is not in the index.
+                         recommends=[["frei0r-plugins"], ["missing-pkg", "mediainfo"], ["breeze"]]),
+        ] + [PackageEntry(name=n, version="1.0-1", filename=f"pool/main/x/{n}_1.0-1_amd64.deb") for n in names])
+        return draft_recipe_from_index(
+            index=idx, package_name="kdenlive", dist="resolute", host_dist="trixie",
+            sources=["deb http://archive.ubuntu.com/ubuntu resolute main"],
+        )
+
+    def test_platform_theme_image_formats_and_recommends(self):
+        text = self._draft().yaml_text
+        self.assertIn('QT_QPA_PLATFORMTHEME: "kde"', text)
+        self.assertIn("    - plasma-integration", text)
+        self.assertIn("    - qt6-image-formats-plugins", text)
+        self.assertIn("    # - frei0r-plugins", text)
+        self.assertIn("    # - mediainfo", text)
+        self.assertNotIn("# - breeze", text)
+        self.assertNotIn("missing-pkg", text)
+        self.assertNotIn("    - frei0r-plugins", text)
+
+
+class TestAptRecommendsV1035(unittest.TestCase):
+    def test_recommends_parsed(self):
+        from pydeb2ai.apt import parse_packages_text
+        entry = parse_packages_text(
+            "Package: kdenlive\nVersion: 1\nFilename: pool/k.deb\nDepends: melt\n"
+            "Recommends: frei0r-plugins, mediainfo | foo,\n swh-plugins\n")[0]
+        self.assertEqual(entry.recommends, [["frei0r-plugins"], ["mediainfo", "foo"], ["swh-plugins"]])
+
 if __name__ == "__main__":
     unittest.main()

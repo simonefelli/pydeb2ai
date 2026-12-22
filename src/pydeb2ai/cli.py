@@ -50,6 +50,8 @@ from .appdir import (
     install_python3_libc_shim,
     install_qtwebengine_libc_shim,
     install_wrap_bins_shims,
+    auto_wrap_path_bins,
+    media_env_defaults,
     relocate_webkitgtk,
     normalize_and_validate_desktop,
     normalize_permissions,
@@ -67,10 +69,12 @@ from .apt import (
     deb_arch_from_system,
     index_local_deb,
     load_excludedeblist,
+    read_list_file,
 )
 from .drafter import draft_recipe
-from .packager import build_type2_appimage, detect_version, resolve_output_target
+from .packager import _human_size, build_type2_appimage, detect_version, resolve_output_target
 from .recipe import RecipeError, load_recipe_file
+from .report import host_library_report, largest_debs, log_host_library_report
 
 log = logging.getLogger("pydeb2ai")
 
@@ -312,6 +316,8 @@ def run_build(args: argparse.Namespace) -> int:
                 shutil.rmtree(appdir)
 
         active_debs: List[str] = []
+        apt_index: Optional[AptIndex] = None
+        excluded_debs: set = set()
         extra_local_debs: List[Path] = []
 
         # --- Phase 1: Acquisition & APT dependency resolution ---
@@ -340,6 +346,7 @@ def run_build(args: argparse.Namespace) -> int:
                 include_debs=recipe.all_include_debs,
             )
             excluded.update(recipe.ingredients.exclude)
+            excluded_debs = set(excluded)
             # `pretend:` tells the resolver to assume these packages are supplied by host.
             for pretend_item in recipe.ingredients.pretend:
                 parts = pretend_item.split()
@@ -450,6 +457,11 @@ def run_build(args: argparse.Namespace) -> int:
             log.info("Bundled GTK >= 4.20 detected: AppRun sets GDK_DISABLE=icon-nodes "
                      "(blank symbolic icons with some icon themes)")
             apprun_env = {**gtk_defaults, **apprun_env}
+        # Bundled MLT / frei0r / LADSPA plugins (Kdenlive): point them at the AppDir.
+        media_defaults = {k: v for k, v in media_env_defaults(appdir).items() if k not in apprun_env}
+        if media_defaults:
+            log.info("Bundled media plugins detected: AppRun sets %s", ", ".join(sorted(media_defaults)))
+            apprun_env = {**media_defaults, **apprun_env}
         if bundle_libc:
             gst_defaults = {
                 k: v for k, v in gstreamer_env_defaults(appdir, recipe.lowerapp).items() if k not in apprun_env
@@ -499,6 +511,9 @@ def run_build(args: argparse.Namespace) -> int:
             bundle_libc=bundle_libc,
             extra_lib_dirs=shim_lib_dirs,
         )
+        # Every other program the app may run by name from PATH (melt, ffprobe, ...).
+        if recipe.auto_wrap_bins:
+            auto_wrap_path_bins(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
 
         # Detect version before pruning/patching so .deb filename matching stays exact.
         version = detect_version(work_dir, recipe.lowerapp, active_debs)
@@ -523,6 +538,16 @@ def run_build(args: argparse.Namespace) -> int:
             run_recipe_script(recipe.post_script, cwd=appdir, label="post_script")
 
         normalize_permissions(appdir)
+
+        # Reports only: what the host must supply, and where the size comes from.
+        excluded_libs = set(read_list_file(data_dir / "excludelist")) - set(recipe.all_include_libs)
+        package_names = set(apt_index.by_name) if apt_index is not None else None
+        log_host_library_report(host_library_report(appdir, excluded_libs, package_names, excluded_debs))
+        deb_paths = [work_dir / d for d in dict.fromkeys(active_debs)] if active_debs else sorted(work_dir.glob("*.deb"))
+        biggest = largest_debs(deb_paths)
+        if biggest:
+            log.info("Largest bundled packages (.deb size): %s",
+                     ", ".join(f"{name} {_human_size(size)}" for name, size in biggest))
         prepare_sec = time.monotonic() - t_prepare_start
 
         # --- Phase 4: SquashFS (appimagetool) or DwarFS (uruntime) packaging ---

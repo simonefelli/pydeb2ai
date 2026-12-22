@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.34`  
+**Version:** `1.0.35`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.34.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.35.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.34` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.35` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -121,7 +121,7 @@ pydeb2ai [OPTIONS] RECIPE
 ./pydeb2ai --draft gthumb --dist resolute --source "deb https://ppa.launchpadcontent.net/ubuntuhandbook1/gthumb/ubuntu resolute main" -o Gthumb-resolute.yml
 ```
 
-For Qt6 apps with a QML user interface (they depend on `libqt6qml6`), `--draft` sets `QML_IMPORT_PATH` to the bundled `usr/lib/<triplet>/qt6/qml`: Qt otherwise looks next to its executable, which is `ld-linux` under `bundle_libc`, and in its compiled-in `/usr` path (Kdenlive's splash and welcome screens failed with "plugin qtquickcontrols2plugin not found"). For KDE apps that use the Sonnet spell checker, `--draft` adds its backend plugins (`sonnet6-plugins` for KF6, `sonnet-plugins` for KF5), which apps only recommend; the dictionaries come from the host. Under `bundle_libc`, `--draft` also lists the ELF helper programs the app ships in `usr/libexec/` (except glycin loaders) under `wrap_bins:`. If the app links GStreamer directly but depends on no plugin packages, it adds the common playback set: `gstreamer1.0-plugins-base`, `-good`, `-libav`, `-gl`, `-pulseaudio`, plus `-gtk4` or `-gtk3` for the toolkit. It then notes this in the draft header.
+For Qt6 apps with a QML user interface (they depend on `libqt6qml6`), `--draft` sets `QML_IMPORT_PATH` to the bundled `usr/lib/<triplet>/qt6/qml`: Qt otherwise looks next to its executable, which is `ld-linux` under `bundle_libc`, and in its compiled-in `/usr` path (Kdenlive's splash and welcome screens failed with "plugin qtquickcontrols2plugin not found"). Every Qt6 app also gets `qt6-image-formats-plugins` (WebP, TIFF, ...: Kdenlive's splash is a WebP). KDE Frameworks apps (they depend on `libkf6iconthemes6`) get `plasma-integration` and `QT_QPA_PLATFORMTHEME: "kde"`: only the KDE platform theme recolours Breeze icons for the active colour scheme, and the host's platform theme cannot load under `bundle_libc`, so with a dark scheme the toolbar icons were dark on dark. The app's `Recommends:` that the draft does not add are listed under `packages:` as commented-out lines (`# - frei0r-plugins`), ready to uncomment. For KDE apps that use the Sonnet spell checker, `--draft` adds its backend plugins (`sonnet6-plugins` for KF6, `sonnet-plugins` for KF5), which apps only recommend; the dictionaries come from the host. Under `bundle_libc`, `--draft` also lists the ELF helper programs the app ships in `usr/libexec/` (except glycin loaders) under `wrap_bins:`. If the app links GStreamer directly but depends on no plugin packages, it adds the common playback set: `gstreamer1.0-plugins-base`, `-good`, `-libav`, `-gl`, `-pulseaudio`, plus `-gtk4` or `-gtk3` for the toolkit. It then notes this in the draft header.
 
 `--draft` also looks for libraries the app loads at runtime with `dlopen()`, which are never package dependencies. It collects the library names (`libmp3lame.so.0`, or `libavformat.so.%d` for "any major version") written as strings in the app's own binaries and modules, including the UTF-32 strings wxWidgets uses. It then adds the matching packages that are not already in the dependency tree and are not left to the host by the exclude lists. For Audacity this adds `libavformat62` (FFmpeg import/export) and notes it in the draft header. The `/usr/lib/debug/.dwz/...` debug link that Ubuntu and Debian binaries carry no longer counts as a hardcoded `/usr` path for `binpatch_files:`.
 
@@ -144,7 +144,8 @@ For Qt6 apps with a QML user interface (they depend on `libqt6qml6`), `--draft` 
 | `app` | string *(required)* | — | Application name. Used for the build directory (`./<app>/`), AppDir (`./<app>/<app>.AppDir`), and default package name. |
 | `lowerapp` | string | `app.lower()` | Lowercase identifier used to match `.deb` version, `.desktop`, and icon files. |
 | `bundle_libc` | bool | `false` | Bundle target `libc6` / `ld-linux` and generate a loader-aware `AppRun`. |
-| `wrap_bins` | list | `[]` | Helper ELF binaries (bare name like `mpv`/`ffmpeg` or AppDir-relative path) to auto-wrap with a bundled `ld-linux --library-path` POSIX `/bin/sh` shim under `bundle_libc: true` (ignored with a warning otherwise). Skips symlinks and non-ELF scripts (such as custom arg-filtering wrappers). Accepts `- item` lines or `[mpv, ffmpeg]`. |
+| `wrap_bins` | list | `[]` | Helper ELF binaries (bare name like `mpv`/`ffmpeg` or AppDir-relative path) to auto-wrap with a bundled `ld-linux --library-path` POSIX `/bin/sh` shim under `bundle_libc: true` (ignored with a warning otherwise). A symlink inside the AppDir wraps its target (`melt` -> `melt-7`, since v1.0.35); non-ELF scripts (such as custom arg-filtering wrappers) are skipped. Programs in the bin dirs are wrapped anyway (`auto_wrap_bins`), so this is for helpers elsewhere (`usr/libexec/...`). Accepts `- item` lines or `[mpv, ffmpeg]`. |
+| `auto_wrap_bins` | bool | `true` | Under `bundle_libc: true`, wrap every dynamically linked program in `usr/bin`, `usr/sbin`, `usr/games`, `bin` and `sbin`, except the `.desktop` `Exec=` program (AppRun starts it), symlinks, scripts and static executables (v1.0.35). Set `false` to wrap only `wrap_bins:`. |
 | `runtime` | string | `appimagetool` | Optional packaging backend: `appimagetool` (SquashFS, default) or `uruntime` (DwarFS via `VHSgunzo/uruntime`). Overridden by `--runtime` / `--dwarfs`. |
 | `output` | string | `""` | Default output file path or directory (overridden by CLI `-o` / `--output`). |
 | `env` | mapping | `{}` | Declarative environment variables exported in the generated POSIX `/bin/sh` `AppRun`. `$HERE` is expanded at runtime to the mounted AppDir path. Keys must be valid shell names (`[A-Za-z_][A-Za-z0-9_]*`). |
@@ -281,6 +282,8 @@ Once your host itself is upgraded to **stable Debian Forky**, the host already p
 
 * **Private Library Directory Detection (`apprun.py`):** Scans immediate subdirectories of `usr/lib*` and `lib*` multiarch bases for package-private shared libraries (`lib*.so*`, such as `usr/lib/x86_64-linux-gnu/font-manager`), ignoring standard multiarch dirs and plugin directories (`gstreamer-1.0`, `gio`, `gdk-pixbuf-2.0`, `qt6`, `sane`, `python3.*`, etc.), and appends them to `LIB_PATH` / `LD_LIBRARY_PATH`. Since v1.0.26 the same directories are also added to every `bundle_libc` helper shim (`python3`, `QtWebEngineProcess`, glycin `bwrap`, `wrap_bins:`), which all share one search path (`BUNDLED_LIB_DIRS`) and exit with a clear error (code 127) if the bundled `ld-linux` is missing.
 * **Declarative Helper-Binary Wrapping (`wrap_bins:` under `bundle_libc: true`):** Moves each listed ELF binary to `<name>.bin` and creates an executable POSIX `/bin/sh` wrapper invoking the bundled `ld-linux` with `--library-path` (including detected private library dirs) and `--argv0 "$0"`. Already-wrapped or custom shell wrappers created in `script:` are safely skipped.
+* **Automatic helper wrapping (v1.0.35, `auto_wrap_bins:`):** AppRun starts the app through the bundled loader, but every program the app then runs by name comes from `PATH` (`$HERE/usr/bin` first) and the kernel starts it with the host's loader and glibc. Kdenlive runs `melt`, `kdenlive_render`, `ffprobe`, `mediainfo` and `update-mime-database` like this; each failed or needed `wrap_bins:`. Now every dynamically linked program (one with an ELF `PT_INTERP`) in the bin dirs is wrapped, except the `.desktop` `Exec=` program, symlinks (their targets are wrapped), scripts and static executables. The log shows one `Auto-wrapped N helper program(s)` line; `auto_wrap_bins: false` turns it off.
+* **Bundled MLT, frei0r and LADSPA (v1.0.35):** When the AppDir has `usr/lib/<triplet>/mlt-7`, AppRun sets `MLT_REPOSITORY`, `MLT_DATA`, `MLT_PROFILES_PATH` and `MLT_PRESETS_PATH`; with bundled frei0r or LADSPA plugins (`usr/lib/frei0r-1`, `usr/lib/ladspa`), `FREI0R_PATH` and `LADSPA_PATH`. All modes; a recipe's `env:` value wins.
 * **`glycin` `bwrap` Shim (`bundle_libc: true`):** When `usr/libexec/glycin-loaders/` is present (modern GTK 3/4 / `gdk-pixbuf`), installs a `/bin/sh` shim at `usr/bin/bwrap` that launches the bundled glycin loader directly through the bundled `ld-linux`.
 * **Bundled GStreamer (`bundle_libc: true`):** When `usr/lib/<triplet>/gstreamer-1.0/` holds plugins, AppRun sets `GST_PLUGIN_SYSTEM_PATH_1_0` (bundled plugins only), `GST_PLUGIN_SCANNER_1_0` (bundled scanner) and `GST_REGISTRY_1_0` (`/tmp/<app>-gst-registry.bin`, so the host's `~/.cache/gstreamer-1.0` registry is never touched). `gst-plugin-scanner` is wrapped like a `wrap_bins:` entry, because GStreamer starts it as a separate program that would otherwise load the host's older libgstreamer (`undefined symbol: gst_state_get_name` with Ubuntu 26.04's GStreamer 1.28 on trixie's 1.26). Any `GST_*` value set in the recipe's `env:` wins.
 * **`python3` `--argv0` Shim (`bundle_libc: true`):** Renames the bundled `usr/bin/python3.<minor>` to `usr/bin/python3.bin` and wraps `usr/bin/python3` with `$LOADER --library-path "$LIB_PATH" --argv0 "$HERE/usr/bin/python3"` so `sys.executable` and `multiprocessing.spawn` work inside the AppImage.
@@ -444,7 +447,7 @@ Audio comes from the host: `libasound` and `libjack` are excluded, so ALSA uses 
 
 ### F. An App That Runs Helper Programs (`Kdenlive-resolute.yml`)
 `verified_yml/resolute_on_trixy/Kdenlive-resolute.yml` runs Kdenlive 25.12.3 (Qt6/KF6, MLT 7) from Ubuntu 26.04 on trixie. Kdenlive does its real work in other programs and libraries it finds at runtime, so the `--draft` output needed these additions:
-* **Helper programs in `wrap_bins:`.** Kdenlive renders with `kdenlive_render` and `melt`, probes media with `ffprobe`/`mediainfo` and registers its MIME types with `update-mime-database`, all found through `PATH`. Under `bundle_libc` each must be wrapped, or the kernel starts it with the host loader and glibc (`update-mime-database: ... libxml2.so.16: cannot open shared object file`). `melt` is a symlink, so the real ELF `melt-7` is listed; `wrap_bins:` skips symlinks.
+* **Helper programs in `wrap_bins:`** (automatic since v1.0.35, see `auto_wrap_bins`). Kdenlive renders with `kdenlive_render` and `melt`, probes media with `ffprobe`/`mediainfo` and registers its MIME types with `update-mime-database`, all found through `PATH`. Under `bundle_libc` each must be wrapped, or the kernel starts it with the host loader and glibc (`update-mime-database: ... libxml2.so.16: cannot open shared object file`). `melt` is a symlink, so the real ELF `melt-7` is listed; `wrap_bins:` skips symlinks.
 * **MLT paths in `env:`.** MLT hardcodes `/usr` for its modules, profiles and presets, and its frei0r and LADSPA effects: `MLT_REPOSITORY`, `MLT_DATA`, `MLT_PROFILES_PATH`, `MLT_PRESETS_PATH`, `FREI0R_PATH`, `LADSPA_PATH`. Kdenlive's recommended effect packages (`frei0r-plugins`, `swh-plugins`, `mediainfo`) are added to `packages:`.
 * **KDE platform theme.** With no platform theme, Qt draws the Breeze icons in their light-theme colours, so with the dark colour scheme Kdenlive picks on first run the toolbar icons (New, Open, Save, Paste) were invisible. The host's platform theme cannot be used under `bundle_libc`, so the recipe bundles `plasma-integration` and sets `QT_QPA_PLATFORMTHEME=kde`, which recolours icons for the active scheme. Kdenlive's own "force Breeze icons" settings did not help.
 * `qt6-image-formats-plugins` for the WebP splash image, and `breeze-wallpaper` (39 MB) excluded.
@@ -456,6 +459,10 @@ Audio comes from the host: `libasound` and `libjack` are excluded, so ALSA uses 
 ## 11. Debugging, Logging & Troubleshooting
 
 * **Inspect the build log:** Every run creates `./pydeb2ai-<recipe>-<timestamp>.log` with full `DEBUG` output, including the exact recipe, every resolved/cached `.deb`, every pruned library, and full Python tracebacks on failure.
+* **Read the build reports (v1.0.35):** after library pruning the build logs
+  * `Host must provide N excluded libraries: libOpenGL.so.0 (libopengl0), ...`: libraries bundled files need that `data/excludelist`, `data/excludedeblist` or the recipe's `exclude:` leave to the host, with the likely package. Check these are installed on the target system (the package name is derived from the soname, e.g. `libjack.so.0` is listed as `libjack0`, while Debian desktops usually have `libjack-jackd2-0`);
+  * `WARNING Needed but neither bundled nor left to the host by the exclude lists`: a real gap; each entry names the first file that needs the library (often an optional plugin, such as libcaca's GL plugin needing `libGLU.so.1`);
+  * `Largest bundled packages (.deb size)`: the ten biggest `.deb`s, to spot candidates for `exclude:` (Kdenlive's 38 MB `breeze-wallpaper`).
 * **Trace runtime launches (`bundle_libc`):**
   ```sh
   APPIMAGE_DEBUG_LOG=/tmp/run.log ./out/MyApp.AppImage
@@ -499,6 +506,7 @@ All tests use Python's built-in `unittest` module and verify:
 * setuid/setgid bits cleared during permission normalization (`tests/test_appdir.py`); Sonnet plugins in `--draft` (`tests/test_drafter.py`)
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
 * `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)
-* `--draft` `QML_IMPORT_PATH` for Qt6 QML apps (`tests/test_drafter.py`)
+* `--draft` `QML_IMPORT_PATH` for Qt6 QML apps, the KDE platform theme, Qt image formats and commented-out Recommends; `Recommends:` parsing (`tests/test_drafter.py`)
+* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`)
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

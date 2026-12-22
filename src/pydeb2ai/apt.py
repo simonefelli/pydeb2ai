@@ -76,6 +76,8 @@ class PackageEntry:
     filename: str
     depends: List[List[str]] = field(default_factory=list)
     provides: List[str] = field(default_factory=list)
+    # Only used by --draft, to list what the app recommends but the draft did not add.
+    recommends: List[List[str]] = field(default_factory=list)
 
 
 def parse_dep_field(raw: str) -> List[List[str]]:
@@ -115,7 +117,7 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
     """Parse deb822 `Packages` index content into PackageEntry objects.
 
     Only retains the fields needed for resolution (`Package`, `Version`, `Filename`,
-    `Pre-Depends`, `Depends`, `Provides`) to keep memory usage low even on Debian's
+    `Pre-Depends`, `Depends`, `Provides`, `Recommends`) to keep memory usage low even on Debian's
     ~70,000-entry `main` index.
     """
     entries: List[PackageEntry] = []
@@ -138,6 +140,7 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
                     filename=full_fname,
                     depends=deps,
                     provides=provs,
+                    recommends=parse_dep_field(cur.get("Recommends", "")),
                 )
             )
         cur.clear()
@@ -151,14 +154,14 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
         # RFC-822 / deb822 continuation lines start with space or tab and belong
         # to the previous field header (common for long Depends lists).
         if raw_line[0] in (" ", "\t") and last_key:
-            if last_key in ("Depends", "Pre-Depends", "Provides"):
+            if last_key in ("Depends", "Pre-Depends", "Provides", "Recommends"):
                 cur[last_key] = cur.get(last_key, "") + " " + raw_line.strip()
             continue
         if ":" in raw_line:
             k, v = raw_line.split(":", 1)
             k = k.strip()
             last_key = k
-            if k in ("Package", "Version", "Filename", "Depends", "Pre-Depends", "Provides"):
+            if k in ("Package", "Version", "Filename", "Depends", "Pre-Depends", "Provides", "Recommends"):
                 cur[k] = v.strip()
     flush()
     return entries
@@ -237,6 +240,7 @@ def index_local_deb(deb_path: Path) -> Optional[PackageEntry]:
             "Depends",
             "Pre-Depends",
             "Provides",
+            "Recommends",
         ],
         capture_output=True,
         text=True,
