@@ -1,5 +1,5 @@
 # =============================================================================
-# pydeb2ai Example Recipe (v1.0.35)
+# pydeb2ai Example Recipe (v1.0.36)
 # =============================================================================
 # This file is a complete, commented reference showing every supported key in a
 # pydeb2ai YAML recipe. It is valid YAML and passes `pydeb2ai --dry-run`.
@@ -62,7 +62,8 @@ prune_docs: true
 # sbin is wrapped automatically (except the .desktop Exec= program), so list only helpers
 # elsewhere, e.g. usr/libexec/<app>/helper or usr/lib/<app>/tool.
 # Accepts bare names (searched in usr/bin, usr/sbin, usr/games, bin, sbin) or AppDir-relative paths.
-# A symlink (`melt` -> `melt-7`) wraps its target.
+# A symlink (`melt` -> `melt-7`) wraps its target. Since v1.0.36 a glob pattern wraps every
+# ELF program it matches, e.g. GIMP's plug-ins: usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/*/*
 # Custom shell scripts created in `script:` (e.g. for argument filtering) are left untouched.
 # Ignored (with a warning) when bundle_libc is not enabled.
 # Block or one-line flow syntax both work: `wrap_bins: [mpv, ffmpeg]`.

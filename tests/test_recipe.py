@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 35)
+        self.assertEqual(len(ymls), 36)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -377,6 +377,24 @@ class TestVerifiedKdenliveResolute(unittest.TestCase):
         for pkg in ("plasma-integration", "qt6-image-formats-plugins", "frei0r-plugins"):
             self.assertIn(pkg, recipe.ingredients.packages)
         self.assertIn("breeze-wallpaper", recipe.ingredients.exclude)
+
+
+
+class TestVerifiedGimpResolute(unittest.TestCase):
+    """v1.0.36: Gimp-resolute = --draft + GIMP/GEGL/babl paths + plug-ins wrapped by pattern."""
+
+    def test_recipe(self):
+        from pathlib import Path
+        path = Path(__file__).resolve().parent.parent / "verified_yml/resolute_on_trixy/Gimp-resolute.yml"
+        recipe = load_recipe_text(path.read_text(encoding="utf-8"))
+        self.assertTrue(recipe.bundle_libc)
+        self.assertEqual(recipe.ingredients.dist, "resolute")
+        self.assertEqual(recipe.wrap_bins, ["usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/*/*",
+                                            "usr/lib/x86_64-linux-gnu/gimp/3.0/extensions/*/*"])
+        for key in ("GIMP3_DATADIR", "GIMP3_SYSCONFDIR", "GIMP3_PLUGINDIR", "GIMP3_LOCALEDIR",
+                    "GEGL_PATH", "BABL_PATH"):
+            self.assertTrue(recipe.env[key].startswith("$HERE/"), key)
+        self.assertEqual(recipe.env["GIMP3_SYSCONFDIR"], "$HERE/etc/gimp/3.0")
 
 
 
