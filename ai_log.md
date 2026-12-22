@@ -468,6 +468,12 @@ Improvements from the GIMP, Krita and OBS Studio work, so `--draft` produces the
 * **Docs & Tests:** Updated `README.md` and `manual.md` (draft section, AppRun section, new recipe pattern K, test list). Added 5 tests (170 total).
 
 
+## v1.0.44 (2026-12-22)
+`--draft` adds `loader_in_bin` by itself.
+* **`--draft` emits `loader_in_bin: true`** under `bundle_libc` when an ELF file of the app or its sibling packages looks up its own executable: it reads `/proc/self/exe` or imports Qt's `QCoreApplication::applicationDirPath()`/`applicationFilePath()`. The files are named in a comment above the key and in the log. On resolute this flags Krita, Blender, GIMP, Kdenlive, OBS Studio and Inkscape, not Audacity.
+* **Checked against the apps that did not need it:** the verified GIMP, Kdenlive, OBS Studio and Inkscape recipes, built with `loader_in_bin: true` in the dev sandbox, start and work as before (GIMP: 1024 PDB procedures, GEGL filter, PNG/JPEG/WebP/TIFF export, GUI; Kdenlive: QML welcome screen; OBS: modules load, GUI; Inkscape: PNG/PDF export, DXF and optimized-SVG Python extensions, text-to-path, GUI). Their verified recipes are unchanged.
+* **Docs & Tests:** `manual.md` (draft section, key table, test list), README, `examples/example.yml`. Added 4 tests (187 total).
+
 ## v1.0.43 (2026-12-22)
 Apps see their own executable in usr/bin.
 * **`loader_in_bin: true` (new recipe key, opt-in, `bundle_libc` only):** the build copies the bundled `ld-linux` to `usr/bin/` (a real copy, since `/proc/self/exe` resolves symlinks), and AppRun, every `ld-linux` shim (`python3`, `wrap_bins:`, auto-wrapped helpers, QtWebEngine, gst-plugin-scanner) and the glycin `bwrap` shim prefer that copy. Programs run as `ld-linux prog` see the loader as their own executable, so apps that build paths from its directory now find `usr/` instead of `usr/lib/<triplet>/`. Off by default (Simone's choice), so the other recipes start exactly as before; the default can flip after more recipes prove it.

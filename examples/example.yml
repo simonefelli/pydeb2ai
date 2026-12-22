@@ -1,5 +1,5 @@
 # =============================================================================
-# pydeb2ai Example Recipe (v1.0.43)
+# pydeb2ai Example Recipe (v1.0.44)
 # =============================================================================
 # This file is a complete, commented reference showing every supported key in a
 # pydeb2ai YAML recipe. It is valid YAML and passes `pydeb2ai --dry-run`.
@@ -79,6 +79,7 @@ prune_docs: true
 # usr/bin and start the app through that copy, so the app sees usr/bin as its own
 # executable's directory (/proc/self/exe). For apps that find their files from there
 # (Krita's "<exe dir>/../share", Blender's Python home and scripts).
+# Since v1.0.44 --draft adds it when the app's own binaries look up their executable.
 # loader_in_bin: true
 
 # [Optional] Declarative environment variables exported in the generated POSIX
