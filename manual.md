@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.45`  
+**Version:** `1.0.46`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.45.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.46.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.45` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.46` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -182,7 +182,7 @@ Since v1.0.44, under `bundle_libc`, `--draft` adds `loader_in_bin: true` when th
 | :--- | :--- | :--- |
 | `dist` | string | Debian/Ubuntu suite name (e.g. `trixie`, `forky`). Required whenever resolving dependencies from APT repositories. |
 | `sources` | list | Standard APT `deb` lines (e.g. `deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware`). `[signed-by=...]` brackets are accepted and ignored. |
-| `ppas` | list | Launchpad PPA shorthand (`user/ppa`), expanded automatically to `deb https://ppa.launchpadcontent.net/...` (Launchpad's HTTPS PPA host). |
+| `ppas` | list | Launchpad PPA shorthand (`user/ppa`), expanded automatically to `deb https://ppa.launchpadcontent.net/...` (Launchpad's HTTPS PPA host). A PPA or `sources:` line whose index can't be read stops the build (v1.0.46). |
 | `packages` | list | Root packages to resolve and bundle (supports `pkg=exact_version`). Defaults to `[lowerapp]` if omitted. |
 | `package` | string | Single-package alternative to `packages:`. |
 | `debs` | list | Local `.deb` file paths (relative to current directory or absolute) or direct HTTP/HTTPS `.deb` URLs. Indexed automatically so their `Depends:` are resolved from `sources:`. |
@@ -552,6 +552,7 @@ Host side: OpenGL/Vulkan drivers and `libjack.so.0` come from the host. Ubuntu s
 * **Common errors:**
   * *`Unknown top-level key 'exclude' (did you mean to indent 'exclude:' under 'ingredients:'?)`*: Indent `exclude:` two spaces under `ingredients:`.
   * *`Recipe script failed with exit code 127`*: Do not wrap single-line `script:` commands in outer YAML quotes (`- '...'`); `script:` lines are executed as raw bash.
+  * *`N APT source(s) unreachable, stopping so no package comes from the wrong archive`* (v1.0.46): no `Packages` index could be read for any component of the listed `sources:`/`ppas:` line, so the build (and `--draft`) stops instead of quietly taking the package from the other sources, e.g. the main archive's older version instead of the PPA's (gThumb 3.12 instead of 4). Each line shows the reason (`HTTP Error 404`, `403 Forbidden`, a proxy or DNS error). Check the network or proxy, the PPA's `owner/name` spelling and that the PPA publishes for the recipe's `dist` (Launchpad's `+packages` page), or comment the line out to build without it. A line where only some components are missing (e.g. a repo without `non-free`) logs a WARNING and the build goes on; a published but empty index (a fresh `-security` pocket) is fine.
   * *`Unresolved package (virtual or missing from repo)`*: Verify the exact Debian package name for your target suite (e.g. `qt6-svg-plugins` instead of `qtsvg6-plugins` in Debian Forky).
   * *Missing shared library at runtime*: Check whether it was stripped by `data/excludelist` (add to `include_libs:`) or lives in a nested subdirectory deeper than 1 level under `usr/lib/<multiarch>/` (append that path to `LIB_PATH` or `LD_LIBRARY_PATH`).
   * *Proprietary launcher resets `LD_LIBRARY_PATH` (e.g. `ZoomLauncher`)*: If a wrapper binary overwrites `LD_LIBRARY_PATH` to its own directory (`usr/bin/`), symlink the remaining non-blacklisted libraries in `post_script:` (after library pruning) rather than moving them in `script:`:
@@ -576,7 +577,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 All tests use Python's built-in `unittest` module and verify:
 * YAML parsing, inline comments, multiline block scalars, flow lists, double-quoted escapes, `env:` key validation, schema validation, and `output:` key parsing (`tests/test_recipe.py`)
 * Debian Policy §5.6.12 version comparison (`tests/test_debver.py`)
-* APT index parsing, virtual `Provides`, `excludedeblist` overrides, `--dry-run` local `.deb` indexing, real `dpkg-deb` integration, GitHub release asset selection, and PPA source expansion, plus offline `Packages.xz` -> `.gz` -> plain fallback (including corrupt downloads) and component/flat-repository URL expansion (`tests/test_apt.py`)
+* APT index parsing, virtual `Provides`, `excludedeblist` overrides, `--dry-run` local `.deb` indexing, real `dpkg-deb` integration, GitHub release asset selection, and PPA source expansion, stopping on an unreachable PPA or source line (v1.0.46, also end to end in `tests/test_pipeline.py`), plus offline `Packages.xz` -> `.gz` -> plain fallback (including corrupt downloads) and component/flat-repository URL expansion (`tests/test_apt.py`)
 * POSIX `/bin/sh` syntax validation (`sh -n`) for all `AppRun` templates, environment exports, private library directory detection, and runtime execution of AppRun/shims against a fake `ld-linux` (no empty `LD_LIBRARY_PATH` entries, `loaders.cache` rewriting and cleanup) (`tests/test_apprun.py`)
 * `.desktop` normalization, library blacklisting, `.DirIcon` selection, exact hicolor icon size matching, ELF `GLIBC_2.x` scanning, permission normalization, `python3`/`QtWebEngineProcess`/`wrap_bins:` shims, the `ar`+`tar` extraction fallback, stale-artifact handling during packaging, runtime execution of the glycin `bwrap` shim, icon preference order, relocatable `loaders.cache` generation, `-o` output/`.zsync` naming, uruntime update-info embedding and tool-failure reporting (`tests/test_appdir.py`)
 * setuid/setgid bits cleared during permission normalization (`tests/test_appdir.py`); Sonnet plugins in `--draft` (`tests/test_drafter.py`)
