@@ -11,9 +11,16 @@
 # Ubuntu ships no CUDA/OptiX/HIP kernels, so Cycles renders on the CPU only (as with the
 # native Ubuntu package). Known harmless: "Draco mesh compression is not available" on
 # glTF export (Ubuntu's package has no Draco library).
+# v1.0.43: loader_in_bin replaces BLENDER_SYSTEM_PYTHON (sandbox: GUI, renders, glTF/FBX
+# export with numpy, also with a venv first in PATH).
 
 app: blender
 bundle_libc: true
+# Blender's embedded Python ignores PYTHONHOME/PYTHONPATH and takes its home from
+# Blender's own executable. Under bundle_libc that executable is the bundled ld-linux in
+# usr/lib/x86_64-linux-gnu, where no Python home is found ("No module named 'encodings'").
+# This puts a copy of the loader in usr/bin, so the home is usr/ as in a normal install.
+loader_in_bin: true
 prune_docs: true
 # Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)
 binpatch_files:
@@ -23,15 +30,9 @@ binpatch_files:
 wrap_bins:
   - usr/lib/x86_64-linux-gnu/glib-2.0/gio-launch-desktop
 
-# Blender ignores PYTHONHOME/PYTHONPATH (its embedded Python is isolated from the
-# environment), and under bundle_libc it finds no Python home next to its executable
-# (the bundled ld-linux): "ModuleNotFoundError: No module named 'encodings'".
-# BLENDER_SYSTEM_PYTHON is the home it uses instead; Debian's site.py then adds
-# usr/lib/python3/dist-packages (numpy & co.). BLENDER_SYSTEM_RESOURCES makes the
-# scripts/datafiles paths absolute (binpatched they are ././lib/blender, relative to
-# the working directory).
+# BLENDER_SYSTEM_RESOURCES makes the scripts/datafiles paths absolute (binpatched they
+# are ././lib/blender, relative to the working directory).
 env:
-  BLENDER_SYSTEM_PYTHON: "$HERE/usr"
   BLENDER_SYSTEM_RESOURCES: "$HERE/usr/lib/blender"
 
 script:

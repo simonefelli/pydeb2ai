@@ -163,14 +163,32 @@ def bundled_lib_path(var_ref: str = "$HERE", extra_lib_dirs: Optional[Sequence[s
     return base + "".join(f":{prefix}{d.lstrip('/')}" for d in extra_lib_dirs)
 
 
-# Shell snippet locating the bundled dynamic linker. `-maxdepth 4` covers
-# `lib64/ld-linux-x86-64.so.2` and `usr/lib/<triplet>/ld-linux-*.so.*` without
+# Directory, relative to the AppDir, that holds the copy of the bundled loader made by
+# `loader_in_bin: true` (see `appdir.install_loader_in_bin`).
+LOADER_BIN_DIR = "usr/bin"
+
+# Shell snippet locating the bundled dynamic linker. A copy in usr/bin
+# (`loader_in_bin: true`) wins: a program started as `ld-linux prog` sees the loader as
+# its own executable (/proc/self/exe), so with the copy there it finds `<exe dir>/../share`
+# and the other paths it builds from its executable's location. Otherwise `-maxdepth 4`
+# covers `lib64/ld-linux-x86-64.so.2` and `usr/lib/<triplet>/ld-linux-*.so.*` without
 # walking the whole (possibly very large) AppDir on every launch. The name must end
 # in `.so.<digit>`: Audacity's recipe adds `ld-linux-x86-64.so.2-h`, a symlink to
 # AppRun, and the old `ld-linux*.so.*` pattern could pick that as the loader.
 _SH_FIND_LOADER = (
-    'LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.[0-9]\' 2>/dev/null | head -n 1)"\n'
+    'LOADER=""\n'
+    f'for _LDSO in "$HERE"/{LOADER_BIN_DIR}/ld-linux*.so.[0-9]; do\n'
+    '  if [ -f "$_LDSO" ] && [ ! -L "$_LDSO" ]; then LOADER="$_LDSO"; break; fi\n'
+    'done\n'
+    'if [ -z "$LOADER" ]; then\n'
+    '  LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.[0-9]\' 2>/dev/null | head -n 1)"\n'
+    'fi\n'
 )
+
+
+def sh_find_loader(indent: str = "") -> str:
+    """Return the loader lookup snippet, each line prefixed with `indent`."""
+    return "".join(indent + line + "\n" for line in _SH_FIND_LOADER.splitlines())
 
 
 def render_ld_shim(

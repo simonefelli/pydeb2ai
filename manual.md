@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.42`  
+**Version:** `1.0.43`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.42.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.43.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.42` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.43` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -157,6 +157,7 @@ Since v1.0.41, for apps that use Python, `--draft` also reads the app's own `.py
 | `bundle_libc` | bool | `false` | Bundle target `libc6` / `ld-linux` and generate a loader-aware `AppRun`. |
 | `wrap_bins` | list | `[]` | Helper ELF binaries (bare name like `mpv`/`ffmpeg` or AppDir-relative path) to auto-wrap with a bundled `ld-linux --library-path` POSIX `/bin/sh` shim under `bundle_libc: true` (ignored with a warning otherwise). A symlink inside the AppDir wraps its target (`melt` -> `melt-7`, since v1.0.35). An entry with glob characters wraps every ELF program it matches (`usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/*/*` for GIMP's plug-ins, v1.0.36); the `<name>.bin` backups have no execute bit, since only ld-linux runs them. Non-ELF scripts (such as custom arg-filtering wrappers) are skipped. Programs in the bin dirs are wrapped anyway (`auto_wrap_bins`), so this is for helpers elsewhere (`usr/libexec/...`). Accepts `- item` lines or `[mpv, ffmpeg]`. |
 | `auto_wrap_bins` | bool | `true` | Under `bundle_libc: true`, wrap every dynamically linked program in `usr/bin`, `usr/sbin`, `usr/games`, `bin` and `sbin`, except the `.desktop` `Exec=` program (AppRun starts it), symlinks, scripts and static executables (v1.0.35). Set `false` to wrap only `wrap_bins:`. |
+| `loader_in_bin` | bool | `false` | Under `bundle_libc: true`, put a copy of the bundled `ld-linux` in `usr/bin` and start the app and every shim through it (v1.0.43). Programs run as `ld-linux prog`, so their own executable (`/proc/self/exe`, Qt's `applicationDirPath()`) is the loader; with the copy in `usr/bin`, apps that find their files from their executable's directory (`<dir>/../share`, `<dir>/../lib/...`: Krita, Blender) find them in `usr/` as in a normal install. Off by default, so existing recipes start as before. Apps that re-run `/proc/self/exe` with their own options (Audacity's plugin host) still need a recipe fix, now in `usr/bin`. |
 | `runtime` | string | `appimagetool` | Optional packaging backend: `appimagetool` (SquashFS, default) or `uruntime` (DwarFS via `VHSgunzo/uruntime`). Overridden by `--runtime` / `--dwarfs`. |
 | `output` | string | `""` | Default output file path or directory (overridden by CLI `-o` / `--output`). |
 | `env` | mapping | `{}` | Declarative environment variables exported in the generated POSIX `/bin/sh` `AppRun`. `$HERE` is expanded at runtime to the mounted AppDir path. Keys must be valid shell names (`[A-Za-z_][A-Za-z0-9_]*`). |
@@ -256,6 +257,7 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
 * Detects `#!` script entrypoints (Python, gjs, shell launchers) and runs them through the bundled interpreter, keeping the shebang's options (`#!/usr/bin/gjs -m`, `#!/usr/bin/env -S gjs -m`). An ELF interpreter such as `gjs` is started through the bundled `ld-linux`; a shim such as the bundled `python3` is run directly.
 * Handles `Exec=env NAME=VALUE ... prog` launchers (Audacity: `env GDK_BACKEND=x11 audacity %F`). AppRun sets the variables itself and runs `prog` through the bundled loader; before v1.0.33, `env` started `prog` with the host's loader and the bundled libraries were never found. A variable that is already set (by the recipe's `env:` or the user) keeps its value. `env` with options (`-u`, `-i`, `-S`) is left as it is.
 * The loader is found by the name `ld-linux*.so.<digit>`, so an alias such as Audacity's `ld-linux-x86-64.so.2-h` symlink to AppRun is never picked by mistake.
+* **`loader_in_bin: true` (v1.0.43):** the kernel's idea of the running program is the loader, not the app, because AppRun runs `ld-linux --library-path ... app`. An app that builds paths from its executable's directory then looks under `usr/lib/<triplet>/`. With this key the build copies the loader to `usr/bin/ld-linux-*.so.<N>` (a real copy: `/proc/self/exe` resolves symlinks), and AppRun and every shim (`python3`, `wrap_bins:`, auto-wrapped helpers, glycin `bwrap`) prefer that copy, so `/proc/self/exe` is in `usr/bin`. Without the key nothing changes. It costs about 250 KB.
 * `--draft` also scans script launchers in `usr/bin/` for hardcoded `/usr/share` / `/usr/lib` paths (including a bare `'/usr/share'` prefix, as in Foliate) and lists them in `binpatch_files:`. Patching a launcher's shebang is safe: AppRun picks the interpreter by its basename.
 
 ### Important Pairing Rules for `bundle_libc: true`
@@ -454,6 +456,8 @@ script:
 * Audacity derives its data prefix from its executable's location, so it would look for `/usr/share/audacity` on the host. `AUDACITY_PATH` in `env:` points it at the bundled data (Nyquist effects, presets, translations).
 * Audacity checks newly found plugins in a child process started as `"<own executable>" --host <port>`. `ld-linux` rejects `--host`, so each check timed out after about 15 seconds and the plugin was disabled as incompatible. The recipe's `script:` changes that command in `lib-module-manager.so`, keeping its length, to `<ld-linux>-h --host <port>`, and makes `ld-linux-x86-64.so.2-h` a symlink to AppRun, which starts Audacity properly.
 
+The recipe does not use `loader_in_bin: true` (v1.0.43). With it the loader is `usr/bin/ld-linux-x86-64.so.2`, so the `-h` link would have to be `usr/bin/ld-linux-x86-64.so.2-h`.
+
 Audio comes from the host: `libasound` and `libjack` are excluded, so ALSA uses the host's PipeWire/PulseAudio plugins, and `libjack.so.0` must be installed on the host (`libjack-jackd2-0`).
 
 ### F. An App That Runs Helper Programs (`Kdenlive-resolute.yml`)
@@ -473,13 +477,13 @@ Audio comes from the host: `libasound` and `libjack` are excluded, so ALSA uses 
 Known harmless: `Application icon missing: /usr/share/icons/hicolor/...` lines. GIMP takes its window icon from its compiled-in `/usr` prefix; the desktop uses the AppImage's own icon.
 
 ### H. An App That Finds Its Files From Its Own Path (`Krita-resolute.yml`)
-`verified_yml/resolute_on_trixy/Krita-resolute.yml` runs Krita 6.0.1 (Qt6, KF6, Python plug-ins via PyQt6) from Ubuntu 26.04 on trixie. Krita works out its install prefix as `<directory of its executable>/../`. Under `bundle_libc` that executable (`/proc/self/exe`) is the bundled `ld-linux` in `usr/lib/x86_64-linux-gnu`, so the prefix is `usr/lib/`. The `--draft` output needed these additions:
-* **`KRITA_PLUGIN_PATH` in `env:`.** Without it Krita finds none of its 169 plugins (colour engines, tools, file formats) and crashes at startup in `KoSvgTextShape::collectPaths` while drawing font previews.
-* **Symlinks in `script:`** that point the paths Krita builds from `usr/lib/` back into the AppDir: `usr/lib/share -> ../share` (without it: "You don't have any resource bundles enabled") and `usr/share/krita-python-libs -> ../lib/x86_64-linux-gnu/krita-python-libs` (without it: "Cannot set Python paths", no Python plug-ins). Inside an AppImage Krita also sets `MLT_REPOSITORY` to `$APPDIR/usr/lib/mlt-7`, so `usr/lib/mlt-7 -> x86_64-linux-gnu/mlt-7`.
+`verified_yml/resolute_on_trixy/Krita-resolute.yml` runs Krita 6.0.1 (Qt6, KF6, Python plug-ins via PyQt6) from Ubuntu 26.04 on trixie. Krita works out its install prefix as `<directory of its executable>/../`. Under `bundle_libc` that executable (`/proc/self/exe`) is the bundled `ld-linux`, by default the one in `usr/lib/x86_64-linux-gnu`, so the prefix was `usr/lib/`. The `--draft` output needed these additions:
+* **`loader_in_bin: true`** (since v1.0.43). Up to v1.0.42 the recipe needed `KRITA_PLUGIN_PATH` in `env:` (without it Krita found none of its 169 plugins and crashed at startup in `KoSvgTextShape::collectPaths`) and symlinks `usr/lib/share -> ../share` ("You don't have any resource bundles enabled") and `usr/share/krita-python-libs -> ../lib/x86_64-linux-gnu/krita-python-libs` ("Cannot set Python paths"). With the loader copy in `usr/bin` the prefix is `usr/` and none of these are needed; the symlinks also made Krita read its action files twice (the "Duplicated action name" lines).
+* **`usr/lib/mlt-7 -> x86_64-linux-gnu/mlt-7` in `script:`.** Inside an AppImage Krita sets `MLT_REPOSITORY` to `$APPDIR/usr/lib/mlt-7`, whatever its executable.
 * **Packages the Ubuntu package does not depend on:** `qml6-module-qtquick-controls`, `-layouts`, `-shapes` and `-window` (the Text Properties docker failed with 'module "QtQuick.Controls" plugin "qtquickcontrols2plugin" not found'), `python3-pyqt6` and `qml6-module-qtmultimedia` (Recommends), and `libheif-plugin-aomenc`, `-x265`, `-libde265` (HEIF and AVIF export failed without encoders).
 * **An upstream Scripter fix.** Scripter's editor sets `_documentChanged` but reads `_documentModified`, so Run on a script not yet edited failed with `AttributeError`. A same-line `sed` renames it.
 
-Known harmless: "NOT COOL: Duplicated action name" lines and QML "Binding loop detected" warnings, both from Krita itself.
+Known harmless: QML "Binding loop detected" warnings from Krita itself.
 
 ### I. An App That Starts Helpers by Full Path (`Obs-studio-resolute.yml`)
 `verified_yml/resolute_on_trixy/Obs-studio-resolute.yml` runs OBS Studio 32.1.0 (Qt6, Python and Lua scripting) from Ubuntu 26.04 on trixie. The v1.0.37 `--draft` output needed these additions; since v1.0.39 `--draft` produces all three itself:
@@ -508,7 +512,7 @@ Known harmless: `CMSSystem::load_profiles` lines about duplicate or invalid ICC 
 `verified_yml/resolute_on_trixy/Blender-resolute.yml` runs Blender 5.0.1 from Ubuntu 26.04 on trixie (333 MB). Since v1.0.41 `--draft` adds the Python modules Blender's scripts import (`python3-numpy`, `-requests`, `-urllib3`; `-openimageio` and `-zstandard` as commented suggestions) and no longer adds ROCm's `libamdhip64-7`. Every AppDir with a wrapped Python now also keeps `usr/bin/python3.<minor>`, which Blender needs to set `sys.executable`.
 
 Added by hand:
-* **`env: BLENDER_SYSTEM_PYTHON: "$HERE/usr"`.** Blender's embedded Python ignores `PYTHONHOME` and `PYTHONPATH`, and finds no Python home next to its executable (the bundled ld-linux), so it stopped with "No module named 'encodings'". This variable is the home it uses instead; Debian's `site.py` then adds `usr/lib/python3/dist-packages`.
+* **`loader_in_bin: true`** (since v1.0.43). Blender's embedded Python ignores `PYTHONHOME` and `PYTHONPATH` and looks for its home next to Blender's own executable. Under `bundle_libc` that was the bundled ld-linux in `usr/lib/x86_64-linux-gnu`, so it stopped with "No module named 'encodings'" and up to v1.0.42 the recipe set `env: BLENDER_SYSTEM_PYTHON: "$HERE/usr"`. With the loader copy in `usr/bin` the home is `usr/`; Debian's `site.py` then adds `usr/lib/python3/dist-packages`.
 * **`env: BLENDER_SYSTEM_RESOURCES: "$HERE/usr/lib/blender"`**, so the scripts and data paths are absolute (binpatched, they are `././lib/blender`, relative to the working directory).
 * **`python3-openimageio` and `python3-zstandard`** (UV Layout PNG export, compressed `.blend` files).
 * **Two `script:` fixes for bugs in Ubuntu's package.** Under Python 3.14 (PEP 649) `bpy_extras.io_utils.orientation_helper` replaced each class's annotations with an empty dict, so the FBX and BVH operators lost every option but the axes ("'ExportFBX' object has no attribute 'use_space_transform'"). FBX import of files with lights set `light.cycles.cast_shadow`, which Blender 5.0 no longer has. Both are one-line `sed` edits checked with `grep -q`.
@@ -576,7 +580,7 @@ All tests use Python's built-in `unittest` module and verify:
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
 * `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)
 * `--draft` `QML_IMPORT_PATH` for Qt6 QML apps, the KDE platform theme, Qt image formats and commented-out Recommends; `Recommends:` parsing (`tests/test_drafter.py`)
-* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks and the OBS Studio recipe's binpatched libobs and wrapped `obs-ffmpeg-mux` and the Inkscape recipe's `INKSCAPE_COMMAND` and the Blender recipe's Python home and 3.14 fixes (`tests/test_recipe.py`); `--draft` Python Recommends and `libgpg-error0`, imported Python modules and the ROCm HIP skip (`tests/test_drafter.py`); the AppRun open-file limit (`tests/test_apprun.py`); the versioned Python link and the `sitecustomize.py` link removal (`tests/test_appdir.py`); the Python module and outside-link reports and the quieter `gst-ptp-helper` (`tests/test_report.py`); AppRun hiding a host venv (`tests/test_apprun.py`)
+* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks and the OBS Studio recipe's binpatched libobs and wrapped `obs-ffmpeg-mux` and the Inkscape recipe's `INKSCAPE_COMMAND` and the Blender recipe's Python home and 3.14 fixes (`tests/test_recipe.py`); `--draft` Python Recommends and `libgpg-error0`, imported Python modules and the ROCm HIP skip (`tests/test_drafter.py`); the AppRun open-file limit (`tests/test_apprun.py`); the versioned Python link and the `sitecustomize.py` link removal (`tests/test_appdir.py`); the Python module and outside-link reports and the quieter `gst-ptp-helper` (`tests/test_report.py`); AppRun hiding a host venv (`tests/test_apprun.py`); `loader_in_bin:` copying the loader to `usr/bin` and AppRun, `wrap_bins:` shims and the glycin `bwrap` shim preferring it, and the Krita and Blender recipes using it (`tests/test_apprun.py`, `tests/test_recipe.py`)
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

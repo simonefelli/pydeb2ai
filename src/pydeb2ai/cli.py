@@ -52,6 +52,7 @@ from .appdir import (
     install_qtwebengine_libc_shim,
     install_wrap_bins_shims,
     auto_wrap_path_bins,
+    install_loader_in_bin,
     media_env_defaults,
     relocate_webkitgtk,
     normalize_and_validate_desktop,
@@ -525,6 +526,9 @@ def run_build(args: argparse.Namespace) -> int:
         # Every other program the app may run by name from PATH (melt, ffprobe, ...).
         if recipe.auto_wrap_bins:
             auto_wrap_path_bins(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
+        # A copy of ld-linux in usr/bin, preferred by AppRun and every shim, so apps see
+        # usr/bin as their own executable's directory (/proc/self/exe).
+        install_loader_in_bin(appdir, bundle_libc=bundle_libc, enabled=recipe.loader_in_bin)
 
         # Detect version before pruning/patching so .deb filename matching stays exact.
         version = detect_version(work_dir, recipe.lowerapp, active_debs)

@@ -399,7 +399,7 @@ class TestVerifiedGimpResolute(unittest.TestCase):
 
 
 class TestVerifiedKritaResolute(unittest.TestCase):
-    """v1.0.37: Krita-resolute = --draft + KRITA_PLUGIN_PATH + prefix symlinks + QML modules."""
+    """v1.0.37: Krita-resolute = --draft + QML modules; v1.0.43: loader_in_bin instead of KRITA_PLUGIN_PATH + prefix symlinks."""
 
     def test_recipe(self):
         from pathlib import Path
@@ -407,12 +407,12 @@ class TestVerifiedKritaResolute(unittest.TestCase):
         recipe = load_recipe_text(path.read_text(encoding="utf-8"))
         self.assertTrue(recipe.bundle_libc)
         self.assertEqual(recipe.ingredients.dist, "resolute")
-        self.assertEqual(recipe.env["KRITA_PLUGIN_PATH"], "$HERE/usr/lib/x86_64-linux-gnu/kritaplugins")
+        # v1.0.43: loader_in_bin replaces KRITA_PLUGIN_PATH and the prefix symlinks.
+        self.assertTrue(recipe.loader_in_bin)
+        self.assertNotIn("KRITA_PLUGIN_PATH", recipe.env)
         script = "\n".join(recipe.script)
-        for line in ("ln -s ../share usr/lib/share",
-                     "ln -s ../lib/x86_64-linux-gnu/krita-python-libs usr/share/krita-python-libs",
-                     "ln -s x86_64-linux-gnu/mlt-7 usr/lib/mlt-7"):
-            self.assertIn(line, script)
+        self.assertNotIn("usr/lib/share", script)
+        self.assertIn("ln -s x86_64-linux-gnu/mlt-7 usr/lib/mlt-7", script)
         for pkg in ("qml6-module-qtquick-controls", "python3-pyqt6", "libheif-plugin-aomenc"):
             self.assertIn(pkg, recipe.ingredients.packages)
 
@@ -463,7 +463,7 @@ class TestVerifiedInkscapeResolute(unittest.TestCase):
 
 
 class TestVerifiedBlenderResolute(unittest.TestCase):
-    """v1.0.41: Blender-resolute = --draft + Blender's Python home/resources + Python 3.14 fixes."""
+    """v1.0.41: Blender-resolute = --draft + Blender's Python home/resources + Python 3.14 fixes (v1.0.43: home via loader_in_bin)."""
 
     def test_recipe(self):
         from pathlib import Path
@@ -471,7 +471,9 @@ class TestVerifiedBlenderResolute(unittest.TestCase):
         recipe = load_recipe_text(path.read_text(encoding="utf-8"))
         self.assertTrue(recipe.bundle_libc)
         self.assertEqual(recipe.ingredients.dist, "resolute")
-        self.assertEqual(recipe.env.get("BLENDER_SYSTEM_PYTHON"), "$HERE/usr")
+        # v1.0.43: loader_in_bin replaces BLENDER_SYSTEM_PYTHON.
+        self.assertTrue(recipe.loader_in_bin)
+        self.assertNotIn("BLENDER_SYSTEM_PYTHON", recipe.env)
         self.assertEqual(recipe.env.get("BLENDER_SYSTEM_RESOURCES"), "$HERE/usr/lib/blender")
         for pkg in ("python3-numpy", "python3-requests", "python3-openimageio", "python3-zstandard"):
             self.assertIn(pkg, recipe.ingredients.packages)

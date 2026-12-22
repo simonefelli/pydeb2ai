@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -440,3 +441,81 @@ class TestAppRunHidesVenvV1042(unittest.TestCase):
             (root / "app/usr/bin/python3").unlink()
             out = subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True, text=True, check=True)
             self.assertEqual(out.stdout.strip(), f"{env['PATH']}|{root}/venv")
+
+
+class TestLoaderInBinV1043(unittest.TestCase):
+    """v1.0.43: `loader_in_bin: true` copies ld-linux to usr/bin; AppRun and shims prefer it."""
+
+    def _appdir(self, td):
+        appdir = Path(td) / "App.AppDir"
+        libdir = appdir / "usr/lib/x86_64-linux-gnu"
+        _write_exec(libdir / "ld-linux-x86-64.so.2", '#!/bin/sh\necho "LOADER $0"\n')
+        _write_exec(appdir / "usr/bin/demo", "#!/bin/false\n")
+        (appdir / "demo.desktop").write_text("[Desktop Entry]\nExec=demo\n")
+        _write_exec(appdir / "AppRun", render_libc_apprun())
+        return appdir
+
+    def _run(self, exe):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        res = subprocess.run([str(exe)], capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return res.stdout.strip()
+
+    def test_install_copies_loader_and_apprun_prefers_it(self):
+        from pydeb2ai.appdir import install_loader_in_bin
+        with tempfile.TemporaryDirectory() as td:
+            appdir = self._appdir(td)
+            self.assertTrue(self._run(appdir / "AppRun").endswith("/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"))
+            # Off, or without bundle_libc: nothing is copied.
+            self.assertIsNone(install_loader_in_bin(appdir, bundle_libc=True, enabled=False))
+            self.assertIsNone(install_loader_in_bin(appdir, bundle_libc=False, enabled=True))
+            self.assertFalse((appdir / "usr/bin/ld-linux-x86-64.so.2").exists())
+            dest = install_loader_in_bin(appdir, bundle_libc=True, enabled=True)
+            self.assertEqual(dest, appdir / "usr/bin/ld-linux-x86-64.so.2")
+            self.assertFalse(dest.is_symlink())
+            self.assertTrue(os.access(dest, os.X_OK))
+            # Idempotent.
+            self.assertEqual(install_loader_in_bin(appdir, bundle_libc=True, enabled=True), dest)
+            self.assertTrue(self._run(appdir / "AppRun").endswith("/usr/bin/ld-linux-x86-64.so.2"))
+
+    def test_symlink_in_bin_is_replaced_by_copy(self):
+        from pydeb2ai.appdir import install_loader_in_bin
+        with tempfile.TemporaryDirectory() as td:
+            appdir = self._appdir(td)
+            link = appdir / "usr/bin/ld-linux-x86-64.so.2"
+            link.symlink_to("../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2")
+            # A symlink would make /proc/self/exe the lib dir again, so it is not preferred.
+            self.assertNotIn("/usr/bin/", self._run(appdir / "AppRun").split(" ", 1)[1])
+            dest = install_loader_in_bin(appdir, bundle_libc=True, enabled=True)
+            self.assertFalse(dest.is_symlink())
+            self.assertIn("LOADER", dest.read_text())
+
+    def test_shims_prefer_loader_in_bin(self):
+        from pydeb2ai.apprun import render_ld_shim
+        with tempfile.TemporaryDirectory() as td:
+            appdir = self._appdir(td)
+            _write_exec(appdir / "usr/bin/helper", render_ld_shim('$SELF_DIR/../..', '$SELF_DIR/helper.bin'))
+            self.assertTrue(self._run(appdir / "usr/bin/helper").endswith("/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"))
+            shutil.copy2(appdir / "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", appdir / "usr/bin/ld-linux-x86-64.so.2")
+            self.assertTrue(self._run(appdir / "usr/bin/helper").endswith("/usr/bin/ld-linux-x86-64.so.2"))
+
+    def test_glycin_bwrap_shim_prefers_loader_in_bin(self):
+        from pydeb2ai.appdir import install_glycin_bwrap_shim
+        with tempfile.TemporaryDirectory() as td:
+            appdir = self._appdir(td)
+            (appdir / "usr/libexec/glycin-loaders").mkdir(parents=True)
+            install_glycin_bwrap_shim(appdir, bundle_libc=True)
+            shutil.copy2(appdir / "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", appdir / "usr/bin/ld-linux-x86-64.so.2")
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+            res = subprocess.run([str(appdir / "usr/bin/bwrap"), "--ro-bind", "/", "/", "/usr/libexec/glycin-loaders/x"],
+                                 capture_output=True, text=True, env=env, timeout=20)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue(res.stdout.strip().endswith("/usr/bin/ld-linux-x86-64.so.2"), res.stdout)
+            self.assertEqual(subprocess.run(["sh", "-n", str(appdir / "usr/bin/bwrap")]).returncode, 0)
+
+    def test_recipe_key(self):
+        from pydeb2ai.recipe import load_recipe_text
+        r = load_recipe_text("app: demo\nbundle_libc: true\nloader_in_bin: true\ningredients:\n  packages: [demo]\n")
+        self.assertTrue(r.loader_in_bin)
+        r = load_recipe_text("app: demo\ningredients:\n  packages: [demo]\n")
+        self.assertFalse(r.loader_in_bin)

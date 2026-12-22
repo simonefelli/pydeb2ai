@@ -1,5 +1,5 @@
 # =============================================================================
-# pydeb2ai Example Recipe (v1.0.42)
+# pydeb2ai Example Recipe (v1.0.43)
 # =============================================================================
 # This file is a complete, commented reference showing every supported key in a
 # pydeb2ai YAML recipe. It is valid YAML and passes `pydeb2ai --dry-run`.
@@ -74,6 +74,12 @@ prune_docs: true
 # [Optional, default true] Under bundle_libc, wrap every program in the AppDir's bin dirs
 # (see wrap_bins above). Set false to keep only the programs listed in wrap_bins.
 # auto_wrap_bins: false
+
+# [Optional, default false, v1.0.43] Under bundle_libc, copy the bundled ld-linux into
+# usr/bin and start the app through that copy, so the app sees usr/bin as its own
+# executable's directory (/proc/self/exe). For apps that find their files from there
+# (Krita's "<exe dir>/../share", Blender's Python home and scripts).
+# loader_in_bin: true
 
 # [Optional] Declarative environment variables exported in the generated POSIX
 # `/bin/sh` AppRun. `$HERE` expands at runtime to the mounted AppDir root.
