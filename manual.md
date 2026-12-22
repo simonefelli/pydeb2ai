@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.44`  
+**Version:** `1.0.45`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.44.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.45.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.44` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.45` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -464,6 +464,7 @@ Audio comes from the host: `libasound` and `libjack` are excluded, so ALSA uses 
 
 ### F. An App That Runs Helper Programs (`Kdenlive-resolute.yml`)
 `verified_yml/resolute_on_trixy/Kdenlive-resolute.yml` runs Kdenlive 25.12.3 (Qt6/KF6, MLT 7) from Ubuntu 26.04 on trixie. Kdenlive does its real work in other programs and libraries it finds at runtime, so the `--draft` output needed these additions:
+Since v1.0.45 the recipe lists neither the helpers nor the MLT paths below: `auto_wrap_bins` (v1.0.35) wraps the helpers and AppRun sets the MLT, frei0r and LADSPA paths for bundled plugins. It also uses `loader_in_bin: true` and bundles `libgpg-error0` and `qml6-module-qtquick-effects`, as the v1.0.44 `--draft` does.
 * **Helper programs in `wrap_bins:`** (automatic since v1.0.35, see `auto_wrap_bins`). Kdenlive renders with `kdenlive_render` and `melt`, probes media with `ffprobe`/`mediainfo` and registers its MIME types with `update-mime-database`, all found through `PATH`. Under `bundle_libc` each must be wrapped, or the kernel starts it with the host loader and glibc (`update-mime-database: ... libxml2.so.16: cannot open shared object file`). `melt` is a symlink, so the real ELF `melt-7` is listed; `wrap_bins:` skips symlinks.
 * **MLT paths in `env:`.** MLT hardcodes `/usr` for its modules, profiles and presets, and its frei0r and LADSPA effects: `MLT_REPOSITORY`, `MLT_DATA`, `MLT_PROFILES_PATH`, `MLT_PRESETS_PATH`, `FREI0R_PATH`, `LADSPA_PATH`. Kdenlive's recommended effect packages (`frei0r-plugins`, `swh-plugins`, `mediainfo`) are added to `packages:`.
 * **KDE platform theme.** With no platform theme, Qt draws the Breeze icons in their light-theme colours, so with the dark colour scheme Kdenlive picks on first run the toolbar icons (New, Open, Save, Paste) were invisible. The host's platform theme cannot be used under `bundle_libc`, so the recipe bundles `plasma-integration` and sets `QT_QPA_PLATFORMTHEME=kde`, which recolours icons for the active scheme. Kdenlive's own "force Breeze icons" settings did not help.
@@ -580,6 +581,7 @@ All tests use Python's built-in `unittest` module and verify:
 * `.desktop` normalization, library blacklisting, `.DirIcon` selection, exact hicolor icon size matching, ELF `GLIBC_2.x` scanning, permission normalization, `python3`/`QtWebEngineProcess`/`wrap_bins:` shims, the `ar`+`tar` extraction fallback, stale-artifact handling during packaging, runtime execution of the glycin `bwrap` shim, icon preference order, relocatable `loaders.cache` generation, `-o` output/`.zsync` naming, uruntime update-info embedding and tool-failure reporting (`tests/test_appdir.py`)
 * setuid/setgid bits cleared during permission normalization (`tests/test_appdir.py`); Sonnet plugins in `--draft` (`tests/test_drafter.py`)
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
+* Every verified recipe that bundles `libgpg-error0` also keeps `libgpg-error.so.0` (v1.0.45, `tests/test_recipe.py`)
 * `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)
 * `--draft` `QML_IMPORT_PATH` for Qt6 QML apps, the KDE platform theme, Qt image formats and commented-out Recommends; `Recommends:` parsing (`tests/test_drafter.py`)
 * ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks and the OBS Studio recipe's binpatched libobs and wrapped `obs-ffmpeg-mux` and the Inkscape recipe's `INKSCAPE_COMMAND` and the Blender recipe's Python home and 3.14 fixes (`tests/test_recipe.py`); `--draft` Python Recommends and `libgpg-error0`, imported Python modules and the ROCm HIP skip (`tests/test_drafter.py`); the AppRun open-file limit (`tests/test_apprun.py`); the versioned Python link and the `sitecustomize.py` link removal (`tests/test_appdir.py`); the Python module and outside-link reports and the quieter `gst-ptp-helper` (`tests/test_report.py`); AppRun hiding a host venv (`tests/test_apprun.py`); `loader_in_bin:` copying the loader to `usr/bin` and AppRun, `wrap_bins:` shims and the glycin `bwrap` shim preferring it, and the Krita and Blender recipes using it (`tests/test_apprun.py`, `tests/test_recipe.py`); `--draft` adding `loader_in_bin:` for apps that look up their own executable (`tests/test_drafter.py`)
