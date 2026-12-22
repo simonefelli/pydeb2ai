@@ -117,8 +117,10 @@ class TestDrafter(unittest.TestCase):
         self.assertTrue(parsed.bundle_libc)
         self.assertIn("hardinfo2", parsed.ingredients.packages)
         self.assertIn("librsvg2-common", parsed.ingredients.packages)
-        self.assertIn("libstdc++6", parsed.ingredients.include_debs)
-        self.assertIn("libstdc++.so.6", parsed.ingredients.include_libs)
+        # v1.0.48: no hand-written ABI overrides; the build's host check keeps what's needed.
+        self.assertNotIn("libstdc++6", parsed.ingredients.include_debs)
+        self.assertNotIn("libstdc++.so.6", parsed.ingredients.include_libs)
+        self.assertTrue(any("host check" in n for n in result.notes))
         self.assertIn("mesa-libgallium", parsed.ingredients.exclude)
         self.assertIn("gnupg", parsed.ingredients.exclude)
         self.assertIn("procps", parsed.ingredients.exclude)
@@ -294,7 +296,7 @@ Filename: pool/main/p/policykit-1/polkitd_126-2_amd64.deb
 
 
 
-    def test_draft_cross_release_gtk4_includes_wayland_client(self):
+    def test_draft_cross_release_gtk4_leaves_wayland_to_host_check(self):
         from pydeb2ai.apt import AptIndex, PackageEntry
         from pydeb2ai.drafter import draft_recipe_from_index
 
@@ -326,7 +328,7 @@ Filename: pool/main/p/policykit-1/polkitd_126-2_amd64.deb
         )
         self.assertTrue(res.bundle_libc)
         self.assertIn("GTK4", res.detected_toolkits)
-        self.assertIn("    - libwayland-client.so.0", res.yaml_text)
+        self.assertNotIn("libwayland-client.so.0", res.yaml_text)  # host check since v1.0.48
 
 
 
@@ -759,8 +761,9 @@ class TestDrafterPythonRecommendsV1040(unittest.TestCase):
         self.assertNotIn("python3-missing", res.yaml_text)
         self.assertNotIn("aspell", pkgs)
         self.assertIn("    # - aspell", res.yaml_text)
-        self.assertIn("libgpg-error0", parsed.ingredients.include_debs)
-        self.assertIn("libgpg-error.so.0", parsed.ingredients.include_libs)
+        # v1.0.48: the build's host check bundles libgpg-error0 when the host's is too old.
+        self.assertNotIn("libgpg-error0", parsed.ingredients.include_debs)
+        self.assertNotIn("libgpg-error.so.0", parsed.ingredients.include_libs)
 
     def test_no_python_no_gcrypt(self):
         res = self._draft([["libc6"]])

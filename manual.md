@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.47`  
+**Version:** `1.0.48`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.47.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.48.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -88,6 +88,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--log FILE` | `PYDEB2AI_LOG=FILE` | Write full `DEBUG` log to a specific file instead of `./pydeb2ai-<recipe>-<timestamp>.log`. |
 | `--no-log` | — | Disable writing a debug log file to disk. |
 | `--dry-run` | — | Validate the recipe, fetch APT indexes, and resolve the full dependency tree without downloading `.deb`s or building the AppImage. |
+| `--no-host-check` | — | Skip the host check (v1.0.48): bundle and prune exactly as the exclude lists and the recipe say, as before. Same as `host_check: false`. |
 | `--allow-unknown-keys` | — | Disable strict YAML key validation (useful for experimental or third-party recipes). |
 | `--draft PKG` | — | Query Debian APT indexes for `PKG`, inspect its dependency tree, and emit a starter YAML recipe (to stdout or `-o`). |
 | `--dist SUITE` | — | Target Debian suite for `--draft` (e.g. `trixie`, `forky`; defaults to host suite). |
@@ -95,7 +96,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.47` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.48` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -158,6 +159,7 @@ Since v1.0.44, under `bundle_libc`, `--draft` adds `loader_in_bin: true` when th
 | `lowerapp` | string | `app.lower()` | Lowercase identifier used to match `.deb` version, `.desktop`, and icon files. |
 | `bundle_libc` | bool | `false` | Bundle target `libc6` / `ld-linux` and generate a loader-aware `AppRun`. |
 | `wrap_bins` | list | `[]` | Helper ELF binaries (bare name like `mpv`/`ffmpeg` or AppDir-relative path) to auto-wrap with a bundled `ld-linux --library-path` POSIX `/bin/sh` shim under `bundle_libc: true` (ignored with a warning otherwise). A symlink inside the AppDir wraps its target (`melt` -> `melt-7`, since v1.0.35). An entry with glob characters wraps every ELF program it matches (`usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/*/*` for GIMP's plug-ins, v1.0.36); the `<name>.bin` backups have no execute bit, since only ld-linux runs them. Non-ELF scripts (such as custom arg-filtering wrappers) are skipped. Programs in the bin dirs are wrapped anyway (`auto_wrap_bins`), so this is for helpers elsewhere (`usr/libexec/...`). Accepts `- item` lines or `[mpv, ffmpeg]`. |
+| `host_check` | bool | `true` | Compare what the bundle needs with what the building host has (v1.0.48, see [Host Check](#host-check-v1048)): packages `data/excludedeblist` leaves to the host are bundled when the host's version is older than a bundled package asks for (or missing), and libraries `data/excludelist` would delete are kept when the host's copy lacks symbols or symbol versions bundled files use. Each decision is logged with its reason. Set `false` (or pass `--no-host-check`) to build exactly as before. |
 | `auto_wrap_bins` | bool | `true` | Under `bundle_libc: true`, wrap every dynamically linked program in `usr/bin`, `usr/sbin`, `usr/games`, `bin` and `sbin`, except the `.desktop` `Exec=` program (AppRun starts it), symlinks, scripts and static executables (v1.0.35). Since v1.0.47 also every such program outside those dirs that another bundled file names (KDE's `kioworker`, glib's `gio-launch-desktop`, `dconf-service`). Set `false` to wrap only `wrap_bins:`. |
 | `loader_in_bin` | bool | `false` | Under `bundle_libc: true`, put a copy of the bundled `ld-linux` in `usr/bin` and start the app and every shim through it (v1.0.43). Programs run as `ld-linux prog`, so their own executable (`/proc/self/exe`, Qt's `applicationDirPath()`) is the loader; with the copy in `usr/bin`, apps that find their files from their executable's directory (`<dir>/../share`, `<dir>/../lib/...`: Krita, Blender) find them in `usr/` as in a normal install. Off by default, so existing recipes start as before; since v1.0.44 `--draft` adds it for apps that look up their own executable. Apps that re-run `/proc/self/exe` with their own options (Audacity's plugin host) still need a recipe fix, now in `usr/bin`. |
 | `runtime` | string | `appimagetool` | Optional packaging backend: `appimagetool` (SquashFS, default) or `uruntime` (DwarFS via `VHSgunzo/uruntime`). Overridden by `--runtime` / `--dwarfs`. |
@@ -220,6 +222,7 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
    * Fetches `ghreleases`, runs `ingredients.script`, copies/downloads `ingredients.debs`.
    * Indexes local `.deb`s via `dpkg-deb -f` and remote APT `Packages.gz`/`Packages.xz` in memory.
    * Recursively resolves `Pre-Depends`, `Depends`, `Provides` virtual packages, and `|` alternatives, honoring `excludedeblist`, `exclude`, `bundle_libc`, and `include_debs`.
+   * **Host check, packages (v1.0.48):** compares the versioned `Depends` of every resolved package on packages left to the host with the host's `/var/lib/dpkg/status`, and resolves the library packages the host has too old or not at all (see [Host Check](#host-check-v1048)). Runs in `--dry-run` too.
    * Downloads missing `.deb`s into `./<app>/` (skips already-cached files). Since v1.0.47 every `.deb` from an APT index, downloaded or cached, is checked against the index's `SHA256:`; a cached file that doesn't match is downloaded again, a download that doesn't match stops the build.
    * If `--dry-run` is set, prints the summary and exits here.
 4. **Extraction:** Runs `ingredients.post_script`, then extracts only the `active_debs` into `<app>.AppDir`.
@@ -239,7 +242,8 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
 9. **Version Detection & Library Pruning:**
    * Detects app version from `VERSION` file or `<lowerapp>_*.deb`.
    * Applies optional `binpatch` / `union`.
-   * Strips blacklisted system libraries (`data/excludelist`), honoring `bundle_libc` and `include_libs`, and removes `usr/include`, `usr/lib/cmake`, `usr/lib/pkgconfig`, and `*.la`.
+   * **Host check, libraries (v1.0.48):** decides which `data/excludelist` libraries to keep: those from packages the host check bundled, and those whose host copy is missing or lacks symbols or symbol versions bundled files use.
+   * Strips blacklisted system libraries (`data/excludelist`), honoring `bundle_libc`, `include_libs` and the host check, and removes `usr/include`, `usr/lib/cmake`, `usr/lib/pkgconfig`, and `*.la`.
 10. **Icon Finalization & `post_script:`:** Strips icon extensions in `.desktop`, ensures `.DirIcon` PNG (highest-res PNG or 256×256 SVG conversion), runs `post_script:`, and normalizes permissions (`chmod -R a+rX`). It also clears setuid/setgid bits: AppImages are mounted `nosuid`, so the bits never apply, and appimagetool warns about each such file (e.g. PAM's `usr/sbin/unix_chkpwd`, pulled in through polkit).
 11. **Type 2 Packaging:** Scans ELF binaries for highest `GLIBC_2.x` symbol, invokes cached `appimagetool`, and moves the final `.AppImage` (and any `.zsync`) to the resolved output target.
 
@@ -263,8 +267,7 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
 * `--draft` also scans script launchers in `usr/bin/` for hardcoded `/usr/share` / `/usr/lib` paths (including a bare `'/usr/share'` prefix, as in Foliate) and lists them in `binpatch_files:`. Patching a launcher's shebang is safe: AppRun picks the interpreter by its basename.
 
 ### Important Pairing Rules for `bundle_libc: true`
-* **C++ / Qt / Rust apps:** Add `libstdc++6` to `include_debs` and `libstdc++.so.6`, `libgcc_s.so.1`, `libharfbuzz.so.0` to `include_libs` so the newer GCC runtime matches the bundled glibc.
-* **GTK 3/4 / Pango / Fontconfig apps:** Add `libpango-1.0-0`, `libpangocairo-1.0-0`, `libpangoft2-1.0-0`, `libfontconfig1` to `include_debs` and their `.so` names (plus `libharfbuzz.so.0`, and optionally `libfreetype.so.6`) to `include_libs`.
+* **Newer core libraries (C++ runtime, Pango, Fontconfig, HarfBuzz, Wayland, libgpg-error):** since v1.0.48 the build's [host check](#host-check-v1048) keeps the ones the building host has too old, so new recipes need no `include_debs:`/`include_libs:` for them, and `--draft` no longer writes them. Recipes made before v1.0.48 keep their lists; they still work, and the build log names the entries this host would not need. To build an AppImage for a host older than the one you build on, keep explicit lists (the check only knows the building host).
 * **GPU drivers:** Always exclude `mesa-libgallium`, `libegl-mesa0`, and `libglx-mesa0` so the app uses the host's GPU driver stack rather than bundling hundreds of megabytes of mismatched Mesa drivers.
 * **Helper programs and media:** List the app's own helper programs (under `usr/libexec/<app>/` or the app's `usr/lib` directories) in `wrap_bins:`; `--draft` does this automatically, and the build log warns about any it can see that are still unwrapped. Media playback needs the GStreamer plugin packages in `packages:`; the plugins that `data/excludedeblist` blocks (`-base`, `-good`, `-ugly`, `-pulseaudio`) also need `include_debs:`. The `GST_*` settings and the scanner wrapper are automatic.
 * **Hardcoded `/usr` paths:** Never use global `binpatch: true` (it would rewrite the bundled glibc). List the app's own binaries/modules in `binpatch_files:` instead; this replaces the older `sed -i 's|/usr|././|g' ...` + `sed -i '/^EXEC_LINE=/i cd "$HERE/usr"' ./AppRun` script pair, which `--draft` no longer emits.
@@ -290,6 +293,27 @@ Once your host itself is upgraded to **stable Debian Forky**, the host already p
 2. Remove `include_debs:` and `include_libs:` entries that only existed to satisfy Forky's newer ABI on Trixie.
 3. Run `./pydeb2ai --dry-run YourRecipe.yml` to verify zero unresolved packages, then rebuild and test launch.
 4. Keep `bundle_libc: true` only if you still plan to copy and run that AppImage on older hosts (such as Debian Trixie or Bookworm).
+
+### Host Check (v1.0.48)
+
+pydeb2ai builds on the machine the AppImage will run on, so it no longer has to guess which host libraries are "recent enough". `data/excludedeblist` and `data/excludelist` still say what is normally left to the host; the host check then looks at the host itself and bundles what it actually lacks. On by default; `host_check: false` or `--no-host-check` turns it off.
+
+1. **Packages (APT phase).** For every resolved package, each `Pre-Depends`/`Depends` relation on a package left to the host by `data/excludedeblist` is compared with the host's installed version from `/var/lib/dpkg/status` (or anything installed that `Provides` it). Debian's shlibs and symbols files raise these minimum versions exactly when a package uses newer symbols, so a too-old host package means missing symbols. A library package (`lib*`, `zlib1g`) the host has too old, or not at all, is resolved and bundled, with its own dependencies:
+   `Host check: bundling libgpg-error0 (libgpgme45 needs libgpg-error0 (>= 1.50), host has 1.47-3build2.1)`.
+   * `=` pins and upper bounds (`<<`, `<=`) are skipped: they tie packages of one source together (`libcairo-gobject2` needs `libcairo2 (= 1.18.4-1)`), not to a minimum ABI.
+   * Graphics drivers (Mesa, `libgl1`, `libegl1`, `libgbm1`, `libdrm2`, ...) and, without `bundle_libc`, `libc6` are never bundled: installed but too old ones are a WARNING (`update the host, or use bundle_libc: true`), missing ones (a headless host's Mesa) go on the INFO line below.
+   * Non-library packages (`fontconfig-config`, `dpkg`, `dictionaries-common`) are listed on one INFO line and left alone, as are library packages the recipe's `exclude:` names.
+   * The recipe's own `exclude:` and `pretend:` entries are never overridden.
+   * Without a dpkg database (a non-Debian host) this part is skipped with an INFO line.
+2. **Libraries (prune phase).** Every `data/excludelist` library in the AppDir that a bundled file needs is compared with the host's copy (found through `ldconfig -p` and the usual lib dirs, same ELF class and machine):
+   * libraries of packages the first step bundled are kept outright;
+   * a library is kept when the host has no copy, when bundled files need a symbol version node the host's copy does not define (`GLIBCXX_3.4.34`, `GCC_15.0.0`), or when they use symbols the bundled copy defines and the host's lacks (`hb_ft_font_get_ft_face`, `wl_fixes_interface`, `FcConfigSetDefaultSubstitute`):
+     `Keeping excluded library (host check): libharfbuzz.so.0: bundled files use 3 symbol(s) the host's copy lacks: hb_calloc, hb_free, hb_ft_font_get_ft_face (e.g. usr/lib/x86_64-linux-gnu/inkscape/libinkscape_base.so.1.4.3.0)`;
+   * libraries that must match the host's drivers or daemons (`libGL`, `libEGL`, `libGLX`, `libGLdispatch`, `libOpenGL`, `libgbm`, `libdrm`, `libglapi`, `libjack`, `libpipewire-0.3`) are never kept; a host copy that lacks symbols is a WARNING, a missing one only appears in the `Host must provide` report. glibc is handled by `bundle_libc` as before.
+3. **After pruning**, libraries left to the host are checked for symbol versions bundled files need: `WARNING Host check: the host's libfoo.so.1 lacks FOO_2 (needed by ...)`.
+4. **Needless overrides.** INFO lines name the `include_debs:` entries whose every bundled use the host's version satisfies, and the `include_libs:` entries whose host copy covers every bundled use: `the entries may be unneeded here, not on older hosts`.
+
+The check only knows the building host. An AppImage built on Debian forky and copied to a trixie machine needs the older host's view: build it there, or keep explicit `include_debs:`/`include_libs:`.
 
 ## 7. Automatic Shims & AppDir Polish
 
@@ -346,7 +370,9 @@ You can override this in two ways:
 
 Both `include_debs` and `include_libs` can be placed either under `ingredients:` or at the top level of the recipe.
 
-> **Important:** If you force-include a package with `include_debs:` whose `.so` filename is also listed in `data/excludelist`, you must also list that `.so` filename in `include_libs:`. Otherwise `pydeb2ai` will download and extract the package in Stage 1, and then immediately delete its shared library in Stage 2.
+> **Important:** If you force-include a package with `include_debs:` whose `.so` filename is also listed in `data/excludelist`, you must also list that `.so` filename in `include_libs:`. Otherwise `pydeb2ai` will download and extract the package in Stage 1, and then delete its shared library in Stage 2 (since v1.0.48 only when the host's copy serves every bundled use, see [Host Check](#host-check-v1048)).
+
+Since v1.0.48 the [host check](#host-check-v1048) adds both kinds of override by itself where the building host needs them, so a recipe only needs these lists for libraries the check cannot see a need for, or to build for an older host than the one it runs on.
 
 ---
 
@@ -586,6 +612,7 @@ All tests use Python's built-in `unittest` module and verify:
 * setuid/setgid bits cleared during permission normalization (`tests/test_appdir.py`); Sonnet plugins in `--draft` (`tests/test_drafter.py`)
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
 * Every verified recipe that bundles `libgpg-error0` also keeps `libgpg-error.so.0` (v1.0.45, `tests/test_recipe.py`)
+* The host check: versioned relation parsing, dpkg status reading (multiarch, `Provides`), bundling too-old or missing host packages with their dependencies, skipped pins, drivers and glibc left to the host, needless `include_debs:`; ELF `.dynsym`/symbol-version reading, keeping libraries whose host copy is missing or lacks a version node or symbol, host-only libraries, symbol-version gaps of host libraries, `.deb` member listing, the `host_check:` key and `--no-host-check` (v1.0.48, `tests/test_v1048.py`; the compiled-library tests need `gcc`); `--draft` without hand-written ABI overrides (`tests/test_drafter.py`)
 * `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)
 * `--draft` `QML_IMPORT_PATH` for Qt6 QML apps, the KDE platform theme, Qt image formats and commented-out Recommends; `Recommends:` parsing (`tests/test_drafter.py`)
 * ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks and the OBS Studio recipe's binpatched libobs and wrapped `obs-ffmpeg-mux` and the Inkscape recipe's `INKSCAPE_COMMAND` and the Blender recipe's Python home and 3.14 fixes (`tests/test_recipe.py`); `--draft` Python Recommends and `libgpg-error0`, imported Python modules and the ROCm HIP skip (`tests/test_drafter.py`); the AppRun open-file limit (`tests/test_apprun.py`); the versioned Python link and the `sitecustomize.py` link removal (`tests/test_appdir.py`); the Python module and outside-link reports and the quieter `gst-ptp-helper` (`tests/test_report.py`); auto-wrapping named helpers, `.deb` SHA256 checks, the warning recap and optional-plugin libraries (`tests/test_v1047.py`); AppRun hiding a host venv (`tests/test_apprun.py`); `loader_in_bin:` copying the loader to `usr/bin` and AppRun, `wrap_bins:` shims and the glycin `bwrap` shim preferring it, and the Krita and Blender recipes using it (`tests/test_apprun.py`, `tests/test_recipe.py`); `--draft` adding `loader_in_bin:` for apps that look up their own executable (`tests/test_drafter.py`)

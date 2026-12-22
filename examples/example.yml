@@ -1,5 +1,5 @@
 # =============================================================================
-# pydeb2ai Example Recipe (v1.0.47)
+# pydeb2ai Example Recipe (v1.0.48)
 # =============================================================================
 # This file is a complete, commented reference showing every supported key in a
 # pydeb2ai YAML recipe. It is valid YAML and passes `pydeb2ai --dry-run`.
@@ -74,6 +74,12 @@ prune_docs: true
 # [Optional, default true] Under bundle_libc, wrap every program in the AppDir's bin dirs
 # (see wrap_bins above). Set false to keep only the programs listed in wrap_bins.
 # auto_wrap_bins: false
+
+# [Optional, default true, v1.0.48] Host check: bundle the library packages this host has
+# too old (or not at all) for the bundled packages' Depends, and keep excluded libraries
+# whose host copy lacks symbols bundled files use. Each decision is logged with its reason.
+# Set false to bundle and prune exactly as the exclude lists say (same as --no-host-check).
+# host_check: false
 
 # [Optional, default false, v1.0.43] Under bundle_libc, copy the bundled ld-linux into
 # usr/bin and start the app through that copy, so the app sees usr/bin as its own

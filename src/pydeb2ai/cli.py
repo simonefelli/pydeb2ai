@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import sys
 import time
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import __app_name__, __version__
 from .appdir import (
@@ -37,6 +37,7 @@ from .appdir import (
     configure_qt_conf,
     copy_desktop_files,
     copy_hicolor_icons,
+    LIBC_LIB_PATTERNS,
     delete_blacklisted,
     ensure_diricon,
     extract_deb,
@@ -75,9 +76,19 @@ from .apt import (
     read_list_file,
 )
 from .drafter import draft_recipe
+from .hostcheck import (
+    DPKG_STATUS,
+    HostLibraries,
+    check_host_packages,
+    library_keep_list,
+    log_host_version_gaps,
+    log_package_check,
+    read_dpkg_status,
+)
 from .packager import _human_size, build_type2_appimage, detect_version, resolve_output_target
 from .recipe import RecipeError, load_recipe_file
 from .report import (
+    _GLIBC_SONAME_RE,
     host_library_report,
     largest_debs,
     log_host_library_report,
@@ -278,6 +289,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--log", dest="log_file", default=os.environ.get("PYDEB2AI_LOG") or None, help="Write debug log to FILE")
     p.add_argument("--no-log", action="store_true", help="Disable writing a debug log file")
     p.add_argument("--dry-run", action="store_true", help="Validate recipe and resolve dependencies without downloading/packaging")
+    p.add_argument("--no-host-check", action="store_true",
+                   help="Do not compare bundled packages and libraries with the host's (same as host_check: false)")
     p.add_argument("--allow-unknown-keys", action="store_true", help="Disable strict YAML key validation")
     p.add_argument("--draft", metavar="PKG", default=None, help="Draft a starter YAML recipe for Debian package PKG by querying APT indexes")
     p.add_argument("--dist", default=None, help="Target Debian/Ubuntu suite for --draft (e.g. trixie, forky, stonking; defaults to host suite)")
@@ -368,6 +381,9 @@ def run_build(args: argparse.Namespace) -> int:
         apt_index: Optional[AptIndex] = None
         excluded_debs: set = set()
         extra_local_debs: List[Path] = []
+        # Packages the host check bundled because the host has them too old (v1.0.48).
+        host_check = recipe.host_check and not args.no_host_check
+        host_kept_debs: Dict[str, Path] = {}
 
         # --- Phase 1: Acquisition & APT dependency resolution ---
         t_apt_start = time.monotonic()
@@ -394,6 +410,7 @@ def run_build(args: argparse.Namespace) -> int:
                 bundle_libc=bundle_libc,
                 include_debs=recipe.all_include_debs,
             )
+            list_excluded = set(excluded)
             excluded.update(recipe.ingredients.exclude)
             excluded_debs = set(excluded)
             # `pretend:` tells the resolver to assume these packages are supplied by host.
@@ -439,6 +456,23 @@ def run_build(args: argparse.Namespace) -> int:
 
             for pkg in install_pkgs:
                 resolver.resolve_and_download(pkg)
+
+            if host_check:
+                host_pkgs = read_dpkg_status(DPKG_STATUS, deb_arch)
+                if host_pkgs is None:
+                    log.info("Host check: no dpkg database at %s, so package versions are not "
+                             "compared with the host", DPKG_STATUS)
+                else:
+                    pkg_check = check_host_packages(
+                        resolver, host_pkgs, list_excluded, bundle_libc,
+                        include_debs=recipe.all_include_debs,
+                    )
+                    log_package_check(pkg_check)
+                    excluded_debs -= set(pkg_check.kept)
+                    for pkg in pkg_check.kept:
+                        entry = resolver.entries.get(pkg)
+                        if entry is not None:
+                            host_kept_debs[pkg] = work_dir / Path(entry.filename).name
 
             active_debs = resolver.active_debs
             unresolved_count: Optional[int] = len(resolver.unresolved)
@@ -580,12 +614,32 @@ def run_build(args: argparse.Namespace) -> int:
         if recipe.union:
             build_union_preload(appdir)
 
+        host_keep: Dict[str, str] = {}
+        host_libs = HostLibraries()
+        # glibc is the host's without bundle_libc; with it, the libraries delete_blacklisted
+        # always keeps are skipped and the rest (libmvec, libanl, ...) are checked too.
+        glibc_lib = LIBC_LIB_PATTERNS.match if bundle_libc else _GLIBC_SONAME_RE.match
+        if host_check:
+            host_keep, needless_libs = library_keep_list(
+                appdir,
+                read_list_file(data_dir / "excludelist"),
+                recipe.all_include_libs,
+                host_kept_debs,
+                host_libs,
+                lambda lib: bool(glibc_lib(lib)),
+            )
+            if needless_libs:
+                log.info("Host check: this host's copies serve every bundled use of include_libs: %s "
+                         "(the entries may be unneeded here, not on older hosts)", ", ".join(needless_libs))
         delete_blacklisted(
             appdir=appdir,
             excludelist_path=data_dir / "excludelist",
             bundle_libc=bundle_libc,
             include_libs=recipe.all_include_libs,
+            host_keep=host_keep,
         )
+        if host_check:
+            log_host_version_gaps(appdir, host_libs, lambda lib: bool(_GLIBC_SONAME_RE.match(lib)))
 
         strip_desktop_icon_extensions(appdir)
         ensure_diricon(appdir, desktop)
@@ -597,7 +651,9 @@ def run_build(args: argparse.Namespace) -> int:
         normalize_permissions(appdir)
 
         # Reports only: what the host must supply, and where the size comes from.
-        excluded_libs = set(read_list_file(data_dir / "excludelist")) - set(recipe.all_include_libs)
+        excluded_libs = (
+            set(read_list_file(data_dir / "excludelist")) - set(recipe.all_include_libs) - set(host_keep)
+        )
         package_names = set(apt_index.by_name) if apt_index is not None else None
         log_host_library_report(host_library_report(appdir, excluded_libs, package_names, excluded_debs))
         if bundle_libc:
