@@ -1,0 +1,87 @@
+# Krita 6.0.1 (Qt6, KF6, Python plug-ins via PyQt6) from Ubuntu 26.04 "resolute", run on Debian trixie.
+# Started from pydeb2ai --draft; manual additions are commented below.
+# Verified: sandbox (brush presets/bundles, ICC profiles, painting, Python plug-ins and the
+# Krita Python API, QML dockers, export to PNG/JPEG/WebP/TIFF/PSD/ORA/KRA/EXR/JXL/HEIF/AVIF),
+# then confirmed on the user's trixie machine (2026-12-22, incl. the Scripter).
+
+app: krita
+bundle_libc: true
+prune_docs: true
+# Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)
+binpatch_files:
+  - usr/bin/krita
+  - usr/bin/kritarunner
+
+env:
+  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"
+  QML_IMPORT_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml"
+  # Krita looks for its plugins (colour engines, tools, filters, file formats) next to
+  # its own executable, which under bundle_libc is the bundled ld-linux. Without this it
+  # finds none and crashes at startup while drawing font previews (KoSvgTextShape).
+  KRITA_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/kritaplugins"
+
+script:
+  - |
+    # Krita takes its install prefix as "<dir of its executable>/../". Under bundle_libc
+    # that executable is the bundled ld-linux in usr/lib/x86_64-linux-gnu, so the prefix
+    # is usr/lib/ and Krita finds no resources ("You don't have any resource bundles
+    # enabled") and no Python plug-ins ("Cannot set Python paths"). Point the paths it
+    # builds from that prefix back into the AppDir.
+    ln -s ../share usr/lib/share
+    ln -s ../lib/x86_64-linux-gnu/krita-python-libs usr/share/krita-python-libs
+    # Inside an AppImage Krita sets MLT_REPOSITORY to $APPDIR/usr/lib/mlt-7 (animation
+    # audio); Ubuntu installs the MLT modules under the multiarch directory.
+    ln -s x86_64-linux-gnu/mlt-7 usr/lib/mlt-7
+    # Upstream Scripter bug (still in Krita master): the editor initialises
+    # _documentChanged but reads _documentModified, so Run on a script that has not
+    # been edited yet fails with "AttributeError: 'CodeEditor' object has no attribute
+    # '_documentModified'".
+    sed -i 's/self\._documentChanged = False/self._documentModified = False/' usr/share/krita/pykrita/scripter/ui_scripter/editor/pythoneditor.py
+    grep -q 'self._documentModified = False' usr/share/krita/pykrita/scripter/ui_scripter/editor/pythoneditor.py
+
+ingredients:
+  dist: resolute
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu resolute main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu resolute-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu resolute-security main restricted universe multiverse
+  packages:
+    - krita
+    - qt6-svg-plugins
+    - qt6-image-formats-plugins
+    - python3
+    - python3-minimal
+    # Recommended by krita: Python plug-ins (PyQt6), QML multimedia.
+    - python3-pyqt6
+    - qml6-module-qtmultimedia
+    # QML modules Krita's dockers import (Text Properties, ...) but the package does not
+    # depend on ('module "QtQuick.Controls" plugin "qtquickcontrols2plugin" not found').
+    - qml6-module-qtquick-controls
+    - qml6-module-qtquick-layouts
+    - qml6-module-qtquick-shapes
+    - qml6-module-qtquick-window
+    # libheif encoders/decoder: without them HEIF and AVIF export fail ("Could not export").
+    - libheif-plugin-aomenc
+    - libheif-plugin-x265
+    - libheif-plugin-libde265
+  include_debs:
+    - libstdc++6
+    - libfontconfig1
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+    - libwayland-client.so.0
+    - libfontconfig.so.1
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses

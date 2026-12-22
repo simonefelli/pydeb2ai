@@ -417,3 +417,13 @@ Improvements from the Audacity and Kdenlive work: the manual fixes those two rec
 * **`wrap_bins:` backups lose their execute bit:** `ld-linux <file>` does not need it. GIMP registers the first executable whose name without extension equals its plug-in folder (`gimppluginmanager-restore.c`), so an executable `file-png.bin` could have been loaded instead of the wrapper.
 * **Known harmless:** `Application icon missing: /usr/share/icons/hicolor/...` (GIMP's window icon comes from the compiled-in `/usr` prefix returned by `gimp_installation_directory()`, which has no environment override).
 * **Docs & Tests:** Updated `README.md`, `manual.md` (`wrap_bins` key, new recipe pattern G, test list) and `examples/example.yml`. Added 2 tests (150 total): glob patterns with non-executable backups, and the verified recipe.
+
+
+## v1.0.37 (2026-12-22)
+* **New verified recipe: `verified_yml/resolute_on_trixy/Krita-resolute.yml`** (37 total). Krita 6.0.1 (Qt6/KF6, Python 3.14 plug-ins via PyQt6, MLT 7) from Ubuntu 26.04 "resolute" on Debian trixie, `bundle_libc: true`, 341 MB. Checked in the dev sandbox first (brush bundles, ICC profiles, painting, 26 Python plug-ins and the Krita Python API through `kritarunner`, QML dockers, `--export` to PNG/JPEG/WebP/TIFF/PSD/ORA/KRA/EXR/JXL/HEIF/AVIF), then confirmed by the user on trixie. All but the last fix come from Krita deriving its prefix from `/proc/self/exe` (the bundled `ld-linux` in `usr/lib/x86_64-linux-gnu`, so prefix `usr/lib/`):
+  * `KRITA_PLUGIN_PATH` in `env:`: with no plugins found Krita segfaulted in `KoSvgTextShape::collectPaths` while building font thumbnails.
+  * `script:` symlinks `usr/lib/share -> ../share` ("You don't have any resource bundles enabled"), `usr/share/krita-python-libs -> ../lib/x86_64-linux-gnu/krita-python-libs` ("Cannot set Python paths") and `usr/lib/mlt-7 -> x86_64-linux-gnu/mlt-7` (Krita sets `MLT_REPOSITORY=$APPDIR/usr/lib/mlt-7` when `APPIMAGE` is set).
+  * Missing package dependencies: `qml6-module-qtquick-{controls,layouts,shapes,window}`, plus `python3-pyqt6`, `qml6-module-qtmultimedia` and the `libheif-plugin-{aomenc,x265,libde265}` encoders/decoder.
+  * Upstream Scripter bug found by the user: `pythoneditor.py` initialises `_documentChanged` but reads `_documentModified`; a `sed` in `script:` fixes the name.
+* **Idea, not done:** a loader whose real path is in `usr/bin` would give every app that finds its data as `<exe dir>/../share` the right prefix without symlinks; it changes all recipes, so it needs its own testing.
+* **Docs & Tests:** Updated `README.md` and `manual.md` (new recipe pattern H, test list). Added 1 test (151 total).
