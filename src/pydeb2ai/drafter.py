@@ -1011,8 +1011,8 @@ def draft_recipe_from_index(
         ]
     if helper_targets:
         log.debug("Detected helper programs: %s", ", ".join(inspection.libexec_helpers + inspection.other_helpers))
-        lines.append("# Helper programs the app starts itself (outside usr/bin, so auto_wrap_bins")
-        lines.append("# does not reach them) must also use the bundled glibc")
+        lines.append("# Helper programs the app starts itself (outside usr/bin) must also use the")
+        lines.append("# bundled glibc; auto_wrap_bins only wraps those another bundled file names")
         lines.append("wrap_bins:")
         for helper in helper_targets:
             log.info("Draft: wrap_bins %s (program outside the bin dirs)", helper)

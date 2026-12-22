@@ -468,6 +468,16 @@ Improvements from the GIMP, Krita and OBS Studio work, so `--draft` produces the
 * **Docs & Tests:** Updated `README.md` and `manual.md` (draft section, AppRun section, new recipe pattern K, test list). Added 5 tests (170 total).
 
 
+## v1.0.47 (2026-12-22)
+From the study of Simone's v1.0.45 Kdenlive and GIMP build logs: fewer hand-written `wrap_bins:`, checked downloads, a readable end of log.
+* **`auto_wrap_bins` also wraps named helpers outside the bin dirs:** programs under `usr/lib`/`usr/libexec` that another bundled file names (the same test the v1.0.39 build report used for its WARNING) get an ld-linux shim, logged as `Auto-wrapped N helper program(s) named by bundled binaries`. The verified Kdenlive recipe warned about six in v1.0.45 (`kioworker`, `kioexec`, `gio-launch-desktop`, `dconf-service`, `ov511-decomp`, `ov518-decomp`); started with the host loader, `kioworker` fails with "libKF6KIOCore.so.6: cannot open shared object file", wrapped it runs. `gdk-pixbuf-query-loaders` and `gst-ptp-helper` stay unwrapped; helpers found by directory scan (GIMP plug-ins) still need `wrap_bins:`. With `auto_wrap_bins` on, the report no longer re-scans the AppDir for named helpers.
+* **`.deb` SHA256 checks:** `PackageEntry` keeps the index's `SHA256:`. A cached `.deb` that doesn't match is downloaded again (WARNING), a fresh download that doesn't match is deleted and stops the build (`ChecksumMismatchError`). One INFO line counts the checked files. Index signatures (`InRelease`) are still not verified.
+* **Warning recap:** the closing summary lists every WARNING of the run, one shortened line each (`Warnings  : none` otherwise); failed builds recap the warnings before the error.
+* **Optional plugin libraries:** libraries needed only by libcaca's OpenGL plugin (`libGLU.so.1`, `libglut.so.3`, via MLT in Kdenlive) are an INFO line, not the "Needed but neither bundled" WARNING. A regular file needing the same library keeps the WARNING.
+* **Log fix:** `data/excludelist` names `libgpg-error.so.0` twice, so "Keeping excluded library (recipe override)" was logged twice; each kept library is logged once.
+* **Checked:** the verified Kdenlive recipe built in the dev sandbox with `Warnings  : none` and 656 `.deb`s checked; the wrapped `kioworker` prints its usage, the GUI starts.
+* **Docs & Tests:** `README.md`, `manual.md` (key table, AppRun section, build steps, build reports, test list), `examples/example.yml`. Added 11 tests (205 total).
+
 ## v1.0.46 (2026-12-22)
 An unreachable PPA or source stops the build.
 * **No silent fallback:** a `ppas:` or `sources:` line where no component's `Packages` index can be read (host down, proxy refusal, PPA name typo, PPA without builds for the dist) now stops the build and `--draft` with `N APT source(s) unreachable, stopping so no package comes from the wrong archive`, listing each line with its HTTP/network reason and what to check. Before, the failure was a DEBUG line and the resolver took the package from the main archive: the recipe review built Gthumb-resolute as gThumb 3.12 instead of the PPA's 4.0.4. Every line is tried first, so all broken lines are reported at once.

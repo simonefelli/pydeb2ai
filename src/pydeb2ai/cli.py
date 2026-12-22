@@ -51,6 +51,7 @@ from .appdir import (
     drop_python_sitecustomize_links,
     install_qtwebengine_libc_shim,
     install_wrap_bins_shims,
+    auto_wrap_named_helpers,
     auto_wrap_path_bins,
     install_loader_in_bin,
     media_env_defaults,
@@ -167,6 +168,41 @@ def _cache_dir() -> Path:
     return Path(base) / __app_name__
 
 
+class _WarningCollector(logging.Handler):
+    """Keeps every WARNING/ERROR message of a run for the recap at its end (v1.0.47).
+
+    A build log runs to thousands of lines; a warning from the APT phase scrolls far
+    out of sight before the build ends.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.messages: List[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.messages.append(record.getMessage())
+        except Exception:  # a broken format string must not break the build
+            self.messages.append(str(record.msg))
+
+
+_warnings = _WarningCollector()
+
+
+def _log_warning_recap(limit: int = 15, width: int = 160) -> None:
+    """Repeat this run's warnings, shortened, in the closing summary."""
+    msgs = list(_warnings.messages)
+    if not msgs:
+        log.info("  Warnings  : none")
+        return
+    log.info("  Warnings  : %d (shortened here; full text above and in the debug log)", len(msgs))
+    for msg in msgs[:limit]:
+        line = " ".join(msg.split())
+        log.info("    - %s", line if len(line) <= width else line[: width - 3] + "...")
+    if len(msgs) > limit:
+        log.info("    - ... and %d more", len(msgs) - limit)
+
+
 def _setup_logging(logfile: Optional[Path], verbose: bool, stream=None) -> None:
     """Configure console (`INFO`/`DEBUG`) and optional file (`DEBUG`) logging handlers."""
     root_logger = logging.getLogger("pydeb2ai")
@@ -181,6 +217,8 @@ def _setup_logging(logfile: Optional[Path], verbose: bool, stream=None) -> None:
     console.setLevel(logging.DEBUG if verbose else logging.INFO)
     console.setFormatter(logging.Formatter("%(levelname)-7s %(message)s"))
     root_logger.addHandler(console)
+    _warnings.messages.clear()
+    root_logger.addHandler(_warnings)
 
     if logfile is not None:
         logfile.parent.mkdir(parents=True, exist_ok=True)
@@ -404,6 +442,8 @@ def run_build(args: argparse.Namespace) -> int:
 
             active_debs = resolver.active_debs
             unresolved_count: Optional[int] = len(resolver.unresolved)
+            if resolver.verified:
+                log.info("SHA256 of %d downloaded or cached .deb(s) matches the APT index", resolver.verified)
         else:
             unresolved_count = None
         apt_sec = time.monotonic() - t_apt_start
@@ -526,6 +566,8 @@ def run_build(args: argparse.Namespace) -> int:
         # Every other program the app may run by name from PATH (melt, ffprobe, ...).
         if recipe.auto_wrap_bins:
             auto_wrap_path_bins(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
+            # ... and every program outside them that a bundled file names (kioworker, ...).
+            auto_wrap_named_helpers(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
         # A copy of ld-linux in usr/bin, preferred by AppRun and every shim, so apps see
         # usr/bin as their own executable's directory (/proc/self/exe).
         install_loader_in_bin(appdir, bundle_libc=bundle_libc, enabled=recipe.loader_in_bin)
@@ -559,7 +601,7 @@ def run_build(args: argparse.Namespace) -> int:
         package_names = set(apt_index.by_name) if apt_index is not None else None
         log_host_library_report(host_library_report(appdir, excluded_libs, package_names, excluded_debs))
         if bundle_libc:
-            log_unwrapped_helpers(appdir, unwrapped_helpers(appdir))
+            log_unwrapped_helpers(appdir, unwrapped_helpers(appdir), named_wrapped=recipe.auto_wrap_bins)
         log_missing_python_modules(appdir, package_names)
         log_outside_links(outside_links(appdir))
         deb_paths = [work_dir / d for d in dict.fromkeys(active_debs)] if active_debs else sorted(work_dir.glob("*.deb"))
@@ -602,6 +644,7 @@ def run_build(args: argparse.Namespace) -> int:
             effective_runtime,
             _format_duration(package_sec),
         )
+        _log_warning_recap()
         if logfile:
             log.info("  Debug log : %s", logfile)
         log.info("============================================================")
@@ -611,6 +654,10 @@ def run_build(args: argparse.Namespace) -> int:
         elapsed = time.monotonic() - build_start
         log.error("%s (v%s) FAILED after %s: %s", __app_name__, __version__, _format_duration(elapsed), exc)
         log.debug("Traceback:", exc_info=True)
+        # The error itself was just logged; recap only what came before it.
+        _warnings.messages = _warnings.messages[:-1]
+        if _warnings.messages:
+            _log_warning_recap()
         if logfile:
             log.info("  Debug log : %s", logfile)
         return 1
