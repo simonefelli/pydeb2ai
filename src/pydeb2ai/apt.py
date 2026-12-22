@@ -85,6 +85,9 @@ class PackageEntry:
     source: str = ""
     # `SHA256:` of the .deb from the Packages index (v1.0.47); empty for local .debs.
     sha256: str = ""
+    # Raw `Pre-Depends:` + `Depends:` text with its version constraints (v1.0.48), for
+    # the host check (hostcheck.py), which compares them with the host's packages.
+    relations_raw: str = ""
 
 
 def parse_dep_field(raw: str) -> List[List[str]]:
@@ -150,6 +153,9 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
                     recommends=parse_dep_field(cur.get("Recommends", "")),
                     source=cur.get("Source", "").split("(", 1)[0].strip() or pkg,
                     sha256=cur.get("SHA256", "").strip().lower(),
+                    relations_raw=", ".join(
+                        r for r in (cur.get("Pre-Depends", "").strip(), cur.get("Depends", "").strip()) if r
+                    ),
                 )
             )
         cur.clear()
@@ -490,6 +496,8 @@ class AptResolver:
         self.unresolved: List[str] = []
         # Remote .debs whose SHA256 matched the Packages index (v1.0.47).
         self.verified = 0
+        # Every package entry acquired for this build, by package name (v1.0.48 host check).
+        self.entries: Dict[str, PackageEntry] = {}
 
     def mark_active_deb(self, deb_filename: str) -> None:
         """Record a `.deb` filename in the ordered, deduplicated active extraction list."""
@@ -583,7 +591,16 @@ class AptResolver:
         if check:
             self.verified += 1
 
+        self.entries[entry.name] = entry
         self.mark_active_deb(deb_filename)
+
+    def keep_excluded(self, pkg_name: str) -> None:
+        """Bundle `pkg_name` after all, although an exclude list names it (host check).
+
+        Its own dependencies are resolved as usual, so excluded ones stay excluded.
+        """
+        self.excluded.discard(pkg_name)
+        self.resolve_and_download(pkg_name)
 
 
 # Asset-name tokens tried in priority order when picking an amd64 `.deb` from a release.

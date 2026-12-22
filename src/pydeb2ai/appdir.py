@@ -1400,8 +1400,12 @@ def delete_blacklisted(
     excludelist_path: Path,
     bundle_libc: bool,
     include_libs: Sequence[str],
+    host_keep: Optional[Dict[str, str]] = None,
 ) -> int:
     """Remove system libraries listed in excludelist (honoring bundle_libc & include_libs).
+
+    `host_keep` (soname -> reason) are libraries the host check (v1.0.48) keeps
+    because the host's copy is missing or too old.
 
     Also drops development leftovers (`usr/include`, `cmake`, `pkgconfig`, `*.la`).
     Anything under `usr/optional/` is preserved (AppImageKit's optional-lib convention).
@@ -1421,8 +1425,13 @@ def delete_blacklisted(
                 log.info("Keeping excluded library (recipe override): %s", lib)
             matched_keep.add(lib)
             continue
+        if host_keep and lib in host_keep:
+            if lib not in matched_keep:
+                log.info("Keeping excluded library (host check): %s: %s", lib, host_keep[lib])
+            matched_keep.add(lib)
+            continue
         blacklist.append(lib)
-    for lib in sorted(keep - matched_keep):
+    for lib in sorted(keep - matched_keep - set(host_keep or ())):
         log.debug("include_libs entry not in excludelist (no-op): %s", lib)
 
     blacklist_set = set(blacklist)

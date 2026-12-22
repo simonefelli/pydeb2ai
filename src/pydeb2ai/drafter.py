@@ -812,40 +812,14 @@ def draft_recipe_from_index(
                 "Runtime-loaded (dlopen) libraries added: " + ", ".join(runtime_pkgs) + "."
             )
 
-    # Cross-release ABI overrides
+    # No cross-release ABI overrides (libstdc++, pango, fontconfig, harfbuzz, wayland,
+    # libgpg-error) since v1.0.48: the build's host check bundles exactly the packages
+    # and libraries the building host has too old (hostcheck.py), and logs why.
     if bundle_libc:
-        if has_cpp:
-            include_debs.append("libstdc++6")
-            include_libs.extend(["libstdc++.so.6", "libgcc_s.so.1", "libharfbuzz.so.0"])
-        if has_gtk3 or has_gtk4:
-            include_debs.extend([
-                "libpango-1.0-0",
-                "libpangocairo-1.0-0",
-                "libpangoft2-1.0-0",
-                "libfontconfig1",
-            ])
-            include_libs.extend([
-                "libharfbuzz.so.0",
-                "libpango-1.0.so.0",
-                "libpangocairo-1.0.so.0",
-                "libpangoft2-1.0.so.0",
-                "libfontconfig.so.1",
-            ])
-        # Any cross-release app pulling libwayland-client0 (GTK4, mpv, etc.) needs
-        # the newer Wayland client library kept so symbols like wl_fixes_interface resolve.
-        if has_gtk4 or "libwayland-client0" in deps:
-            include_libs.append("libwayland-client.so.0")
-        # Any cross-release app pulling libfontconfig1 (GTK, libass/mpv, Qt) needs
-        # Fontconfig 2.17+ kept so newer symbols like FcConfigSetDefaultSubstitute resolve.
-        if "libfontconfig1" in deps:
-            include_debs.append("libfontconfig1")
-            include_libs.append("libfontconfig.so.1")
-        # Excluded libgpg-error0 is the host's, but a newer bundled libgcrypt20 needs
-        # its newer symbols (Inkscape on resolute: libgcrypt 1.12 needs libgpg-error
-        # 1.56, trixie has 1.51: "undefined symbol: gpgrt_add_post_log_func").
-        if "libgcrypt20" in deps:
-            include_debs.append("libgpg-error0")
-            include_libs.append("libgpg-error.so.0")
+        notes.append(
+            "Host libraries the bundle needs newer versions of are kept by the build's host "
+            "check (v1.0.48); no include_debs/include_libs needed for them."
+        )
 
     # Prune bloat packages if present in tree (or standard GUI Mesa exclusions)
     if has_gui or any(p in deps for p in _MESA_EXCLUDES):
