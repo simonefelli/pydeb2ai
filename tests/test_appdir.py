@@ -1,3 +1,4 @@
+import os
 import subprocess
 import tempfile
 import unittest
@@ -498,6 +499,53 @@ class TestAppDir(unittest.TestCase):
 
             # Idempotent on second call
             self.assertEqual(install_wrap_bins_shims(appdir, ["mpv"], bundle_libc=True), 0)
+
+    def test_wrap_bins_glob_pattern_and_non_executable_backups(self):
+        """v1.0.36: GIMP plug-ins via one pattern; backups are not picked as plug-ins."""
+        import subprocess
+        from pydeb2ai.appdir import install_wrap_bins_shims
+
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td) / "gimp.AppDir"
+            plug_ins = appdir / "usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins"
+            for name in ("file-png", "blur"):
+                d = plug_ins / name
+                d.mkdir(parents=True)
+                (d / name).write_bytes(b"\x7fELF_" + name.encode())
+                (d / name).chmod(0o755)
+            py = plug_ins / "python-eval" / "python-eval.py"
+            py.parent.mkdir(parents=True)
+            py.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+            py.chmod(0o755)
+
+            with self.assertLogs("pydeb2ai.appdir", level="INFO") as cm:
+                count = install_wrap_bins_shims(
+                    appdir,
+                    ["usr/lib/*/gimp/3.0/plug-ins/*/*", "usr/lib/*/nothing/*"],
+                    bundle_libc=True,
+                )
+            self.assertEqual(count, 2)
+            self.assertTrue(any("matched 3 file(s)" in m for m in cm.output))
+            self.assertTrue(any("matched nothing" in m and "nothing/*" in m for m in cm.output))
+            # One summary line, not one line per plug-in.
+            self.assertFalse(any("Wrapped " in m for m in cm.output))
+
+            png = plug_ins / "file-png/file-png"
+            png_bin = plug_ins / "file-png/file-png.bin"
+            self.assertEqual(png_bin.read_bytes(), b"\x7fELF_file-png")
+            self.assertTrue(os.access(png, os.X_OK))
+            self.assertFalse(png_bin.stat().st_mode & 0o111)
+            script = png.read_text(encoding="utf-8")
+            self.assertIn('HERE="$(cd "$SELF_DIR/../../../../../../.." && pwd)"', script)
+            self.assertEqual(subprocess.run(["/bin/sh", "-n", str(png)]).returncode, 0)
+            # The Python plug-in is a script and stays as it is.
+            self.assertEqual(py.read_text(encoding="utf-8"), "#!/usr/bin/env python3\n")
+            self.assertFalse((py.parent / "python-eval.py.bin").exists())
+
+            # Running again wraps nothing (backups are skipped, wrappers are scripts).
+            self.assertEqual(
+                install_wrap_bins_shims(appdir, ["usr/lib/*/gimp/3.0/plug-ins/*/*"], bundle_libc=True), 0
+            )
 
     def test_format_duration_helper(self):
         from pydeb2ai.cli import _format_duration
