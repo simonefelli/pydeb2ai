@@ -1,0 +1,56 @@
+# OBS Studio 32.1.0 (Qt6, Python and Lua scripting) from Ubuntu 26.04 "resolute", run on Debian trixie.
+# Started from pydeb2ai --draft; manual additions are commented below.
+# Verified: sandbox (all 19 plugins load, Python 3.14 and Lua scripts, X11 screen capture,
+# colour/text sources, recording to MKV via obs-ffmpeg-mux and Hybrid MP4), then confirmed
+# on the user's trixie machine (2026-12-22: Xcomposite window capture, PulseAudio desktop
+# and mic audio, x264 and VAAPI H.264/HEVC/AV1 recording on an AMD GPU).
+# Not bundled in Ubuntu's build: browser source. VLC source and NVENC use host libvlc /
+# NVIDIA driver; the virtual camera needs v4l2loopback-dkms on the host.
+
+app: obs-studio
+bundle_libc: true
+prune_docs: true
+# Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)
+binpatch_files:
+  - usr/bin/obs
+  # libobs looks for its plugins and their data under /usr/lib/x86_64-linux-gnu/obs-plugins
+  # and /usr/share/obs; obs-ffmpeg starts obs-ffmpeg-mux by its /usr path.
+  - usr/lib/x86_64-linux-gnu/libobs.so.30
+  - usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg.so
+# obs-ffmpeg-mux (recording to MKV/MOV/TS, replay buffer) is a separate program that
+# libobs starts by its full path; it needs the bundled loader like the main binary.
+wrap_bins:
+  - usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg/obs-ffmpeg-mux
+
+env:
+  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"
+  QML_IMPORT_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml"
+
+ingredients:
+  dist: resolute
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu resolute main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu resolute-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu resolute-security main restricted universe multiverse
+  packages:
+    - obs-studio
+    - qt6-svg-plugins
+    - qt6-image-formats-plugins
+    - python3
+    - python3-minimal
+    # Recommended by obs-studio: PipeWire screen/window capture (Wayland), ALSA, JACK,
+    # DeckLink and VLC source plugins.
+    - obs-plugins
+  include_debs:
+    - libstdc++6
+    - libfontconfig1
+  include_libs:
+    - libstdc++.so.6
+    - libgcc_s.so.1
+    - libharfbuzz.so.0
+    - libwayland-client.so.0
+    - libfontconfig.so.1
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0

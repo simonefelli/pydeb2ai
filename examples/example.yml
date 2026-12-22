@@ -1,5 +1,5 @@
 # =============================================================================
-# pydeb2ai Example Recipe (v1.0.37)
+# pydeb2ai Example Recipe (v1.0.38)
 # =============================================================================
 # This file is a complete, commented reference showing every supported key in a
 # pydeb2ai YAML recipe. It is valid YAML and passes `pydeb2ai --dry-run`.

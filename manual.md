@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.37`  
+**Version:** `1.0.38`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.37.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.38.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -95,7 +95,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.37` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.38` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -470,6 +470,16 @@ Known harmless: `Application icon missing: /usr/share/icons/hicolor/...` lines. 
 
 Known harmless: "NOT COOL: Duplicated action name" lines and QML "Binding loop detected" warnings, both from Krita itself.
 
+### I. An App That Starts Helpers by Full Path (`Obs-studio-resolute.yml`)
+`verified_yml/resolute_on_trixy/Obs-studio-resolute.yml` runs OBS Studio 32.1.0 (Qt6, Python and Lua scripting) from Ubuntu 26.04 on trixie. The `--draft` output needed these additions:
+* **`obs-plugins`.** `--draft` lists it only as a skipped Recommend, but it holds the PipeWire (Wayland) screen capture, ALSA, JACK, DeckLink and VLC source plugins.
+* **`binpatch_files:` for `libobs.so.30` and `obs-plugins/obs-ffmpeg.so`.** libobs looks for its plugins and their data under the compiled-in `/usr/lib/x86_64-linux-gnu/obs-plugins` and `/usr/share/obs`, and `obs-ffmpeg` starts `obs-ffmpeg-mux` by its `/usr` path.
+* **`wrap_bins:` for `usr/lib/x86_64-linux-gnu/obs-plugins/obs-ffmpeg/obs-ffmpeg-mux`.** `auto_wrap_bins` only looks in the `bin` directories, so this helper started with the host loader and MKV recording failed with "libobs.so.30: cannot open shared object file". Hybrid MP4 recording is muxed inside OBS and worked without it.
+
+Host-side features: VAAPI encoding uses the host's VA driver; NVENC needs the NVIDIA driver; the VLC source needs the host's `libvlc`; the virtual camera needs `v4l2loopback-dkms` (OBS loads it with `pkexec modprobe`). Ubuntu's package has no browser source.
+
+Known harmless: "Failed to load 'en-US' text" for the DeckLink modules and "A DeckLink iterator could not be created" without DeckLink hardware.
+
 ---
 
 ## 11. Debugging, Logging & Troubleshooting
@@ -523,6 +533,6 @@ All tests use Python's built-in `unittest` module and verify:
 * Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
 * `Exec=env NAME=VALUE prog` launchers and loader-alias safety (`tests/test_apprun.py`); `--draft` `dlopen()` library detection and the dwz debug-link exclusion (`tests/test_drafter.py`)
 * `--draft` `QML_IMPORT_PATH` for Qt6 QML apps, the KDE platform theme, Qt image formats and commented-out Recommends; `Recommends:` parsing (`tests/test_drafter.py`)
-* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks (`tests/test_recipe.py`)
+* ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks and the OBS Studio recipe's binpatched libobs and wrapped `obs-ffmpeg-mux` (`tests/test_recipe.py`)
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes
