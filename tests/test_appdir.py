@@ -207,6 +207,44 @@ class TestAppDir(unittest.TestCase):
 
 
 
+    def test_ensure_diricon_xpm_only_links2(self):
+        # v1.1.1: links2 ships only usr/share/pixmaps/links2.xpm; the build used to stop in
+        # appimagetool ("links2{.png,.svg,.xpm} defined in desktop file but not found").
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            pix = appdir / "usr/share/pixmaps"
+            pix.mkdir(parents=True)
+            (pix / "links2.xpm").write_text("/* XPM */", encoding="utf-8")
+            desk = appdir / "links2.desktop"
+            desk.write_text("[Desktop Entry]\nIcon=links2\n", encoding="utf-8")
+
+            with patch("pydeb2ai.appdir.shutil.which", return_value=None):
+                ensure_diricon(appdir, desk)
+            self.assertEqual((appdir / "links2.xpm").read_text(encoding="utf-8"), "/* XPM */")
+
+            # With ImageMagick the XPM becomes a PNG.
+            (appdir / "links2.xpm").unlink()
+
+            def fake_convert(cmd, **kwargs):
+                Path(cmd[-1]).write_bytes(b"xpm-png")
+                return None
+
+            with patch("pydeb2ai.appdir.shutil.which", return_value="/usr/bin/convert"), \
+                 patch("pydeb2ai.appdir.subprocess.run", side_effect=fake_convert):
+                ensure_diricon(appdir, desk)
+            self.assertEqual((appdir / "links2.png").read_bytes(), b"xpm-png")
+            self.assertFalse((appdir / "links2.xpm").exists())
+
+    def test_ensure_diricon_warns_when_no_icon(self):
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            desk = appdir / "app.desktop"
+            desk.write_text("[Desktop Entry]\nIcon=nothing\n", encoding="utf-8")
+            with self.assertLogs("pydeb2ai.appdir", level="WARNING") as cm:
+                ensure_diricon(appdir, desk)
+            self.assertTrue(any("No icon named nothing" in m for m in cm.output))
+
     def test_ensure_diricon_svg_fallback_rsvg_and_direct_copy(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as td:

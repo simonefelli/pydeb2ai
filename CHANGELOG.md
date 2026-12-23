@@ -3,6 +3,26 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.1 (2026-12-23)
+
+### Fixed
+* Apps whose only icon is an XPM (Links2's `usr/share/pixmaps/links2.xpm`)
+  no longer stop the build in `appimagetool` with "links2{.png,.svg,.xpm}
+  defined in desktop file but not found": the XPM becomes the AppImage icon
+  (as a PNG when ImageMagick is installed). An icon that is missing
+  altogether is now a warning before packaging.
+* HTTPS in apps with a bundled OpenSSL: Links2 said "doesn't have a valid
+  certificate" for every site, because the bundle had no `usr/lib/ssl`
+  (only Debian's `openssl` package makes it). The build now links it to the
+  system's `/etc/ssl` whenever OpenSSL is bundled.
+* A failing `appimagetool` or `uruntime` shows its last 6 output lines
+  instead of all of them (they are all in the debug log), and the `FAILED`
+  line says why. The Links2 failure had shown 153 "warnings" with the cause
+  hidden among them.
+
+### Added
+* `verified_yml/trixy_on_trixy/Links2.yml` (83 verified recipes).
+
 ## 1.1.0 (2026-12-23)
 
 The first tagged release of `pydeb2ai`. Versions 1.0.1 to 1.0.65 were

@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.1.0, 2026-12-23)
+## Current State (v1.1.1, 2026-12-23)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 82 verified recipes, 387 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 83 verified recipes, 395 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -37,8 +37,8 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 82 verified recipes, 387 `unitte
 4. **Package:** `appimagetool` or `uruntime` into `./out/` or the `-o`/`output:` target.
 5. **Smoke test (v1.0.55):** the AppDir's `AppRun` under Xvfb for 10 s (`--no-smoke-test`, `--smoke-test-seconds`, `smoke_test: false`); only logs. Then the timing summary and warning recap.
 
-### Verified recipes (`verified_yml/`, 82)
-* `trixy_on_trixy/` (29) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50), plus Dia in trixie (v1.0.56).
+### Verified recipes (`verified_yml/`, 83)
+* `trixy_on_trixy/` (30) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50), plus Dia (v1.0.56) and Links2 (v1.1.1) in trixie.
 * `forky_on_trixy/` (11, Dia since v1.0.56), `resolute_on_trixy/` (12: Audacity, Blender, darktable, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio, Shotcut), `stonking_on_trixy/` (2): cross-release, `bundle_libc: true`.
 
 ### Known caveats
@@ -796,3 +796,11 @@ The first tagged release (the user's "yes" to naming it 1.1.0 and running the te
 * **CI (`.github/workflows/tests.yml`):** the `unittest` suite on `ubuntu-24.04` with Python 3.9 (the oldest supported) and 3.13 (trixie's), for every pull request, every push to `main` and by hand. The runner gets `desktop-file-utils`, `dpkg-dev`, `gcc`, `gnupg`, `gpgv`, `xterm`, `xvfb` and `zstd`; tests needing anything else (`sqv`) skip themselves.
 * **First CI run (ubuntu-24.04, ext4):** 2 of 387 tests failed on both Pythons, both passing in the sandbox (overlayfs). (1) `test_symlink_in_bin_is_replaced_by_copy`: AppRun's `find` fallback for the loader returns entries in directory order, so on ext4 it took the `usr/bin/ld-linux-x86-64.so.2` symlink. `_SH_FIND_LOADER` now searches `-type f` first and only then any entry; the result runs the same file (`/proc/self/exe` follows links), but the choice no longer depends on the file system, and an absolute `lib64` link to the host's loader can no longer win. (2) `test_daemon_leaving_the_session_is_stopped`: `setsid sleep 120 &` then `exit 0`; the poll saw the launcher gone while the daemon still ran the host's `setsid` in its new session (not yet `exec`'d), so it reported a quit after 0.01 s. `run_smoke_test` now waits `QUIT_GRACE_SECONDS` (0.5 s, one more poll) with nothing of the app running before it stops; `seconds` is still the time the quit was first seen.
 * **Docs & Tests:** `README.md` (CI, Releases, layout), `manual.md` (version, CI, test list), this file. Added 3 tests (387 total) in `tests/test_v110.py`: the version in `__init__.py` matches `manual.md` (header, ZIP name, `--version` line), `ai_log.md` (Current State and the last section) and the first `CHANGELOG.md` entry.
+
+## v1.1.1 (2026-12-23)
+The user's Links2 build from a plain `--draft links2` (trixie on trixie) stopped in `appimagetool`: "links2{.png,.svg,.xpm} defined in desktop file but not found", hidden in 153 recap "warnings".
+* **XPM icons (`appdir.ensure_diricon`):** `links2` ships only `usr/share/pixmaps/links2.xpm`, and the search took PNG and SVG files only. The last fallback now takes `<Icon>.xpm` from `usr/share/icons` or `usr/share/pixmaps`: converted to `<Icon>.png` with ImageMagick's `convert` when it is installed (thumbnailers prefer a PNG `.DirIcon`), copied as `<Icon>.xpm` otherwise (appimagetool accepts it). When no icon of that name exists at all, a WARNING says so before `appimagetool` stops (a `post_script:` may still add one).
+* **Packaging-tool failures (`packager._raise_tool_failure`):** the full output of a failing `appimagetool` or `uruntime` now goes to the debug log at DEBUG; only the last 6 lines are ERROR lines (with a "last 6 of N output lines" header), and the exception, so the `FAILED` line, ends with the line that names the cause (the last one with "not found", "error", "failed", "cannot" or "missing", else the last line). Before, every line of appimagetool's architecture scan was an ERROR, and the recap showed eight of them.
+* **OpenSSL CA store (`appdir.link_openssl_dir`):** the user's first v1.1.1 Links2 build asked "The server ... doesn't have a valid certificate" for every HTTPS site. libcrypto's OPENSSLDIR `/usr/lib/ssl` is `././lib/ssl` after `binpatch`, i.e. `usr/lib/ssl` in the AppDir, and only Debian's `openssl` package fills it (links to `/etc/ssl`); the user's draft build had it through the uncommented `ca-certificates` Recommends, the recipe without it did not (strace: `././/lib/ssl/cert.pem` ENOENT). Whenever a `libcrypto.so.*` is bundled, the build now adds the missing `certs`, `cert.pem`, `openssl.cnf` and `private` links the `openssl` package would (INFO `OpenSSL: linked ...`); existing entries stay. `-dump` hides the problem (it accepts a bad certificate silently): checked with `-ssl.certificates 2`, which fails without the links and loads the page with them.
+* **Links2 recipe (`verified_yml/trixy_on_trixy/Links2.yml`):** the plain draft plus `startup_wm_class: Links` (the smoke test's class); no `ca-certificates`/`openssl` needed now. In a `debian:trixie` container: built (23 MB), the smoke test saw the "Links" window after 0.5 s (graphics mode through `xlinks2`, which runs `links2 -g` from the bundled `usr/bin`), `Warnings: none`, and `AppRun -ssl.certificates 2 -dump https://deb.debian.org/debian/` loaded the page.
+* **Docs & Tests:** `README.md` (recipe count), `manual.md` (version, icons, `convert`, native sets, test list), `CHANGELOG.md`, this file. Added 8 tests (395 total) in `tests/test_v111.py` and `tests/test_appdir.py`.

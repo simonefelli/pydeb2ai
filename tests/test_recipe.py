@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 82)
+        self.assertEqual(len(ymls), 83)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -576,8 +576,9 @@ class TestVerifiedNativeRecipesV1050(unittest.TestCase):
         from pathlib import Path
         return Path(__file__).resolve().parent.parent / "verified_yml" / name
 
-    # Native recipes added later for one suite only (v1.0.56: Dia, asked for trixie).
-    EXTRA = {"trixy_on_trixy": {"Dia"}, "forky_on_forky": set()}
+    # Native recipes added later for one suite only (v1.0.56: Dia, asked for trixie;
+    # v1.1.1: Links2, built by the user on trixie).
+    EXTRA = {"trixy_on_trixy": {"Dia", "Links2"}, "forky_on_forky": set()}
 
     def test_both_directories_hold_the_same_apps(self):
         for sub in ("trixy_on_trixy", "forky_on_forky"):

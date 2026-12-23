@@ -801,6 +801,34 @@ def ensure_diricon(appdir: Path, desktop: Path) -> None:
     if best_png is not None:
         shutil.copy2(best_png, appdir / f"{icon_name}.png")
         log.info("Selected .DirIcon PNG: %s -> %s.png", best_png.relative_to(appdir), icon_name)
+        return
+
+    # v1.1.1 (Links2): some older packages ship only an XPM, usually in usr/share/pixmaps.
+    # appimagetool accepts `<Icon>.xpm` at the AppDir root, so copy it as the last resort;
+    # before, the build stopped with "links2{.png,.svg,.xpm} defined in desktop file but
+    # not found".
+    for sr in search_roots:
+        if not sr.is_dir():
+            continue
+        xpms = sorted((p for p in sr.rglob("*")
+                       if p.is_file() and p.name.lower() == f"{icon_name}.xpm".lower()),
+                      key=lambda p: _natural_sort_key(str(p)))
+        if xpms:
+            # A PNG .DirIcon suits file-manager thumbnailers better; keep the XPM when
+            # ImageMagick is missing or cannot read it.
+            out_png = appdir / f"{icon_name}.png"
+            if shutil.which("convert"):
+                subprocess.run(["convert", str(xpms[0]), str(out_png)], capture_output=True, check=False)
+                if out_png.is_file():
+                    log.info("Converted XPM icon to PNG (convert): %s -> %s", xpms[0].relative_to(appdir), out_png.name)
+                    return
+            shutil.copy2(xpms[0], appdir / f"{icon_name}.xpm")
+            log.info("Selected .DirIcon XPM: %s -> %s.xpm", xpms[0].relative_to(appdir), icon_name)
+            return
+
+    log.warning("No icon named %s (.png, .svg or .xpm) in the AppDir: appimagetool stops unless "
+                "post_script: puts one at the AppDir root; add the package that ships it or copy "
+                "one there in script:", icon_name)
 
 
 def compile_schemas_and_mime(appdir: Path) -> None:
@@ -1590,6 +1618,46 @@ def link_kf_kioexec(appdir: Path) -> List[str]:
         log.info("KIO: linked %s into %s (KIO starts it from the app's own directory)",
                  target.relative_to(root).as_posix(), ", ".join(str(Path(l).parent) for l in linked))
     return linked
+
+
+# What Debian's `openssl` package puts in /usr/lib/ssl (OpenSSL's OPENSSLDIR): links into
+# the host's /etc/ssl, so the system's CA store and configuration are used.
+_OPENSSL_DIR_LINKS = (
+    ("certs", "/etc/ssl/certs"),
+    ("cert.pem", "/etc/ssl/certs/ca-certificates.crt"),
+    ("openssl.cnf", "/etc/ssl/openssl.cnf"),
+    ("private", "/etc/ssl/private"),
+)
+
+
+def link_openssl_dir(appdir: Path) -> List[str]:
+    """Give a bundled OpenSSL the host's CA store; return the links made (v1.1.1).
+
+    libcrypto finds certificates in its compiled-in OPENSSLDIR, `/usr/lib/ssl`, which
+    after `binpatch` is `././lib/ssl`, so `usr/lib/ssl` inside the AppDir. Debian's
+    `openssl` package fills that directory with links to `/etc/ssl`, but `libssl3t64`
+    alone does not depend on it: the Links2 AppImage had no `usr/lib/ssl` and asked
+    "doesn't have a valid certificate" for every HTTPS site. Missing links are added
+    whenever a libcrypto is bundled; entries that exist are left alone.
+    """
+    usr_lib = appdir / "usr/lib"
+    if not usr_lib.is_dir():
+        return []
+    if not any(p.name.startswith("libcrypto.so.") for p in usr_lib.rglob("libcrypto.so.*")):
+        return []
+    ssl_dir = usr_lib / "ssl"
+    ssl_dir.mkdir(exist_ok=True)
+    made: List[str] = []
+    for name, target in _OPENSSL_DIR_LINKS:
+        link = ssl_dir / name
+        if link.exists() or link.is_symlink():
+            continue
+        link.symlink_to(target)
+        made.append(f"usr/lib/ssl/{name}")
+    if made:
+        log.info("OpenSSL: linked %s to the host's /etc/ssl (CA certificates and openssl.cnf)",
+                 ", ".join(Path(m).name for m in made))
+    return made
 
 
 # A /usr path in a binary: /usr/<well-known dir>, optionally one more path component, and no

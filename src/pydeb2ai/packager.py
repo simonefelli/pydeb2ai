@@ -195,12 +195,35 @@ def _versioned_label(
     return f"{version}.glibc{glibc_ver}"
 
 
+# How many of the tool's last output lines a failure shows on the console (v1.1.1).
+_TOOL_FAILURE_TAIL = 6
+
+
 def _raise_tool_failure(tag: str, rc: int, raw_output: str) -> None:
-    """Log the full (unfiltered) packaging tool output at ERROR level and raise."""
-    for line in raw_output.replace("\r\n", "\n").splitlines():
-        if line.strip():
-            log.error("[%s] %s", tag, line.rstrip())
-    raise RuntimeError(f"{tag} failed with exit code {rc}")
+    """Log the packaging tool's output and raise with its last lines in the message.
+
+    The full, unfiltered output goes to the debug log. Only the last lines (where
+    appimagetool and uruntime say what went wrong) are ERROR lines: before v1.1.1 every
+    line was, so the Links2 failure showed 153 "warnings" (one per architecture-check
+    line) and the recap's first eight lines said nothing about the missing icon.
+    """
+    lines = [line.rstrip() for line in raw_output.replace("\r\n", "\n").splitlines() if line.strip()]
+    for line in lines:
+        log.debug("[%s] %s", tag, line)
+    tail = lines[-_TOOL_FAILURE_TAIL:]
+    if len(lines) > len(tail):
+        log.error("[%s] last %d of %d output lines (all of them are in the debug log):",
+                  tag, len(tail), len(lines))
+    for line in tail:
+        log.error("[%s] %s", tag, line)
+    reason = f": {tail[-1]}" if tail else ""
+    for line in reversed(tail):
+        # appimagetool ends with advice ("For example, you could put ..."); name the error.
+        low = line.lower()
+        if any(word in low for word in ("not found", "error", "failed", "cannot", "missing")):
+            reason = f": {line}"
+            break
+    raise RuntimeError(f"{tag} failed with exit code {rc}{reason}")
 
 
 def _log_tool_output(tag: str, raw_output: str) -> None:

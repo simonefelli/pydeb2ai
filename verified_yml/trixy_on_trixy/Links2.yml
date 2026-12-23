@@ -1,0 +1,17 @@
+# Links 2 (graphics mode through xlinks2, text mode with `AppRun -dump URL` or in a terminal).
+# From a plain `--draft links2`; v1.1.1 made its XPM-only icon and HTTPS certificates work. The window class is
+# the one the smoke test saw.
+app: links2
+binpatch: true
+prune_docs: true
+startup_wm_class: Links
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - links2

@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.1.0`  
+**Version:** `1.1.1`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -43,7 +43,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.1.0.zip -d pydeb2ai
+unzip pydeb2ai-v1.1.1.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -64,7 +64,7 @@ The launcher script `./pydeb2ai` is executable (`0755`) and automatically adds `
 ### Optional Host Tools
 | Tool | Debian Package | Purpose |
 | :--- | :--- | :--- |
-| `convert` | `imagemagick` | Converts SVG icons to 256×256 PNG for `.DirIcon` fallback |
+| `convert` | `imagemagick` | Converts SVG icons to 256×256 PNG (and, since v1.1.1, XPM-only icons to PNG) for `.DirIcon` fallback |
 | `glib-compile-schemas` | `libglib2.0-bin` | Compiles bundled GSettings XML schemas |
 | `update-mime-database` | `shared-mime-info` | Compiles bundled MIME databases |
 | `gdk-pixbuf-query-loaders` | `libgdk-pixbuf2.0-bin` | Generates `loaders.cache` for native (non-`bundle_libc`) builds |
@@ -116,7 +116,7 @@ The exit code is 1 when any build failed. With several recipes `-o` must be a di
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.1.0` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.1.1` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -271,7 +271,7 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
    * Applies optional `binpatch` / `union`.
    * **Host check, libraries (v1.0.48):** decides which `data/excludelist` libraries to keep: those from packages the host check bundled, and those whose host copy is missing or lacks symbols or symbol versions bundled files use.
    * Strips blacklisted system libraries (`data/excludelist`), honoring `bundle_libc`, `include_libs` and the host check, and removes `usr/include`, `usr/lib/cmake`, `usr/lib/pkgconfig`, and `*.la`.
-10. **Icon Finalization & `post_script:`:** Strips icon extensions in `.desktop`, ensures `.DirIcon` PNG (highest-res PNG or 256×256 SVG conversion), runs `post_script:`, and normalizes permissions (`chmod -R a+rX`). It also clears setuid/setgid bits: AppImages are mounted `nosuid`, so the bits never apply, and appimagetool warns about each such file (e.g. PAM's `usr/sbin/unix_chkpwd`, pulled in through polkit).
+10. **Icon Finalization & `post_script:`:** Strips icon extensions in `.desktop`, ensures `.DirIcon` PNG (highest-res PNG or 256×256 SVG conversion; since v1.1.1 an XPM-only icon such as Links2's `usr/share/pixmaps/links2.xpm` is converted to PNG with `convert`, or copied as `<Icon>.xpm`, and a WARNING names an icon that is not in the AppDir at all), runs `post_script:`, and normalizes permissions (`chmod -R a+rX`). It also clears setuid/setgid bits: AppImages are mounted `nosuid`, so the bits never apply, and appimagetool warns about each such file (e.g. PAM's `usr/sbin/unix_chkpwd`, pulled in through polkit).
 11. **Type 2 Packaging:** Scans ELF binaries for highest `GLIBC_2.x` symbol, invokes cached `appimagetool`, and moves the final `.AppImage` (and any `.zsync`) to the resolved output target.
 12. **Smoke Test (v1.0.55):** starts the AppDir's `AppRun` under `Xvfb` for 10 seconds and logs what went wrong (see [Smoke Test After Each Build](#smoke-test-after-each-build-v1055)). It runs after packaging, so nothing the app writes can end up in the AppImage, and it never fails the build.
 
@@ -322,7 +322,7 @@ Once your host itself is upgraded to **stable Debian Forky**, the host already p
 3. Run `./pydeb2ai --dry-run YourRecipe.yml` to verify zero unresolved packages, then rebuild and test launch.
 4. Keep `bundle_libc: true` only if you still plan to copy and run that AppImage on older hosts (such as Debian Trixie or Bookworm).
 
-**Native recipe sets (v1.0.50):** `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes (no `bundle_libc`; the trixie set also has Dia since v1.0.56), for building and running on trixie and on forky. The forky set was made from the trixie set and the earlier Forky-on-Trixie recipes with this checklist; what forky itself changed:
+**Native recipe sets (v1.0.50):** `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes (no `bundle_libc`; the trixie set also has Dia since v1.0.56 and Links2 since v1.1.1), for building and running on trixie and on forky. The forky set was made from the trixie set and the earlier Forky-on-Trixie recipes with this checklist; what forky itself changed:
 * **Qt6 instead of Qt5:** forky's VLC (3.0.24-6) and QDirStat (2.0) are Qt6 builds, so their recipes point `QT_PLUGIN_PATH` at `qt6/plugins` and bundle `qt6-svg-plugins` and `qt6-image-formats-plugins` (with the Qt5 path VLC stops with "Could not find the Qt platform plugin xcb").
 * **Packages missing from forky:** HexChat is gone from Debian testing and unstable, and XSane is in unstable only. Their forky recipes add the trixie suite as a fallback source: pydeb2ai takes the highest version, so everything forky has still comes from forky.
 * **QGIS** comes from Debian forky itself (3.44); the trixie recipe keeps the qgis.org LTR repository.
@@ -681,7 +681,7 @@ Host side: OpenGL/Vulkan drivers and `libjack.so.0` come from the host. Ubuntu s
 
 ### Build Report Lines (v1.0.42)
 * **Python modules not bundled.** When the AppDir has a Python, the build scans the app's own `.py` files (not the Python library dirs) and checks each imported module against the bundled `usr/lib/python3.X`, `lib-dynload` and `usr/lib/python3/dist-packages`. A module imported at the top of a file that a `python3-*` package in the APT index provides is a WARNING naming that package (`add to packages: python3-pyparsing (pyparsing, imported by usr/share/inkscape/extensions/hpgl_parser.py)`). Optional imports (inside a function or `try:`) and modules no package provides (Inkscape's `scribus`) are INFO lines. Modules an app builds into its own executable (Blender's `bl_math`, `mathutils`) are recognised from the program's strings and left out.
-* **Symlinks out of the AppImage.** Links with an absolute target resolve on the host at run time; they are listed as one INFO line (`usr/lib/ssl/certs -> /etc/ssl/certs` is intended). `usr/lib/python3.X/sitecustomize.py`, which Debian/Ubuntu link to `/etc/python3.X/sitecustomize.py` (Ubuntu's crash-report hook), is removed during the build, because the host has no such file or one for another Python.
+* **Symlinks out of the AppImage.** Links with an absolute target resolve on the host at run time; they are listed as one INFO line (`usr/lib/ssl/certs -> /etc/ssl/certs` is intended). Since v1.1.1 a bundled `libcrypto` always gets these `usr/lib/ssl` links (`certs`, `cert.pem`, `openssl.cnf`, `private`), as Debian's `openssl` package makes them: after `binpatch` OpenSSL looks for the CA store there, and without them every HTTPS site was "not valid" (Links2). `usr/lib/python3.X/sitecustomize.py`, which Debian/Ubuntu link to `/etc/python3.X/sitecustomize.py` (Ubuntu's crash-report hook), is removed during the build, because the host has no such file or one for another Python.
 * **Compiled-in `/usr` paths (v1.0.59).** Every bundled ELF file is searched for `/usr/lib/...`, `/usr/libexec/...` and `/usr/share/...` strings naming a directory the AppDir also has. Such a file reads the host's copy at run time, never the bundled one. Directories that no AppRun variable covers are reported as INFO lines, split by what the building host has: those it lacks are listed one per line with the files naming them (the feature finds nothing there, e.g. `/usr/lib/x86_64-linux-gnu/graphviz: libgvc.so.7.0.6` for GIMP in a minimal container), the rest share one line (`the host's copy is used: /usr/share/locale, ...`). Directories AppRun, `qt.conf`, `XDG_DATA_DIRS` or the host already handle (GStreamer, gdk-pixbuf, typelibs, GIO modules, icons, MIME, time zones, systemd/udev) are left out, and files fixed by `binpatch_files:` no longer match. `binpatch_files:` or an `env:` variable can point a listed file at the bundle. This replaces the planned `/usr/share/locale` report. Since v1.0.60 the search also reads UTF-16 strings, which is how Qt's `QStringLiteral` stores paths (`libqca-qt6`'s `/usr/lib/<triplet>/qca-qt6`, KF6 Purpose's helper dir), and `/usr/lib/<triplet>/libexec` is left out when only KDE Frameworks files name it (see KDE helpers in [Automatic Shims](#7-automatic-shims--appdir-polish)). The named-helper search of `auto_wrap_bins` reads UTF-16 names too.
 * **`gst-ptp-helper`** is reported as an INFO line, not a WARNING: GStreamer only starts it for PTP network clocks.
 * **Inspect the build log:** Every run creates `./pydeb2ai-<recipe>-<timestamp>.log` with full `DEBUG` output, including the exact recipe, every resolved/cached `.deb`, every pruned library, and full Python tracebacks on failure.
@@ -762,4 +762,5 @@ All tests use Python's built-in `unittest` module and verify:
 * The smoke test after each build: loader errors and softer lines in the app's output, host libraries split by soname into expected ones (drivers and what they need, NSS, the exclude lists) and gaps, plug-in dirs as INFO, the private environment, the `smoke_test:` key, `--no-smoke-test` and the skip reasons, and real runs under `Xvfb` (still running, early quit with a loader error, a signal, the throw-away `HOME`, a helper that left the session) and the VLC recipes bundling `libv4l-0t64` (v1.0.55, `tests/test_v1055.py`); the pipeline passes the packaged AppImage to it (`tests/test_pipeline.py`)
 * Host programs the app opens get the host's environment back: the AppRun save snippet in every generated mode, `host-run`, the `xdg-open` and `gio-launch-desktop` helpers run against a small AppDir, `PYDEB2AI_KEEP_ENV`, a second AppRun keeping the first saved values, the `restore_host_env:` key; pinned tool downloads with SHA256 checks of cached and downloaded files (v1.0.52, `tests/test_v1052.py`)
 * The version number agrees in `src/pydeb2ai/__init__.py`, this manual, `ai_log.md` and `CHANGELOG.md` (v1.1.0, `tests/test_v110.py`)
+* An XPM-only icon becomes `.DirIcon`, a missing icon is a WARNING, a bundled libcrypto gets `usr/lib/ssl` links to the host's `/etc/ssl`, a failing `appimagetool`/`uruntime` shows only its last 6 output lines as errors (all in the debug log) and names the cause in the `FAILED` line, and the Links2 recipe (v1.1.1, `tests/test_v111.py`, `tests/test_appdir.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes
