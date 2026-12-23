@@ -121,9 +121,11 @@ class TestDrafter(unittest.TestCase):
         self.assertNotIn("libstdc++6", parsed.ingredients.include_debs)
         self.assertNotIn("libstdc++.so.6", parsed.ingredients.include_libs)
         self.assertTrue(any("host check" in n for n in result.notes))
-        self.assertIn("mesa-libgallium", parsed.ingredients.exclude)
-        self.assertIn("gnupg", parsed.ingredients.exclude)
-        self.assertIn("procps", parsed.ingredients.exclude)
+        # v1.0.53: data/excludedeblist covers Mesa, GnuPG and procps, so the draft no
+        # longer repeats them in exclude:.
+        self.assertNotIn("mesa-libgallium", parsed.ingredients.exclude)
+        self.assertNotIn("gnupg", parsed.ingredients.exclude)
+        self.assertNotIn("procps", parsed.ingredients.exclude)
 
     def test_draft_qt6_webengine_and_native_mode(self):
         idx = AptIndex()

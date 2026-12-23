@@ -28,18 +28,3 @@ ingredients:
   packages:
     - darktable
     - librsvg2-common
-  exclude:
-    - mesa-libgallium
-    - libegl-mesa0
-    - libglx-mesa0
-    - gnupg
-    - gnupg-l10n
-    - gpg
-    - gpg-agent
-    - gpgconf
-    - gpgsm
-    - dirmngr
-    - pinentry-curses
-    - procps
-    - systemd
-    - dbus-user-session

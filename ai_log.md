@@ -8,25 +8,26 @@
 
 ## Current State (v1.0.54, 2026-12-23)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 79 verified recipes, 229 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 79 verified recipes, 254 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing, dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
 * **`recipe.py`:** stdlib YAML subset parser with line numbers (mappings, lists, flow lists, block scalars, raw bash in `script:`), strict key validation and the `Recipe`/`Ingredients` dataclasses.
 * **`debver.py`:** Debian Policy §5.6.12 version comparison (epochs, `~`).
 * **`apt.py`:** `Packages` index download/parsing (`.xz` > `.gz` > plain, flat repos, PPAs over HTTPS), local `.deb` indexing, the recursive resolver (`Pre-Depends`/`Depends`, `Provides`, `|` alternatives, exclude lists, `pretend:`), SHA256-checked atomic downloads, GitHub release assets, and the stop on unreachable sources (v1.0.46).
-* **`hostcheck.py`:** the host check (v1.0.48): versioned relations against `/var/lib/dpkg/status` in the APT phase, and an ELF symbol/symbol-version comparison of excluded libraries with the host's copies in the prune phase.
+* **`hostcheck.py`:** the host check (v1.0.48): versioned relations against `/var/lib/dpkg/status` in the APT phase (since v1.0.53 also keeping source families whole across an upstream version gap), and an ELF symbol/symbol-version comparison of excluded libraries with the host's copies in the prune phase.
 * **`appdir.py`:** `.deb` extraction (`dpkg-deb`, or `ar` + `tar`), icons and `.DirIcon`, `.desktop` repair and validation, GLib schema/MIME/gdk-pixbuf caches, every ld-linux shim (python3, QtWebEngine, glycin `bwrap`, gst-plugin-scanner, `wrap_bins:` with globs, auto-wrapped helpers), `loader_in_bin`, WebKitGTK relocation, `binpatch`/`binpatch_files`, `prune_docs`, excludelist pruning, permission clean-up, and the GTK 4.20+/MLT/GStreamer AppRun defaults.
-* **`apprun.py`:** AppRun generators (bundle_libc loader-aware, legacy `union:`, native script, upstream binary), the bundled library search path and the shim template, private library dir detection.
+* **`apprun.py`:** AppRun generators (bundle_libc loader-aware, legacy `union:`, native script, upstream binary), the bundled library search path and the shim template, private library dir detection, and the host-environment helpers (v1.0.52: AppRun saves the host's values, `usr/lib/pydeb2ai/host-run`, `gio-launch-desktop` and the `usr/bin/xdg-open` shim put them back for host programs).
 * **`report.py`:** read-only build reports: a small ELF reader (`PT_INTERP`, `DT_NEEDED`), libraries the host must provide, unwrapped helpers, Python modules the app imports but the bundle lacks, symlinks leaving the AppImage, largest packages.
 * **`drafter.py`:** `--draft PKG`: target/host suite detection, toolkit heuristics, inspection of the app's own and same-source packages (hardcoded `/usr` paths, `dlopen()` names, helpers, QML and Python imports, `/proc/self/exe`), producing a recipe that is parsed by the real loader before it is written.
 * **`packager.py`:** version detection, the `.glibcX.Y` label, `appimagetool` (SquashFS) or `uruntime` (DwarFS) packaging with a live progress bar, output placement.
-* **`data/excludedeblist`, `data/excludelist`:** packages and libraries left to the host (`#` comments allowed).
+* **`tools.py`:** pinned releases and SHA256s of `appimagetool` (1.9.1), `uruntime` (v0.8.5) and the upstream `AppRun`, checked on download and on every cached use (v1.0.52).
+* **`data/excludedeblist`, `data/excludelist`:** packages and libraries left to the host (`#` comments allowed), reviewed against trixie, forky and resolute in v1.0.53. The categories the code needs (glibc, graphics drivers, `--draft`'s Mesa and GnuPG sets) are still hard-coded in `apt.py`, `hostcheck.py`, `appdir.py` and `drafter.py`.
 
 ### Build pipeline (`cli.run_build()`)
 1. **APT:** recipe validation; GitHub releases, `ingredients.script`, `ingredients.debs`; exclude lists; index local `.deb`s and APT sources; resolve, download and SHA256-check; package half of the host check. `--dry-run` stops here.
 2. **Extract:** `ingredients.post_script`, then exactly this build's `.deb`s into a fresh `<app>/<app>.AppDir`.
-3. **Prepare:** icons, lib-dir flattening, WebKitGTK relocation, AppRun (recipe `env:` over automatic defaults), `.desktop`/`qt.conf`, `prune_docs`/`binpatch_files`, `script:`, desktop validation, caches, shims, `loader_in_bin`, version detection, `binpatch`/`union`, library half of the host check and excludelist pruning, `.DirIcon`, `post_script:`, permissions, build reports.
+3. **Prepare:** icons, lib-dir flattening, WebKitGTK relocation, AppRun (recipe `env:` over automatic defaults), `.desktop`/`qt.conf`, `prune_docs`/`binpatch_files`, `script:`, desktop validation, caches, shims, `loader_in_bin`, host-environment helpers, version detection, `binpatch`/`union`, library half of the host check and excludelist pruning, `.DirIcon`, `post_script:`, permissions, build reports.
 4. **Package:** `appimagetool` or `uruntime` into `./out/` or the `-o`/`output:` target, then the timing summary and warning recap.
 
 ### Verified recipes (`verified_yml/`, 79)
@@ -36,14 +37,17 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 79 verified recipes, 229 `unitte
 ### Known caveats
 * `union: true` (legacy `libunionpreload.so`) does not intercept the `openat`-style calls of glibc 2.41 / GLib 2.84; prefer a direct AppRun with path relocation.
 * Host daemons and permissions (`ipp-usb`, SANE udev rules, `/dev/fuse`) stay the host's job; graphics drivers, JACK and PipeWire client libraries always come from the host.
-* APT index signatures (`InRelease`) are not verified; `.deb` files are checked against the index's SHA256 only.
+* APT index signatures (`InRelease`) are not verified; `.deb` files are checked against the index's SHA256 only. `appimagetool` still downloads the AppImage runtime from the moving "continuous" release.
+* Host programs that the app starts directly (KDE's KIO on Plasma, plain `fork`+`exec`) still inherit AppRun's environment; only `xdg-open` and GLib `.desktop` launches restore the host's (v1.0.52). Minimal native recipes using the upstream AppRun binary get no restore at all.
 * The host-library report guesses package names from sonames (`libjack.so.0` shows `libjack0`, Debian desktops usually have `libjack-jackd2-0`).
 * gjs prepends its compiled-in typelib path, so on a host with a different gjs installed the host's `GjsPrivate` typelib wins.
 * A plain `--draft gimp` still needs `GEGL_PATH`, `BABL_PATH` and `GIMP3_SYSCONFDIR` by hand.
 * Not rechecked since v1.0.46/v1.0.50 on a real trixie host (on hold by the user's choice): the trixie QGIS, Pdfbooklet, Weasis and Zoom recipes. Pdfbooklet, Weasis and Zoom need the user's local `.deb` files.
 
 ### Not started
+* Optional `[section]` headers in the exclude lists so the code reads those categories from the files (set D of the 2026-12-23 exclude-list review, chosen for a later release).
 * Parallel `.deb` downloads (item 4 of the v1.0.45 improvement study).
+* From the Anylinux-AppImages study (2026-12-23): a post-build smoke test under `xvfb-run` with an `LD_DEBUG=libs` report of libraries loaded from the host; a `StartupWMClass=` check; a build-report line for binaries hard-coding `/usr/share/locale`.
 
 ---
 
@@ -637,9 +641,31 @@ Commented source and an up-to-date change log (no behaviour change).
 
 ---
 
+## v1.0.52 (2026-12-23)
+Host programs get the host's environment back; pinned, checked tool downloads. Both ideas come from the study of [Anylinux-AppImages](https://github.com/pkgforge-dev/Anylinux-AppImages).
+* **Host environment:** AppRun points `PYTHONHOME`, `GCONV_PATH`, `GDK_PIXBUF_MODULE_FILE`, `GSETTINGS_SCHEMA_DIR`, `GI_TYPELIB_PATH`, plugin paths, `env:` values (and `LD_LIBRARY_PATH` in native mode) at the AppDir, and every host program the app opened inherited them. Anylinux fixes this with a preload library (`anylinux.so`, which hooks `execve`); pydeb2ai stays stdlib/`sh` only: every generated AppRun (bundle_libc, native, union) first saves the host's value of each variable it may change (`PYDEB2AI_HOST_<NAME>`, names in `PYDEB2AI_HOST_ENV_VARS`, values saved by an earlier AppRun kept). New `usr/lib/pydeb2ai/host-run` puts them back (unsetting the ones the host did not have) and execs a program; `usr/bin/xdg-open` runs the host's `xdg-open` through it (a bundled one becomes `xdg-open.bundled`, used only when the host has none); `usr/lib/pydeb2ai/gio-launch-desktop`, set as `GIO_LAUNCH_DESKTOP`, does it for GLib `.desktop` launches of programs outside the AppDir. Opt-outs: `restore_host_env: false` (recipe), `PYDEB2AI_KEEP_ENV=1` (run time).
+* **Pinned tools:** new `tools.py`. `appimagetool` 1.9.1, `uruntime` v0.8.5 (builder and lite header) and AppImageKit's last `AppRun` binaries, for x86_64 and aarch64, come from fixed release URLs with SHA256s in the source. The cached copy (named after the release) is checked before every use and downloaded again when damaged; a wrong download stops the build. Before: "continuous"/"latest" URLs, no check, first cached copy used forever. Tools on `PATH` or in the working directory are still used unchecked.
+* **Checked:** in a `debian:trixie` container, the forky Pdfarranger recipe (`bundle_libc`, Python 3.14) built with the pinned `appimagetool` and, with `--dwarfs`, the pinned `uruntime`; both AppImages start under Xvfb. From inside the AppDir, bundled Python + bundled GLib opened a file with `xdg-open` and launched a host `.desktop` app with `Gio.DesktopAppInfo.launch_uris()`; the host program ran the host's Python 3.13. Before (same AppDir, `PYDEB2AI_KEEP_ENV=1`) both host programs got `PYTHONHOME`, `GCONV_PATH`, `GDK_PIXBUF_MODULE_FILE` and AppDir-first `PATH`, and the host Python stopped with "Failed to import encodings module"; now both see the host's `PATH` and none of the AppImage's variables.
+* **Docs & Tests:** `README.md`, `manual.md` (new sections, `restore_host_env`, `PYDEB2AI_KEEP_ENV`, test list), `examples/example.yml`. Added 17 tests (244 total) in `tests/test_v1052.py`; three older tests now mock the pinned downloads instead of fetching real files.
+
+---
+
+## v1.0.53 (2026-12-23)
+Exclude lists reviewed for the t64-era suites; the host check keeps source families whole; `bundle_libc` keeps all of glibc.
+* **Review:** both lists were checked against the trixie, forky, resolute and noble `Packages` indexes and trixie's `Contents`, and against dry runs of 71 verified recipes. `data/excludelist` was still byte-for-byte pkg2appimage's list; 15 of the 59 names in `data/excludedeblist` matched nothing in trixie, forky or resolute, because the resolver excludes by exact name and t64-era dependencies name the new packages (`libasound2t64`, `libgtk-3-0t64`); the old names survive only as `Provides`, which the resolver never reaches.
+* **`data/excludedeblist`:** removed `gksu`, `kde-runtime`, `libpango1.0-0`, `libegl1-mesa`, `libgl1-mesa`, `libgl1-mesa-glx`, `libwayland-egl1-mesa`; renamed `libgcc1` -> `libgcc-s1`, `libasound2` -> `libasound2t64`, `mime-support` -> `media-types`; dropped `libgtk-3-0`, `libgtk2.0-0`, `libatk1.0-0`, `libgdk-pixbuf2.0-0` (GTK, ATK and gdk-pixbuf have been bundled by every verified GTK recipe since the names stopped matching; renaming would have switched them all to the host's). Added the excludes `--draft` wrote into every recipe (`mesa-libgallium`, `libegl-mesa0`, `libglx-mesa0` in 78 recipes, the GnuPG tools in 50, `procps` in 57), the glvnd packages (`libegl1`, `libglx0`, `libgles2`, `libopengl0`, `libglvnd0`) and `mesa-vulkan-drivers`, `libpam-systemd`, `libc-bin`. Entries are grouped by kind with a header that explains exact-name matching and the host check.
+* **`data/excludelist`:** `libGLESv2.so.2`, `libGLESv1_CM.so.1` added (glvnd dispatchers that must match the host's `libGLdispatch.so.0`; 11 recipes bundled them) and made host-only in the host check; `libc_malloc_debug.so.0` added, `libcidn.so.1` (gone from glibc) and the second `libgpg-error.so.0` removed; header and glibc/Mesa/Pango comments updated.
+* **`--draft`:** no longer writes `exclude:` entries the global list already makes. Existing recipes keep theirs (harmless).
+* **Host check, split families:** it skipped every `=` pin, but the exclude lists split source families: bundled `libpangoxft-1.0-0`/`gir1.2-pango-1.0` 1.57 ran against the host's `libpango-1.0-0` 1.56 in the resolute Inkscape and GIMP builds, and `libcairo-gobject2` was bundled against the host's `libcairo2` in 37 recipes. Now an exact pin on an excluded package whose host copy is another upstream release (or missing) bundles it, and the excluded packages of a source the check already bundled follow it on the same condition (checked again in every pass). Another Debian revision of the same upstream version is accepted. A first version that let any bundled sibling start a family also pulled in `libxcb1` (from `libxcb-render0`) and `libstdc++6` (from `libatomic1`), so only exact pins and packages the check bundled itself start one.
+* **`bundle_libc`:** `LIBC_LIB_PATTERNS` now keeps `libmvec`, `libanl`, `libBrokenLocale`, `libthread_db` and `libc_malloc_debug` too, so a bundled glibc is never mixed with the host's `libmvec`.
+* **Checked:** dry runs of the 71 verified recipes the sandbox can reach all resolve, with 145 fewer packages in total. In a `debian:trixie` container with the excludedeblist packages installed as the host, the resolute OBS Studio and Inkscape recipes and the native trixie gThumb recipe built with no warnings and opened their main windows under Xvfb as a normal user (OBS initialised OpenGL through the host's Mesa; it needs the host's JACK and PipeWire client libraries, as before). The Inkscape build now bundles Pango 1.57 (`an exact pin (= 1.57.0-1ubuntu0.1)`) instead of mixing it with trixie's 1.56.3.
+* **Docs & Tests:** `manual.md` (Editing the Lists, host check, `bundle_libc`, test list). Added 8 tests (252 total) in `tests/test_v1053.py`; the v1.0.48 pin test now uses a host with the same upstream cairo, and the draft test expects no Mesa/GnuPG/procps excludes.
+
+---
+
 ## v1.0.54 (2026-12-23)
 darktable from a plain `--draft`, and a draft fix it showed.
 * **`--draft`:** the host's time zone data (`/usr/share/zoneinfo`, `/usr/lib/zoneinfo`) no longer counts as a hardcoded `/usr` path for `binpatch_files:`. darktable 5.4.1's geotagging module reads `/usr/share/zoneinfo/zone.tab` for its time zone list; the bundle has no tzdata, so the patched module (`././share/zoneinfo/...`) found nothing. The strings sit in 16-byte `.rodata` constants, so the scan sees overlapping fragments (`/usr/share/zoneineinfo`, `/usr/lib/zoneinf`); the filter matches the `zonei` prefix.
-* **New `verified_yml/resolute_on_trixy/Darktable-resolute.yml`:** darktable 5.4.1 from Ubuntu 26.04, the `--draft` output with no hand edits (`loader_in_bin`, `binpatch_files` for `libdarktable.so` and `darktable-rs-identify`, helpers auto-wrapped). 190 MB.
-* **Checked:** built in a `debian:trixie` container with a desktop library set (host check bundled only `libgpg-error0`, no warnings). As a normal user under Xvfb: the GUI opens a JPEG in the darkroom, the lighttable opens, `darktable-cli` exports a PNG, the bundled lensfun database is loaded (strace), and geotagging reads the host's `zone.tab` (strace; before the fix it looked inside the AppDir). Not checked: RAW files (no sample reachable), OpenCL on a real GPU.
-* **Docs & Tests:** `README.md`, `manual.md` (darktable recipe, draft note, test list). Added 2 tests (229 total).
+* **New `verified_yml/resolute_on_trixy/Darktable-resolute.yml`:** darktable 5.4.1 from Ubuntu 26.04, the v1.0.54 `--draft` output with no hand edits (`loader_in_bin`, `binpatch_files` for `libdarktable.so` and `darktable-rs-identify`, helpers auto-wrapped).
+* **Checked:** built with v1.0.54 in a `debian:trixie` container with a desktop library set (no warnings). As a normal user under Xvfb: the GUI opens a JPEG in the darkroom, the lighttable opens, `darktable-cli` exports a PNG, the bundled lensfun database is loaded (strace), and geotagging reads the host's `zone.tab` (strace; before the fix it looked inside the AppDir). Not checked: RAW files (no sample reachable), OpenCL on a real GPU.
+* **Docs & Tests:** `README.md`, `manual.md` (darktable recipe, draft note, test list). Added 2 tests (254 total); the Mesa exclude test accepts a recipe that leaves all three to `data/excludedeblist` (plain drafts since v1.0.53 do).

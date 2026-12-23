@@ -21,10 +21,14 @@ from .debver import version_sort_key
 
 log = logging.getLogger("pydeb2ai.appdir")
 
-# glibc runtime libraries kept (not pruned by `excludelist`) under `bundle_libc: true`.
+# glibc runtime libraries kept (not pruned by `excludelist`) under `bundle_libc: true`:
+# every library libc6 ships (v1.0.53 adds libmvec, libanl, libBrokenLocale, libthread_db
+# and libc_malloc_debug), because parts of two glibc releases must not be mixed.
 LIBC_LIB_PATTERNS = re.compile(
     r"^(ld-linux.*|libc\.so\..*|libm\.so\..*|libdl\.so\..*|libpthread\.so\..*"
-    r"|librt\.so\..*|libresolv\.so\..*|libnss_.*\.so\..*|libutil\.so\..*)$"
+    r"|librt\.so\..*|libresolv\.so\..*|libnss_.*\.so\..*|libutil\.so\..*"
+    r"|libmvec\.so\..*|libanl\.so\..*|libBrokenLocale\.so\..*|libthread_db\.so\..*"
+    r"|libc_malloc_debug\.so\..*)$"
 )
 
 # Desktop Entry keys whose value is a ';'-separated list; the spec requires the trailing ';'
@@ -1486,7 +1490,7 @@ def delete_blacklisted(
         if bundle_libc and LIBC_LIB_PATTERNS.match(lib):
             continue
         if lib in keep:
-            # data/excludelist names libgpg-error.so.0 twice: log each kept library once.
+            # Log each kept library once, even if a list names it twice.
             if lib not in matched_keep:
                 log.info("Keeping excluded library (recipe override): %s", lib)
             matched_keep.add(lib)

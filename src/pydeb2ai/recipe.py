@@ -57,6 +57,7 @@ VALID_TOP_KEYS = {
     "wrap_bins",
     "auto_wrap_bins",
     "host_check",
+    "restore_host_env",
     "ingredients",
     "env",
     "script",
@@ -544,6 +545,8 @@ class Recipe:
     auto_wrap_bins: bool = True
     # Compare bundled packages' needs with the host's packages and libraries (v1.0.48).
     host_check: bool = True
+    # Give host programs the app opens (xdg-open, GLib launches) the host's environment (v1.0.52).
+    restore_host_env: bool = True
     ingredients: Ingredients = field(default_factory=Ingredients)
     env: Dict[str, str] = field(default_factory=dict)
     script: List[str] = field(default_factory=list)
@@ -673,6 +676,9 @@ def load_recipe_text(
         # These two default to on, so only an explicit 'false' turns them off.
         auto_wrap_bins=_parse_bool(data.get("auto_wrap_bins")) if "auto_wrap_bins" in data else True,
         host_check=_parse_bool(data.get("host_check")) if "host_check" in data else True,
+        restore_host_env=(
+            _parse_bool(data.get("restore_host_env")) if "restore_host_env" in data else True
+        ),
         ingredients=ingredients,
         env=env,
         script=_as_script_lines(data.get("script")),
