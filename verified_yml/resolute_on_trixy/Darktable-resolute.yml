@@ -1,0 +1,30 @@
+# darktable 5.4.1 from Ubuntu 26.04 "resolute", run on Debian trixie.
+# v1.0.54: this is the plain `pydeb2ai --draft darktable --dist resolute --host trixie`
+# output with no hand edits (only these header lines added). Checked in a debian:trixie
+# container: the GUI opens and edits a JPEG, darktable-cli exports, the bundled lensfun
+# database is found (darktable falls back to <datadir>/../lensfun), and geotagging reads
+# the host's /usr/share/zoneinfo/zone.tab (v1.0.54 no longer binpatches that module).
+# Lua and OpenCL come from the bundle; OpenCL GPU drivers (ICDs) come from the host.
+
+app: darktable
+bundle_libc: true
+# The app looks up its own executable (usr/lib/x86_64-linux-gnu/darktable/libdarktable.so),
+# so start it through a loader copy in usr/bin
+loader_in_bin: true
+prune_docs: true
+# Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)
+binpatch_files:
+  # has /usr/share/darktable
+  - usr/bin/darktable-rs-identify
+  # has /usr/share/darktable, /usr/share/iso-codes, /usr/share/locale
+  - usr/lib/x86_64-linux-gnu/darktable/libdarktable.so
+
+ingredients:
+  dist: resolute
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu resolute main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu resolute-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu resolute-security main restricted universe multiverse
+  packages:
+    - darktable
+    - librsvg2-common

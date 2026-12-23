@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 78)
+        self.assertEqual(len(ymls), 79)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -318,13 +318,22 @@ class TestVerifiedRecipesExcludeMesa(unittest.TestCase):
 
     def test_every_verified_recipe_excludes_mesa(self):
         from pathlib import Path
+        from pydeb2ai.apt import read_list_file
         # Bundling these replaces the host's Mesa/radeonsi drivers with mismatched copies.
+        # v1.0.54: since v1.0.53 --draft leaves out exclude: entries the global
+        # data/excludedeblist already makes, so a plain draft (Darktable-resolute) relies
+        # on the global list; either place counts.
         required = {"mesa-libgallium", "libegl-mesa0", "libglx-mesa0"}
-        verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
+        root = Path(__file__).resolve().parent.parent
+        global_excludes = set(read_list_file(root / "data/excludedeblist"))
+        self.assertEqual(required - global_excludes, set())
+        verified_dir = root / "verified_yml"
         missing = {}
         for yml in sorted(verified_dir.rglob("*.yml")):
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
-            gap = required - set(recipe.ingredients.exclude)
+            listed = required & set(recipe.ingredients.exclude)
+            # All three in the recipe, or none (left to the global list); never a partial set.
+            gap = required - listed if listed else set()
             if gap:
                 missing[yml.relative_to(verified_dir).as_posix()] = sorted(gap)
         self.assertEqual(missing, {})
@@ -514,6 +523,23 @@ class TestVerifiedBlenderResolute(unittest.TestCase):
         script = "\n".join(recipe.script)
         self.assertIn('hasattr(cls, "__annotate__")', script)
         self.assertIn('"cast_shadow"', script)
+
+
+class TestVerifiedDarktableResolute(unittest.TestCase):
+    """v1.0.54: Darktable-resolute is the plain --draft output, without the geotagging module."""
+
+    def test_recipe(self):
+        """The recipe keeps the draft's settings and leaves the host's zone.tab alone."""
+        from pathlib import Path
+        path = Path(__file__).resolve().parent.parent / "verified_yml/resolute_on_trixy/Darktable-resolute.yml"
+        recipe = load_recipe_text(path.read_text(encoding="utf-8"))
+        self.assertTrue(recipe.bundle_libc)
+        self.assertTrue(recipe.loader_in_bin)
+        self.assertEqual(recipe.ingredients.dist, "resolute")
+        self.assertIn("darktable", recipe.ingredients.packages)
+        self.assertIn("usr/lib/x86_64-linux-gnu/darktable/libdarktable.so", recipe.binpatch_files)
+        self.assertFalse(any("geotagging" in f for f in recipe.binpatch_files))
+        self.assertEqual(recipe.script, [])
 
 
 class TestVerifiedNativeRecipesV1050(unittest.TestCase):

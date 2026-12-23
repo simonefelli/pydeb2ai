@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.53`  
+**Version:** `1.0.54`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.53.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.54.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -96,7 +96,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.53` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.54` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -124,7 +124,7 @@ pydeb2ai [OPTIONS] RECIPE
 
 For Qt6 apps with a QML user interface (they depend on `libqt6qml6`), `--draft` sets `QML_IMPORT_PATH` to the bundled `usr/lib/<triplet>/qt6/qml`: Qt otherwise looks next to its executable, which is `ld-linux` under `bundle_libc`, and in its compiled-in `/usr` path (Kdenlive's splash and welcome screens failed with "plugin qtquickcontrols2plugin not found"). Every Qt6 app also gets `qt6-image-formats-plugins` (WebP, TIFF, ...: Kdenlive's splash is a WebP). KDE Frameworks apps (they depend on `libkf6iconthemes6`) get `plasma-integration` and `QT_QPA_PLATFORMTHEME: "kde"`: only the KDE platform theme recolours Breeze icons for the active colour scheme, and the host's platform theme cannot load under `bundle_libc`, so with a dark scheme the toolbar icons were dark on dark. The app's `Recommends:` that the draft does not add are listed under `packages:` as commented-out lines (`# - frei0r-plugins`), ready to uncomment. For KDE apps that use the Sonnet spell checker, `--draft` adds its backend plugins (`sonnet6-plugins` for KF6, `sonnet-plugins` for KF5), which apps only recommend; the dictionaries come from the host. Under `bundle_libc`, `--draft` also lists the ELF helper programs the app ships in `usr/libexec/` (except glycin loaders) under `wrap_bins:`. If the app links GStreamer directly but depends on no plugin packages, it adds the common playback set: `gstreamer1.0-plugins-base`, `-good`, `-libav`, `-gl`, `-pulseaudio`, plus `-gtk4` or `-gtk3` for the toolkit. It then notes this in the draft header.
 
-`--draft` also looks for libraries the app loads at runtime with `dlopen()`, which are never package dependencies. It collects the library names (`libmp3lame.so.0`, or `libavformat.so.%d` for "any major version") written as strings in the app's own binaries and modules, including the UTF-32 strings wxWidgets uses. It then adds the matching packages that are not already in the dependency tree and are not left to the host by the exclude lists. For Audacity this adds `libavformat62` (FFmpeg import/export) and notes it in the draft header. The `/usr/lib/debug/.dwz/...` debug link that Ubuntu and Debian binaries carry no longer counts as a hardcoded `/usr` path for `binpatch_files:`.
+`--draft` also looks for libraries the app loads at runtime with `dlopen()`, which are never package dependencies. It collects the library names (`libmp3lame.so.0`, or `libavformat.so.%d` for "any major version") written as strings in the app's own binaries and modules, including the UTF-32 strings wxWidgets uses. It then adds the matching packages that are not already in the dependency tree and are not left to the host by the exclude lists. For Audacity this adds `libavformat62` (FFmpeg import/export) and notes it in the draft header. The `/usr/lib/debug/.dwz/...` debug link that Ubuntu and Debian binaries carry no longer counts as a hardcoded `/usr` path for `binpatch_files:`, and neither does the host's time zone data (`/usr/share/zoneinfo`, `/usr/lib/zoneinfo`, since v1.0.54): the bundle has no tzdata, so relocating it would hide the host's.
 
 Since v1.0.39 `--draft` inspects the app's whole source package, not only the root `.deb`. It reads the `Source:` field and also downloads the sibling packages the draft bundles (dependencies or Recommends built from the same source, skipping `-dev`/`-doc` and architecture-independent `_all.deb` packages: for OBS Studio `libobs0t64` and `obs-plugins`). In all of them it checks every ELF file under `usr/lib`, so it finds:
 * **More `binpatch_files:`.** The app's shared libraries and plugins with compiled-in `/usr` paths (OBS's `libobs.so.30` and `obs-plugins/obs-ffmpeg.so`, GIMP's `libgimpbase`). Each entry has a comment line naming the paths found (`# has /usr/share/obs`). Libraries in `usr/lib` or `usr/lib/<triplet>` are always listed one by one, never as a `*.so` glob that would also patch the bundled glibc.
@@ -571,6 +571,8 @@ Added by hand:
 
 Host side: OpenGL/Vulkan drivers and `libjack.so.0` come from the host. Ubuntu ships no CUDA, OptiX or HIP kernels, so Cycles renders on the CPU only. Known harmless: "Draco mesh compression is not available" on glTF export, and "CUEW/HIPEW initialization failed" warnings.
 
+`verified_yml/resolute_on_trixy/Darktable-resolute.yml` runs darktable 5.4.1 (GTK3, Lua, OpenCL) from Ubuntu 26.04 on trixie (about 190 MB). It is the plain `pydeb2ai --draft darktable --dist resolute --host trixie` output with nothing added by hand: `loader_in_bin: true` (libdarktable looks up its own executable to find its data), `binpatch_files:` for `libdarktable.so` and `darktable-rs-identify`, and the automatic helper wrapping for `darktable-cli` and the other tools. Up to v1.0.53 the draft also listed the geotagging module, whose only `/usr` strings are the host's `zone.tab` paths; patched, its time zone list came up empty, so since v1.0.54 `--draft` leaves time zone paths alone. darktable finds the bundled lensfun lens database by itself (it falls back to `<datadir>/../lensfun` when `/usr/share/lensfun` is missing). OpenCL GPU drivers (ICDs under `/etc/OpenCL/vendors`) come from the host.
+
 ---
 
 ## 11. Debugging, Logging & Troubleshooting
@@ -631,7 +633,7 @@ All tests use Python's built-in `unittest` module and verify:
 * POSIX `/bin/sh` syntax validation (`sh -n`) for all `AppRun` templates, environment exports, private library directory detection, and runtime execution of AppRun/shims against a fake `ld-linux` (no empty `LD_LIBRARY_PATH` entries, `loaders.cache` rewriting and cleanup) (`tests/test_apprun.py`)
 * `.desktop` normalization, library blacklisting, `.DirIcon` selection, exact hicolor icon size matching, ELF `GLIBC_2.x` scanning, permission normalization, `python3`/`QtWebEngineProcess`/`wrap_bins:` shims, the `ar`+`tar` extraction fallback, stale-artifact handling during packaging, runtime execution of the glycin `bwrap` shim, icon preference order, relocatable `loaders.cache` generation, `-o` output/`.zsync` naming, uruntime update-info embedding and tool-failure reporting (`tests/test_appdir.py`)
 * setuid/setgid bits cleared during permission normalization (`tests/test_appdir.py`); Sonnet plugins in `--draft` (`tests/test_drafter.py`)
-* Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0` (`tests/test_recipe.py`)
+* Every verified recipe excludes `mesa-libgallium`, `libegl-mesa0` and `libglx-mesa0`, in its own `exclude:` or, for plain v1.0.54 drafts, through `data/excludedeblist` (`tests/test_recipe.py`)
 * `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes for their own suite, and the forky SMPlayer recipe filters the mpv option forky dropped (v1.0.50, `tests/test_recipe.py`); a native AppDir with bundled typelibs gets the generated AppRun that sets `GI_TYPELIB_PATH` (v1.0.50, `tests/test_apprun.py`)
 * No verified `bundle_libc` recipe lists the libstdc++/Pango/Fontconfig/HarfBuzz/Wayland/libgpg-error overrides the host check covers (v1.0.49, replacing the v1.0.45 libgpg-error pairing test, `tests/test_recipe.py`)
 * The host check: versioned relation parsing, dpkg status reading (multiarch, `Provides`), bundling too-old or missing host packages with their dependencies, skipped pins, drivers and glibc left to the host, needless `include_debs:`; ELF `.dynsym`/symbol-version reading, keeping libraries whose host copy is missing or lacks a version node or symbol, host-only libraries, symbol-version gaps of host libraries, `.deb` member listing, the `host_check:` key and `--no-host-check` (v1.0.48, `tests/test_v1048.py`; the compiled-library tests need `gcc`); `--draft` without hand-written ABI overrides (`tests/test_drafter.py`)
@@ -640,6 +642,7 @@ All tests use Python's built-in `unittest` module and verify:
 * ELF `PT_INTERP`/`DT_NEEDED` reading, the host-library and package-size reports, automatic helper wrapping, symlinked `wrap_bins:` entries and MLT/frei0r/LADSPA defaults (`tests/test_report.py`); `wrap_bins:` glob patterns and non-executable backups (`tests/test_appdir.py`); the `auto_wrap_bins` key (`tests/test_recipe.py`); the verified Krita recipe's plugin path and prefix symlinks and the OBS Studio recipe's binpatched libobs and wrapped `obs-ffmpeg-mux` and the Inkscape recipe's `INKSCAPE_COMMAND` and the Blender recipe's Python home and 3.14 fixes (`tests/test_recipe.py`); `--draft` Python Recommends and `libgpg-error0`, imported Python modules and the ROCm HIP skip (`tests/test_drafter.py`); the AppRun open-file limit (`tests/test_apprun.py`); the versioned Python link and the `sitecustomize.py` link removal (`tests/test_appdir.py`); the Python module and outside-link reports and the quieter `gst-ptp-helper` (`tests/test_report.py`); auto-wrapping named helpers, `.deb` SHA256 checks, the warning recap and optional-plugin libraries (`tests/test_v1047.py`); AppRun hiding a host venv (`tests/test_apprun.py`); `loader_in_bin:` copying the loader to `usr/bin` and AppRun, `wrap_bins:` shims and the glycin `bwrap` shim preferring it, and the Krita and Blender recipes using it (`tests/test_apprun.py`, `tests/test_recipe.py`); `--draft` adding `loader_in_bin:` for apps that look up their own executable (`tests/test_drafter.py`)
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
+* `--draft` leaving the host's `zoneinfo` paths out of `binpatch_files:`, and the plain-draft darktable recipe (v1.0.54, `tests/test_drafter.py`, `tests/test_recipe.py`)
 * Every module, class and function under `src/pydeb2ai/` has a docstring, so the commented source stays documented (v1.0.51, `tests/test_v1051.py`)
 * The exclude lists have no duplicate or malformed entries and none of the package names that no longer exist in trixie, forky or resolute; the GLES dispatchers are host-only; `bundle_libc` keeps every glibc library; split source families (exact pins, siblings of packages the check bundled) and the upstream-version comparison (v1.0.53, `tests/test_v1053.py`)
 * Host programs the app opens get the host's environment back: the AppRun save snippet in every generated mode, `host-run`, the `xdg-open` and `gio-launch-desktop` helpers run against a small AppDir, `PYDEB2AI_KEEP_ENV`, a second AppRun keeping the first saved values, the `restore_host_env:` key; pinned tool downloads with SHA256 checks of cached and downloaded files (v1.0.52, `tests/test_v1052.py`)

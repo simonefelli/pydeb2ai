@@ -500,6 +500,25 @@ class TestDrafterAudacityV1033(unittest.TestCase):
             insp = inspect_extracted_deb(root, "audacity")
         self.assertEqual(insp.hardcoded_usr_paths, ["usr/lib/audacity/lib-files.so"])
 
+    def test_host_zoneinfo_is_not_a_hardcoded_path(self):
+        """v1.0.54: a file whose only /usr strings are the host's zoneinfo is not listed."""
+        # darktable's geotagging module reads the host's zone.tab; relocating the
+        # string would point it into the AppDir, which has no tzdata.
+        from pydeb2ai.drafter import inspect_extracted_deb
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            plugins = root / "usr/lib/x86_64-linux-gnu/darktable/plugins/lighttable"
+            plugins.mkdir(parents=True)
+            (root / "usr/bin").mkdir(parents=True)
+            (root / "usr/bin/darktable").write_bytes(b"\x7fELF")
+            (plugins / "libgeotagging.so").write_bytes(
+                b"\x7fELFB/usr/share/zoneineinfo/zone.tab\x00/usr/lib/zoneinf\x00")
+            (plugins / "libother.so").write_bytes(
+                b"\x7fELF/usr/share/zoneinfo/zone.tab\x00/usr/share/darktable\x00")
+            insp = inspect_extracted_deb(root, "darktable")
+        self.assertEqual(insp.hardcoded_usr_paths,
+                         ["usr/lib/x86_64-linux-gnu/darktable/plugins/lighttable/libother.so"])
+
     def test_inspection_finds_plain_and_utf32_sonames(self):
         from pydeb2ai.drafter import inspect_extracted_deb
         with tempfile.TemporaryDirectory() as td:

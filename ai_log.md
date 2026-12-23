@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.0.53, 2026-12-23)
+## Current State (v1.0.54, 2026-12-23)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 78 verified recipes, 252 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 79 verified recipes, 254 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing, dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -30,9 +30,9 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 78 verified recipes, 252 `unitte
 3. **Prepare:** icons, lib-dir flattening, WebKitGTK relocation, AppRun (recipe `env:` over automatic defaults), `.desktop`/`qt.conf`, `prune_docs`/`binpatch_files`, `script:`, desktop validation, caches, shims, `loader_in_bin`, host-environment helpers, version detection, `binpatch`/`union`, library half of the host check and excludelist pruning, `.DirIcon`, `post_script:`, permissions, build reports.
 4. **Package:** `appimagetool` or `uruntime` into `./out/` or the `-o`/`output:` target, then the timing summary and warning recap.
 
-### Verified recipes (`verified_yml/`, 78)
+### Verified recipes (`verified_yml/`, 79)
 * `trixy_on_trixy/` (28) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50).
-* `forky_on_trixy/` (10), `resolute_on_trixy/` (10: Audacity, Blender, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio), `stonking_on_trixy/` (2): cross-release, `bundle_libc: true`.
+* `forky_on_trixy/` (10), `resolute_on_trixy/` (11: Audacity, Blender, darktable, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio), `stonking_on_trixy/` (2): cross-release, `bundle_libc: true`.
 
 ### Known caveats
 * `union: true` (legacy `libunionpreload.so`) does not intercept the `openat`-style calls of glibc 2.41 / GLib 2.84; prefer a direct AppRun with path relocation.
@@ -660,3 +660,12 @@ Exclude lists reviewed for the t64-era suites; the host check keeps source famil
 * **`bundle_libc`:** `LIBC_LIB_PATTERNS` now keeps `libmvec`, `libanl`, `libBrokenLocale`, `libthread_db` and `libc_malloc_debug` too, so a bundled glibc is never mixed with the host's `libmvec`.
 * **Checked:** dry runs of the 71 verified recipes the sandbox can reach all resolve, with 145 fewer packages in total. In a `debian:trixie` container with the excludedeblist packages installed as the host, the resolute OBS Studio and Inkscape recipes and the native trixie gThumb recipe built with no warnings and opened their main windows under Xvfb as a normal user (OBS initialised OpenGL through the host's Mesa; it needs the host's JACK and PipeWire client libraries, as before). The Inkscape build now bundles Pango 1.57 (`an exact pin (= 1.57.0-1ubuntu0.1)`) instead of mixing it with trixie's 1.56.3.
 * **Docs & Tests:** `manual.md` (Editing the Lists, host check, `bundle_libc`, test list). Added 8 tests (252 total) in `tests/test_v1053.py`; the v1.0.48 pin test now uses a host with the same upstream cairo, and the draft test expects no Mesa/GnuPG/procps excludes.
+
+---
+
+## v1.0.54 (2026-12-23)
+darktable from a plain `--draft`, and a draft fix it showed.
+* **`--draft`:** the host's time zone data (`/usr/share/zoneinfo`, `/usr/lib/zoneinfo`) no longer counts as a hardcoded `/usr` path for `binpatch_files:`. darktable 5.4.1's geotagging module reads `/usr/share/zoneinfo/zone.tab` for its time zone list; the bundle has no tzdata, so the patched module (`././share/zoneinfo/...`) found nothing. The strings sit in 16-byte `.rodata` constants, so the scan sees overlapping fragments (`/usr/share/zoneineinfo`, `/usr/lib/zoneinf`); the filter matches the `zonei` prefix.
+* **New `verified_yml/resolute_on_trixy/Darktable-resolute.yml`:** darktable 5.4.1 from Ubuntu 26.04, the v1.0.54 `--draft` output with no hand edits (`loader_in_bin`, `binpatch_files` for `libdarktable.so` and `darktable-rs-identify`, helpers auto-wrapped).
+* **Checked:** built with v1.0.54 in a `debian:trixie` container with a desktop library set (no warnings). As a normal user under Xvfb: the GUI opens a JPEG in the darkroom, the lighttable opens, `darktable-cli` exports a PNG, the bundled lensfun database is loaded (strace), and geotagging reads the host's `zone.tab` (strace; before the fix it looked inside the AppDir). Not checked: RAW files (no sample reachable), OpenCL on a real GPU.
+* **Docs & Tests:** `README.md`, `manual.md` (darktable recipe, draft note, test list). Added 2 tests (254 total); the Mesa exclude test accepts a recipe that leaves all three to `data/excludedeblist` (plain drafts since v1.0.53 do).
