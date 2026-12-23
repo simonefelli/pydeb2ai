@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 79)
+        self.assertEqual(len(ymls), 81)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -542,6 +542,23 @@ class TestVerifiedDarktableResolute(unittest.TestCase):
         self.assertEqual(recipe.script, [])
 
 
+class TestDiaRecipesV1056(unittest.TestCase):
+    """v1.0.56: Dia as a native trixie recipe and a forky-on-trixie one."""
+
+    def test_dia_recipes(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent / "verified_yml"
+        native = load_recipe_text((root / "trixy_on_trixy/Dia.yml").read_text())
+        self.assertEqual(native.ingredients.dist, "trixie")
+        self.assertFalse(native.bundle_libc)
+        self.assertIn("dia-shapes", native.ingredients.packages)
+        forky = load_recipe_text((root / "forky_on_trixy/Dia-forky.yml").read_text())
+        self.assertEqual(forky.ingredients.dist, "forky")
+        self.assertTrue(forky.bundle_libc)
+        self.assertIn("usr/bin/dia", forky.binpatch_files)
+        self.assertIn("python3", forky.ingredients.packages)
+
+
 class TestVerifiedNativeRecipesV1050(unittest.TestCase):
     """v1.0.50: the same 28 apps as native trixie and native forky recipes."""
 
@@ -556,10 +573,13 @@ class TestVerifiedNativeRecipesV1050(unittest.TestCase):
         from pathlib import Path
         return Path(__file__).resolve().parent.parent / "verified_yml" / name
 
+    # Native recipes added later for one suite only (v1.0.56: Dia, asked for trixie).
+    EXTRA = {"trixy_on_trixy": {"Dia"}, "forky_on_forky": set()}
+
     def test_both_directories_hold_the_same_apps(self):
         for sub in ("trixy_on_trixy", "forky_on_forky"):
             names = {p.stem for p in self._dir(sub).glob("*.yml")}
-            self.assertEqual(names, self.NAMES, sub)
+            self.assertEqual(names, self.NAMES | self.EXTRA[sub], sub)
 
     def test_recipes_are_native(self):
         # Fallback suites for packages the target suite lacks (pydeb2ai takes the highest

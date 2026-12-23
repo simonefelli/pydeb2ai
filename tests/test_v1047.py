@@ -95,6 +95,7 @@ class TestDebChecksums(unittest.TestCase):
             res = self._resolver(td)
             with mock.patch.object(apt_mod, "download_file", side_effect=_fake_download(_GOOD)):
                 res.resolve_and_download("app")
+                res.download_pending()
             self.assertEqual(res.verified, 1)
             self.assertEqual(res.active_debs, ["app_1.0-1_amd64.deb"])
 
@@ -102,8 +103,9 @@ class TestDebChecksums(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             res = self._resolver(td)
             with mock.patch.object(apt_mod, "download_file", side_effect=_fake_download(b"tampered")):
+                res.resolve_and_download("app")
                 with self.assertRaises(ChecksumMismatchError):
-                    res.resolve_and_download("app")
+                    res.download_pending()
             self.assertFalse((Path(td) / "app_1.0-1_amd64.deb").exists())
 
     def test_bad_cached_file_is_downloaded_again(self):
@@ -113,6 +115,7 @@ class TestDebChecksums(unittest.TestCase):
             with mock.patch.object(apt_mod, "download_file", side_effect=_fake_download(_GOOD)) as dl:
                 with self.assertLogs("pydeb2ai.apt", level="WARNING"):
                     res.resolve_and_download("app")
+                res.download_pending()
             dl.assert_called_once()
             self.assertEqual((Path(td) / "app_1.0-1_amd64.deb").read_bytes(), _GOOD)
 
@@ -122,6 +125,7 @@ class TestDebChecksums(unittest.TestCase):
             res = self._resolver(td)
             with mock.patch.object(apt_mod, "download_file") as dl:
                 res.resolve_and_download("app")
+                self.assertEqual(res.download_pending(), 0)
             dl.assert_not_called()
             self.assertEqual(res.verified, 1)
 

@@ -6,15 +6,15 @@
 
 ---
 
-## Current State (v1.0.55, 2026-12-23)
+## Current State (v1.0.56, 2026-12-23)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 79 verified recipes, 269 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 81 verified recipes, 283 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing, dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
 * **`recipe.py`:** stdlib YAML subset parser with line numbers (mappings, lists, flow lists, block scalars, raw bash in `script:`), strict key validation and the `Recipe`/`Ingredients` dataclasses.
 * **`debver.py`:** Debian Policy §5.6.12 version comparison (epochs, `~`).
-* **`apt.py`:** `Packages` index download/parsing (`.xz` > `.gz` > plain, flat repos, PPAs over HTTPS), local `.deb` indexing, the recursive resolver (`Pre-Depends`/`Depends`, `Provides`, `|` alternatives, exclude lists, `pretend:`), SHA256-checked atomic downloads, GitHub release assets, and the stop on unreachable sources (v1.0.46).
+* **`apt.py`:** `Packages` index download/parsing (`.xz` > `.gz` > plain, flat repos, PPAs over HTTPS), local `.deb` indexing, the recursive resolver (`Pre-Depends`/`Depends`, `Provides`, `|` alternatives, exclude lists, `pretend:`), SHA256-checked atomic downloads (several at a time since v1.0.56, `--jobs`, default 6; indexes too), GitHub release assets, and the stop on unreachable sources (v1.0.46).
 * **`hostcheck.py`:** the host check (v1.0.48): versioned relations against `/var/lib/dpkg/status` in the APT phase (since v1.0.53 also keeping source families whole across an upstream version gap), and an ELF symbol/symbol-version comparison of excluded libraries with the host's copies in the prune phase.
 * **`appdir.py`:** `.deb` extraction (`dpkg-deb`, or `ar` + `tar`), icons and `.DirIcon`, `.desktop` repair and validation, GLib schema/MIME/gdk-pixbuf caches, every ld-linux shim (python3, QtWebEngine, glycin `bwrap`, gst-plugin-scanner, `wrap_bins:` with globs, auto-wrapped helpers), `loader_in_bin`, WebKitGTK relocation, `binpatch`/`binpatch_files`, `prune_docs`, excludelist pruning, permission clean-up, and the GTK 4.20+/MLT/GStreamer AppRun defaults.
 * **`apprun.py`:** AppRun generators (bundle_libc loader-aware, legacy `union:`, native script, upstream binary), the bundled library search path and the shim template, private library dir detection, and the host-environment helpers (v1.0.52: AppRun saves the host's values, `usr/lib/pydeb2ai/host-run`, `gio-launch-desktop` and the `usr/bin/xdg-open` shim put them back for host programs).
@@ -26,15 +26,15 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 79 verified recipes, 269 `unitte
 * **`data/excludedeblist`, `data/excludelist`:** packages and libraries left to the host (`#` comments allowed), reviewed against trixie, forky and resolute in v1.0.53. The categories the code needs (glibc, graphics drivers, `--draft`'s Mesa and GnuPG sets) are still hard-coded in `apt.py`, `hostcheck.py`, `appdir.py` and `drafter.py`.
 
 ### Build pipeline (`cli.run_build()`)
-1. **APT:** recipe validation; GitHub releases, `ingredients.script`, `ingredients.debs`; exclude lists; index local `.deb`s and APT sources; resolve, download and SHA256-check; package half of the host check. `--dry-run` stops here.
+1. **APT:** recipe validation; GitHub releases, `ingredients.script`, `ingredients.debs`; exclude lists; index local `.deb`s and APT sources (in parallel); resolve; package half of the host check; then download the queued `.deb`s in parallel and SHA256-check each (v1.0.56). `--dry-run` stops here.
 2. **Extract:** `ingredients.post_script`, then exactly this build's `.deb`s into a fresh `<app>/<app>.AppDir`.
 3. **Prepare:** icons, lib-dir flattening, WebKitGTK relocation, AppRun (recipe `env:` over automatic defaults), `.desktop`/`qt.conf`, `prune_docs`/`binpatch_files`, `script:`, desktop validation, caches, shims, `loader_in_bin`, host-environment helpers, version detection, `binpatch`/`union`, library half of the host check and excludelist pruning, `.DirIcon`, `post_script:`, permissions, build reports.
 4. **Package:** `appimagetool` or `uruntime` into `./out/` or the `-o`/`output:` target.
 5. **Smoke test (v1.0.55):** the AppDir's `AppRun` under Xvfb for 10 s (`--no-smoke-test`, `--smoke-test-seconds`, `smoke_test: false`); only logs. Then the timing summary and warning recap.
 
-### Verified recipes (`verified_yml/`, 79)
-* `trixy_on_trixy/` (28) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50).
-* `forky_on_trixy/` (10), `resolute_on_trixy/` (11: Audacity, Blender, darktable, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio), `stonking_on_trixy/` (2): cross-release, `bundle_libc: true`.
+### Verified recipes (`verified_yml/`, 81)
+* `trixy_on_trixy/` (29) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50), plus Dia in trixie (v1.0.56).
+* `forky_on_trixy/` (11, Dia since v1.0.56), `resolute_on_trixy/` (11: Audacity, Blender, darktable, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio), `stonking_on_trixy/` (2): cross-release, `bundle_libc: true`.
 
 ### Known caveats
 * `union: true` (legacy `libunionpreload.so`) does not intercept the `openat`-style calls of glibc 2.41 / GLib 2.84; prefer a direct AppRun with path relocation.
@@ -48,7 +48,6 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 79 verified recipes, 269 `unitte
 
 ### Not started
 * Optional `[section]` headers in the exclude lists so the code reads those categories from the files (set D of the 2026-12-23 exclude-list review, chosen for a later release).
-* Parallel `.deb` downloads (item 4 of the v1.0.45 improvement study).
 * From the Anylinux-AppImages study (2026-12-23): a `StartupWMClass=` check; a build-report line for binaries hard-coding `/usr/share/locale`. (The smoke test was done in v1.0.55.)
 
 ---
@@ -684,3 +683,12 @@ A smoke test after each build (item 2 of the 2026-12-23 Anylinux-AppImages study
 * **Checked:** in a `debian:trixie` container with the excludedeblist packages, `xvfb` and `dbus` installed, built as a normal user: Inkscape, OBS Studio, darktable and Kate (resolute, `bundle_libc`) and VLC, gThumb, Pdfarranger and Okular (native trixie) all ran for 10 s and were stopped with nothing left behind. Reports: OBS prints its optional `dlopen()`s (DeckLink, NVENC, libvlc) as INFO; VLC loads `libv4l2.so.0`/`libv4lconvert.so.0` from the host (WARNING: VLC's v4l2 capture module opens them at run time when present, so on a host without `libv4l-0` capture loses libv4l's format conversion); GIO/gvfs modules from the host appear as INFO. An Inkscape AppDir with `libinkscape_base.so` deleted gives `WARNING ... quit after 0.5 s with exit code 127` plus the loader line. Each test adds about 13 s to a build (10 s run, Xvfb start, stop).
 * **VLC recipes:** `trixy_on_trixy/Vlc.yml` and `forky_on_forky/Vlc.yml` add `libv4l-0t64` (with `libv4lconvert0t64`), which VLC's v4l2 module opens at run time; the user's trixie build showed the warning, and the rebuilt trixie VLC has none (forky checked with a dry run).
 * **Docs & Tests:** `README.md`, `manual.md` (new section "Smoke Test After Each Build", CLI options, `smoke_test` key, optional host tools, build lifecycle, test list), `examples/example.yml`. Added 15 tests (269 total): `tests/test_v1055.py` (output scan, host-library classification, private environment, options, schema-compiler warning, real runs under Xvfb when it is installed) and one in `tests/test_pipeline.py`; the pipeline tests now mock the smoke test.
+
+## v1.0.56 (2026-12-23)
+Parallel downloads (item 4 of the v1.0.45 improvement study: the user's first Kdenlive build spent 3m56 of 4m50 in APT, 656 sequential downloads) and Dia recipes.
+* **`.deb`s:** `AptResolver._acquire_entry()` no longer downloads; it queues every `.deb` that is not cached (`pending`). `cli.run_build()` calls the new `download_pending(jobs)` once the tree and the package half of the host check are resolved (the resolution only needs the index, never the files), so packages the host check bundles back are in the same batch. A `ThreadPoolExecutor` runs up to `jobs` downloads; each worker checks the file's SHA256 as soon as it arrives (v1.0.47 rules unchanged: a mismatch removes the file and stops the build with `ChecksumMismatchError`; a bad cached file is still downloaded again). The first error cancels the files not started yet and waits for the running ones (`download_file()` already never leaves a partial file). A network error is tried twice more after a pause (`DOWNLOAD_RETRIES`), with a WARNING. `active_debs` keeps the resolution order, so extraction order is unchanged. Log: `Downloading N .deb(s) (X MiB), 6 at a time...`, `DOWNLOADED [i/N]: url` per file (was `DOWNLOADING: url` before each), `Downloaded N .deb(s) (X MiB) in T s`; the index's `Size:` is now parsed for this.
+* **Indexes:** `fetch_index_dir()` is split into the state-free `read_index_dir()` and `_register_index()`. `update_from_sources()` reads every index dir of every line in parallel, then adds them in source-line order, so the index (and which entry wins a version tie) is the same as before; the v1.0.46 stop on an unreachable source and the WARNING for a missing component are unchanged. `--draft` gets the parallel indexes too.
+* **`-j N` / `--jobs N`:** default 6 (`DEFAULT_DOWNLOAD_JOBS`), `1` = one by one as before, `0` refused. GitHub release assets and `ingredients.debs` URLs (a few files) stay sequential.
+* **Measured in the sandbox** (APT phase of `resolute_on_trixy/Kdenlive-resolute.yml`, 640 `.deb`s, 307 MiB, empty cache, through the sandbox proxy): `--jobs 1` 295 s (indexes 10.6 s, debs 285 s), `--jobs 6` 57 s (5.7 s, 51 s), `--jobs 12` 30 s (4.8 s, 25 s).
+* **Dia recipes (user's request):** `trixy_on_trixy/Dia.yml` (native, Dia 0.98+git20250126, `dia-shapes` added) and `forky_on_trixy/Dia-forky.yml` (`bundle_libc`, Dia 0.98+git20261122, `binpatch_files` for `usr/bin/dia` and the plug-ins, `python3` for the Python plug-ins), both from `--draft dia` with `dia-shapes` and the Mesa excludes added. Built in a `debian:trixie` container (excludedeblist packages, `xvfb`, `dbus`, normal user): trixie 136 `.deb`s (51 MiB) downloaded in 3.4 s, forky 164 (68.5 MiB) in 4.9 s, the forky host check bundled Pango, cairo and Fontconfig back in the same batch; both `Warnings: none`, smoke test still running after 10 s, and screenshots show the main window. The trixie container lacks `librsvg2-common`, so the host's pixbuf cache (used by native AppRuns) had no SVG loader there (a GTK warning about `bullet-symbolic.svg`); a trixie desktop has it.
+* **Docs & Tests:** `README.md`, `manual.md` (`--jobs`, build lifecycle, test list), this file. Added 14 tests (283 total): `tests/test_v1056.py` (queue then download, concurrency limit, order, `--jobs 1`, mismatch and persistent errors stopping the queue with no partial file, retries, cache, `--dry-run`, `Size:`, parallel indexes equal to sequential, unreachable source, `--jobs` option) and the Dia recipes in `tests/test_recipe.py`; `tests/test_v1047.py` and `tests/test_apt.py` call `download_pending()` / `read_index_dir()`.
