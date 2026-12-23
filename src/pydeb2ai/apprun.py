@@ -189,11 +189,17 @@ LOADER_BIN_DIR = "usr/bin"
 # walking the whole (possibly very large) AppDir on every launch. The name must end
 # in `.so.<digit>`: Audacity's recipe adds `ld-linux-x86-64.so.2-h`, a symlink to
 # AppRun, and the old `ld-linux*.so.*` pattern could pick that as the loader.
+# Since v1.1.0 the search takes a real file before a symlink: `find` lists entries in
+# directory order, which differs between file systems, so a symlink to the loader
+# (`lib64/`, or one in usr/bin) could win on one machine and not on another.
 _SH_FIND_LOADER = (
     'LOADER=""\n'
     f'for _LDSO in "$HERE"/{LOADER_BIN_DIR}/ld-linux*.so.[0-9]; do\n'
     '  if [ -f "$_LDSO" ] && [ ! -L "$_LDSO" ]; then LOADER="$_LDSO"; break; fi\n'
     'done\n'
+    'if [ -z "$LOADER" ]; then\n'
+    '  LOADER="$(find "$HERE" -maxdepth 4 -type f -name \'ld-linux*.so.[0-9]\' 2>/dev/null | head -n 1)"\n'
+    'fi\n'
     'if [ -z "$LOADER" ]; then\n'
     '  LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.[0-9]\' 2>/dev/null | head -n 1)"\n'
     'fi\n'

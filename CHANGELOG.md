@@ -1,0 +1,73 @@
+# Changelog
+
+User-facing release notes. The detailed, release-by-release engineering log
+(what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
+
+## 1.1.0 (2026-12-23)
+
+The first tagged release of `pydeb2ai`. Versions 1.0.1 to 1.0.65 were
+development snapshots shared as ZIP files; 1.1.0 collects all of them, plus
+two small fixes that the first run of the tests on GitHub found.
+
+### What pydeb2ai does
+`pydeb2ai` turns Debian and Ubuntu packages, described by a short YAML
+recipe, into portable Type 2 AppImages. It is a Python rewrite of
+`pkg2appimage` that runs on the Python 3.9+ standard library alone and
+still reads `pkg2appimage` recipes.
+
+### Highlights
+* **Newer apps on an older system:** `bundle_libc: true` ships the app's own
+  glibc and loader, so Ubuntu 26.04 and Debian forky builds of GIMP, Krita,
+  Kdenlive, Blender, Inkscape, OBS Studio, Audacity, Shotcut, darktable and
+  more run on Debian 13 trixie.
+* **Host check:** the build compares what the bundle needs with what the
+  building machine has, and bundles libraries the host has too old or lacks,
+  so cross-release recipes need no hand-written override lists.
+* **`--draft PKG`:** writes a starting recipe from a package name: toolkit,
+  plug-ins, helper programs, `dlopen()` libraries, Qt and Python details.
+* **Smoke test after every build:** starts the app on a private Xvfb display,
+  reports loader errors, host libraries the bundle relies on, whether a window
+  appeared and whether its class matches the `.desktop` file, and saves a
+  screenshot.
+* **Verified downloads:** signed `InRelease` files checked with the host's
+  `sqv` or `gpgv`, every `Packages` index and `.deb` checked by SHA256, and
+  `appimagetool`, the AppImage runtime and `uruntime` pinned by SHA256.
+* **Bundle manifest and `--outdated`:** each AppImage records its recipe and
+  every bundled package; `pydeb2ai --outdated out/` lists the AppImages that
+  have package updates.
+* **Faster batches:** parallel downloads, a `.deb` cache shared by all
+  recipes, several recipes per run with a summary table, and `--lint` to
+  check recipes without building.
+* **82 verified recipes** in `verified_yml/`: native trixie and forky apps,
+  forky-on-trixie, and Ubuntu 26.04 (resolute) on trixie.
+
+### Documentation
+* [`README.md`](README.md): features and quick start.
+* [`manual.md`](manual.md): the full user guide and recipe reference.
+* [`appimage-basics.md`](appimage-basics.md): a beginner's guide to how
+  AppImages work and why `pydeb2ai` does what it does.
+* [`examples/example.yml`](examples/example.yml): a commented recipe template.
+
+### New in 1.1.0
+* GitHub runs the test suite on every pull request, on Python 3.9 and 3.13.
+* A test keeps the version number the same in the code, `manual.md`,
+  `ai_log.md` and this file.
+* AppRun picks the bundled loader's real file before a symlink to it. Which
+  one it found first depended on the file system, so a `usr/bin` or `lib64`
+  link could win on one machine and not on another.
+* The smoke test no longer reports an early quit when the launcher starts a
+  daemon with `setsid` and exits at once: it looks again for half a second
+  before calling it a quit.
+
+### Requirements
+* Debian 13 trixie (tested) or newer, x86_64; Python 3.9 or newer.
+* `dpkg-deb` (or `ar` + `tar` + `zstd`) and `desktop-file-validate`.
+* Optional: `xvfb` and `dbus` for the smoke test, `sqv` or `gpgv` for the
+  signature check (both present on a normal Debian install).
+
+### Known limits
+* The trixie QGIS, Pdfbooklet, Weasis and Zoom recipes have not been rebuilt
+  on a real trixie host since 1.0.50; the last three need your own `.deb`.
+* Graphics drivers, JACK and PipeWire client libraries always come from the
+  host. Ubuntu sources are only signature-checked when `ubuntu-keyring` is
+  installed.

@@ -64,6 +64,9 @@ from .x11 import WindowInfo, X11Connection, X11Error
 log = logging.getLogger(__name__)
 
 DEFAULT_SECONDS = 10
+# How long nothing of the app must run after the launcher quit before the test calls it
+# a quit (v1.1.0): covers a daemon caught between `setsid`'s fork and its exec.
+QUIT_GRACE_SECONDS = 0.5
 
 # Lines that mean a program could not start or died in the dynamic loader. A process that
 # prints one of these is gone, even when the main window stays up.
@@ -587,6 +590,7 @@ def run_smoke_test(
         return found
 
     host_paths: Set[str] = set()
+    quit_seen: Optional[float] = None
     start = time.monotonic()
     try:
         with open(output_file, "wb") as out:
@@ -618,7 +622,16 @@ def run_smoke_test(
                     visible = look_at_windows()
                     elapsed = time.monotonic() - start
                     if main.poll() is not None and not app_alive:
-                        break
+                        # v1.1.0: a launcher that starts a daemon (`setsid prog &`) and
+                        # exits can be seen between the daemon's fork and its exec, when
+                        # the new process still runs the host's `setsid` in its own
+                        # session. Look again for a short while before calling it a quit.
+                        if quit_seen is None:
+                            quit_seen = time.monotonic()
+                        if time.monotonic() - quit_seen >= QUIT_GRACE_SECONDS:
+                            break
+                    else:
+                        quit_seen = None
                     if elapsed >= seconds:
                         result.still_running = app_alive or main.poll() is None
                         # What the display shows now, while the app still runs.
@@ -631,7 +644,8 @@ def run_smoke_test(
                                 log.debug("Smoke test: no screenshot: %s", exc)
                         break
                     time.sleep(0.5)
-                result.seconds = time.monotonic() - start
+                # An early quit is timed from when it was first seen, not after the grace.
+                result.seconds = (quit_seen if quit_seen is not None else time.monotonic()) - start
                 if main.poll() is not None:
                     result.exit_code = main.returncode
                     # dbus-run-session reports a signal death of the app as 128 + signal.
