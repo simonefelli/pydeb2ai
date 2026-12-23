@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.0.54, 2026-12-23)
+## Current State (v1.0.55, 2026-12-23)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 79 verified recipes, 254 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 79 verified recipes, 268 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing, dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -20,6 +20,7 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 79 verified recipes, 254 `unitte
 * **`apprun.py`:** AppRun generators (bundle_libc loader-aware, legacy `union:`, native script, upstream binary), the bundled library search path and the shim template, private library dir detection, and the host-environment helpers (v1.0.52: AppRun saves the host's values, `usr/lib/pydeb2ai/host-run`, `gio-launch-desktop` and the `usr/bin/xdg-open` shim put them back for host programs).
 * **`report.py`:** read-only build reports: a small ELF reader (`PT_INTERP`, `DT_NEEDED`), libraries the host must provide, unwrapped helpers, Python modules the app imports but the bundle lacks, symlinks leaving the AppImage, largest packages.
 * **`drafter.py`:** `--draft PKG`: target/host suite detection, toolkit heuristics, inspection of the app's own and same-source packages (hardcoded `/usr` paths, `dlopen()` names, helpers, QML and Python imports, `/proc/self/exe`), producing a recipe that is parsed by the real loader before it is written.
+* **`smoketest.py`:** the post-build smoke test (v1.0.55): starts `AppRun` on a private Xvfb display with a throw-away `HOME` and its own session bus, then reports an early quit, loader errors in the output and libraries the app's processes mapped from the host (`/proc/<pid>/maps`) that neither the bundle nor the exclude lists account for.
 * **`packager.py`:** version detection, the `.glibcX.Y` label, `appimagetool` (SquashFS) or `uruntime` (DwarFS) packaging with a live progress bar, output placement.
 * **`tools.py`:** pinned releases and SHA256s of `appimagetool` (1.9.1), `uruntime` (v0.8.5) and the upstream `AppRun`, checked on download and on every cached use (v1.0.52).
 * **`data/excludedeblist`, `data/excludelist`:** packages and libraries left to the host (`#` comments allowed), reviewed against trixie, forky and resolute in v1.0.53. The categories the code needs (glibc, graphics drivers, `--draft`'s Mesa and GnuPG sets) are still hard-coded in `apt.py`, `hostcheck.py`, `appdir.py` and `drafter.py`.
@@ -28,7 +29,8 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 79 verified recipes, 254 `unitte
 1. **APT:** recipe validation; GitHub releases, `ingredients.script`, `ingredients.debs`; exclude lists; index local `.deb`s and APT sources; resolve, download and SHA256-check; package half of the host check. `--dry-run` stops here.
 2. **Extract:** `ingredients.post_script`, then exactly this build's `.deb`s into a fresh `<app>/<app>.AppDir`.
 3. **Prepare:** icons, lib-dir flattening, WebKitGTK relocation, AppRun (recipe `env:` over automatic defaults), `.desktop`/`qt.conf`, `prune_docs`/`binpatch_files`, `script:`, desktop validation, caches, shims, `loader_in_bin`, host-environment helpers, version detection, `binpatch`/`union`, library half of the host check and excludelist pruning, `.DirIcon`, `post_script:`, permissions, build reports.
-4. **Package:** `appimagetool` or `uruntime` into `./out/` or the `-o`/`output:` target, then the timing summary and warning recap.
+4. **Package:** `appimagetool` or `uruntime` into `./out/` or the `-o`/`output:` target.
+5. **Smoke test (v1.0.55):** the AppDir's `AppRun` under Xvfb for 10 s (`--no-smoke-test`, `--smoke-test-seconds`, `smoke_test: false`); only logs. Then the timing summary and warning recap.
 
 ### Verified recipes (`verified_yml/`, 79)
 * `trixy_on_trixy/` (28) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50).
@@ -47,7 +49,7 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 79 verified recipes, 254 `unitte
 ### Not started
 * Optional `[section]` headers in the exclude lists so the code reads those categories from the files (set D of the 2026-12-23 exclude-list review, chosen for a later release).
 * Parallel `.deb` downloads (item 4 of the v1.0.45 improvement study).
-* From the Anylinux-AppImages study (2026-12-23): a post-build smoke test under `xvfb-run` with an `LD_DEBUG=libs` report of libraries loaded from the host; a `StartupWMClass=` check; a build-report line for binaries hard-coding `/usr/share/locale`.
+* From the Anylinux-AppImages study (2026-12-23): a `StartupWMClass=` check; a build-report line for binaries hard-coding `/usr/share/locale`. (The smoke test was done in v1.0.55.)
 
 ---
 
@@ -669,3 +671,15 @@ darktable from a plain `--draft`, and a draft fix it showed.
 * **New `verified_yml/resolute_on_trixy/Darktable-resolute.yml`:** darktable 5.4.1 from Ubuntu 26.04, the v1.0.54 `--draft` output with no hand edits (`loader_in_bin`, `binpatch_files` for `libdarktable.so` and `darktable-rs-identify`, helpers auto-wrapped).
 * **Checked:** built with v1.0.54 in a `debian:trixie` container with a desktop library set (no warnings). As a normal user under Xvfb: the GUI opens a JPEG in the darkroom, the lighttable opens, `darktable-cli` exports a PNG, the bundled lensfun database is loaded (strace), and geotagging reads the host's `zone.tab` (strace; before the fix it looked inside the AppDir). Not checked: RAW files (no sample reachable), OpenCL on a real GPU.
 * **Docs & Tests:** `README.md`, `manual.md` (darktable recipe, draft note, test list). Added 2 tests (254 total); the Mesa exclude test accepts a recipe that leaves all three to `data/excludedeblist` (plain drafts since v1.0.53 do).
+
+---
+
+## v1.0.55 (2026-12-23)
+A smoke test after each build (item 2 of the 2026-12-23 Anylinux-AppImages study, their `--test`).
+* **New `smoketest.py`, build phase 5:** after packaging, `<app>.AppDir/AppRun` (the same files as the AppImage, no FUSE needed) runs for 10 s on a private `Xvfb` display (`-displayfd`, so no display-number race), under `dbus-run-session` when it exists, with a throw-away `HOME`/XDG dirs (deleted afterwards), no `WAYLAND_DISPLAY`, no desktop session bus and no saved `PYDEB2AI_HOST_*` values; as root, `QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox`. Then every process of its session, and every AppDir program that left the session (`setsid` daemons), gets SIGTERM, then SIGKILL. The output goes to `<app>/smoke-test-output.log` (last 40 lines in the debug log). It only logs: the build's exit code does not change.
+* **What it reports:** still running after 10 s (INFO); quit with a non-zero code or a signal (WARNING; `dbus-run-session`'s 128+N is mapped back to the signal); quit with 0 (INFO, normal for command-line tools); loader errors in the output (`error while loading shared libraries`, `symbol lookup error`, `undefined symbol`, `version ... not found`: WARNING, even if the window stayed up); softer lines (module or Qt platform plugin not loaded, Python traceback, crash message: INFO).
+* **Libraries from the host:** the study suggested `LD_DEBUG=libs`; instead the test reads `/proc/<pid>/maps` of the app's processes twice a second (a process counts when its program or any mapped library is in the AppDir, so a native recipe's script under the host's `python3` counts and `dbus-daemon`/at-spi do not). Files are named by their `DT_SONAME` (the ELF reader in `report.py` now returns it). Expected and not reported: drivers (`dri/`, `gbm/`, `libGLX_*`, `libEGL_*`, `libvulkan_*`, `libgallium`, `libdrm_*`, ...), glibc's NSS modules, glibc without `bundle_libc`, `data/excludelist` and the host check's host-only sonames, libraries of packages the exclude lists leave out, host programs, and, repeated until nothing changes, everything those need (`DT_NEEDED`) or are known to `dlopen()` (libX11 -> libXcursor). The rest is a WARNING with paths; files in module subdirectories (GIO modules, gvfs, gdk-pixbuf loaders) are an INFO line instead. Under `bundle_libc`, a host `libc.so.6`/`ld-linux` in an app process is always a WARNING.
+* **Skipped (INFO):** no `Xvfb`, `--arch` for another architecture, `--no-smoke-test`, `--smoke-test-seconds 0`, `smoke_test: false` (new recipe key, default true). The timing summary has a `smoke test` phase. Zombie processes (a container's init that never reaps) are ignored.
+* **Found on the way:** `compile_schemas_and_mime()` skipped GLib schemas silently when `glib-compile-schemas` was missing. The first smoke test of the native trixie gThumb in a container without `libglib2.0-bin` showed it: gThumb died at once ("Settings schema 'org.gnome.gthumb.browser' is not installed", SIGTRAP). The build now logs a WARNING naming `libglib2.0-bin`.
+* **Checked:** in a `debian:trixie` container with the excludedeblist packages, `xvfb` and `dbus` installed, built as a normal user: Inkscape, OBS Studio, darktable and Kate (resolute, `bundle_libc`) and VLC, gThumb, Pdfarranger and Okular (native trixie) all ran for 10 s and were stopped with nothing left behind. Reports: OBS prints its optional `dlopen()`s (DeckLink, NVENC, libvlc) as INFO; VLC loads `libv4l2.so.0`/`libv4lconvert.so.0` from the host (WARNING: VLC's v4l2 capture module opens them at run time when present, so on a host without `libv4l-0` capture loses libv4l's format conversion); GIO/gvfs modules from the host appear as INFO. An Inkscape AppDir with `libinkscape_base.so` deleted gives `WARNING ... quit after 0.5 s with exit code 127` plus the loader line. Each test adds about 13 s to a build (10 s run, Xvfb start, stop).
+* **Docs & Tests:** `README.md`, `manual.md` (new section "Smoke Test After Each Build", CLI options, `smoke_test` key, optional host tools, build lifecycle, test list), `examples/example.yml`. Added 14 tests (268 total): `tests/test_v1055.py` (output scan, host-library classification, private environment, options, schema-compiler warning, real runs under Xvfb when it is installed) and one in `tests/test_pipeline.py`; the pipeline tests now mock the smoke test.

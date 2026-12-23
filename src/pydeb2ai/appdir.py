@@ -549,6 +549,13 @@ def compile_schemas_and_mime(appdir: Path) -> None:
         # Writes gschemas.compiled next to the XML files; GSETTINGS_SCHEMA_DIR in AppRun points
         # GLib there.
         subprocess.run(["glib-compile-schemas", "."], cwd=str(schemas_dir), check=False)
+    elif schemas_dir.is_dir() and any(schemas_dir.glob("*.gschema.xml")):
+        # v1.0.55 (found by the smoke test): without the compiled file GLib does not see the
+        # app's schemas, and an app that reads its settings at start (gThumb) aborts with
+        # "Settings schema '...' is not installed". This used to be skipped silently.
+        log.warning("glib-compile-schemas not found (Debian package libglib2.0-bin): the bundled "
+                    "GSettings schemas are not compiled, so apps that read their settings at start "
+                    "stop with \"Settings schema ... is not installed\"")
 
     mime_pkg = appdir / "usr/share/mime/packages"
     if mime_pkg.is_dir() and shutil.which("update-mime-database"):

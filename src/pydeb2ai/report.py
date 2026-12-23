@@ -25,6 +25,7 @@ _PT_INTERP = 3
 _DT_NULL = 0
 _DT_NEEDED = 1
 _DT_STRTAB = 5
+_DT_SONAME = 14
 
 # glibc and its loader: bundled under bundle_libc and always on the host otherwise,
 # so a "the host must provide libc.so.6" line would only be noise.
@@ -41,10 +42,11 @@ class ElfInfo:
 
     has_interp: bool = False
     needed: List[str] = field(default_factory=list)
+    soname: str = ""  # DT_SONAME of a library ("" when it has none)
 
 
 def read_elf_info(path: Path) -> Optional[ElfInfo]:
-    """Return the interpreter flag and `DT_NEEDED` sonames of `path`, or None if not ELF.
+    """Return the interpreter flag, `DT_NEEDED` sonames and `DT_SONAME` of `path` (None if not ELF).
 
     Malformed or truncated files return what could be read so far instead of raising.
     """
@@ -105,6 +107,7 @@ def read_elf_info(path: Path) -> Optional[ElfInfo]:
             entry_fmt = end + ("qQ" if is64 else "iI")
             entry_size = struct.calcsize(entry_fmt)
             needed_offsets: List[int] = []
+            soname_offset: Optional[int] = None
             strtab_vaddr: Optional[int] = None
             for pos in range(0, len(raw) - entry_size + 1, entry_size):
                 tag, val = struct.unpack_from(entry_fmt, raw, pos)
@@ -114,7 +117,9 @@ def read_elf_info(path: Path) -> Optional[ElfInfo]:
                     needed_offsets.append(val)
                 elif tag == _DT_STRTAB:
                     strtab_vaddr = val
-            if strtab_vaddr is None or not needed_offsets:
+                elif tag == _DT_SONAME:
+                    soname_offset = val
+            if strtab_vaddr is None or (not needed_offsets and soname_offset is None):
                 return info
             # DT_STRTAB is a virtual address: map it to a file offset through PT_LOAD.
             strtab_off: Optional[int] = None
@@ -130,6 +135,9 @@ def read_elf_info(path: Path) -> Optional[ElfInfo]:
                 name = fh.read(256).split(b"\0", 1)[0]
                 if name:
                     info.needed.append(name.decode("ascii", "replace"))
+            if soname_offset is not None:
+                fh.seek(strtab_off + soname_offset)
+                info.soname = fh.read(256).split(b"\0", 1)[0].decode("ascii", "replace")
             return info
     except (OSError, struct.error):
         return None

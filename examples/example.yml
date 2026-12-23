@@ -86,6 +86,12 @@ prune_docs: true
 # PYTHONHOME, GCONV_PATH, plugin paths, env: values, ... Set false to keep the old way.
 # restore_host_env: false
 
+# [Optional, default true, v1.0.55] After packaging, start the app on a private Xvfb
+# display for 10 s and report an early quit, loader errors and libraries it loaded from
+# the host that the bundle lacks. Only logs. Set false for apps that cannot start without
+# hardware or arguments (same as --no-smoke-test). Needs Xvfb (package xvfb).
+# smoke_test: false
+
 # [Optional, default false, v1.0.43] Under bundle_libc, copy the bundled ld-linux into
 # usr/bin and start the app through that copy, so the app sees usr/bin as its own
 # executable's directory (/proc/self/exe). For apps that find their files from there

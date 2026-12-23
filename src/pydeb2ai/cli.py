@@ -26,6 +26,10 @@ AppImage, `run_draft()` (`--draft PKG`) writes a starter recipe (see `drafter.py
      clean-up; and the read-only build reports (`report.py`).
   4. Package: `appimagetool` (SquashFS) or `uruntime` (DwarFS), into `./out/` or the
      `-o`/`output:` target.
+  5. Smoke test (v1.0.55): start the AppDir's AppRun under Xvfb for a few seconds and
+     report an early quit, loader errors and libraries loaded from the host that the
+     bundle lacks (`smoketest.py`). It only logs; `--no-smoke-test` or
+     `smoke_test: false` skips it.
 
 The run ends with a timing summary and a recap of every WARNING; a failure logs
 the error, the warnings before it and the debug-log path, and returns exit code 1.
@@ -103,6 +107,7 @@ from .hostcheck import (
 )
 from .packager import _human_size, build_type2_appimage, detect_version, resolve_output_target
 from .recipe import RecipeError, load_recipe_file
+from .smoketest import DEFAULT_SECONDS as SMOKE_SECONDS, classify_host_libs, log_smoke_result, run_smoke_test
 from .report import (
     _GLIBC_SONAME_RE,
     host_library_report,
@@ -322,6 +327,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="Validate recipe and resolve dependencies without downloading/packaging")
     p.add_argument("--no-host-check", action="store_true",
                    help="Do not compare bundled packages and libraries with the host's (same as host_check: false)")
+    p.add_argument("--no-smoke-test", action="store_true",
+                   help="Do not start the finished app under Xvfb to check it (same as smoke_test: false)")
+    p.add_argument("--smoke-test-seconds", type=int, default=SMOKE_SECONDS, metavar="N",
+                   help=f"How long the smoke test lets the app run (default {SMOKE_SECONDS})")
     p.add_argument("--allow-unknown-keys", action="store_true", help="Disable strict YAML key validation")
     p.add_argument("--draft", metavar="PKG", default=None, help="Draft a starter YAML recipe for Debian package PKG by querying APT indexes")
     p.add_argument("--dist", default=None, help="Target Debian/Ubuntu suite for --draft (e.g. trixie, forky, stonking; defaults to host suite)")
@@ -331,6 +340,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-v", "--verbose", action="store_true", help="Print DEBUG logs to console as well as log file")
     p.add_argument("-V", "--version", action="store_true", help="Show version and exit")
     return p
+
+
+def _smoke_test_skip_reason(args: argparse.Namespace, recipe_wants: bool, system_arch: str) -> str:
+    """Return why the post-build smoke test cannot or should not run ("" = run it)."""
+    if getattr(args, "no_smoke_test", False):
+        return "--no-smoke-test"
+    if not recipe_wants:
+        return "smoke_test: false in the recipe"
+    if getattr(args, "smoke_test_seconds", SMOKE_SECONDS) <= 0:
+        return "--smoke-test-seconds 0"
+    if system_arch != _detect_system_arch():
+        return f"the AppImage is for {system_arch}, this machine is {_detect_system_arch()}"
+    return ""
 
 
 def run_build(args: argparse.Namespace) -> int:
@@ -736,7 +758,7 @@ def run_build(args: argparse.Namespace) -> int:
         resolved_out_dir, resolved_out_file = resolve_output_target(
             effective_output, default_out_dir=out_dir, start_dir=start_dir
         )
-        build_type2_appimage(
+        outputs = build_type2_appimage(
             appdir=appdir,
             work_dir=work_dir,
             out_dir=resolved_out_dir,
@@ -750,18 +772,43 @@ def run_build(args: argparse.Namespace) -> int:
             runtime=effective_runtime,
         )
         package_sec = time.monotonic() - t_pack_start
+
+        # --- Phase 5: smoke test (v1.0.55, idea from Anylinux-AppImages' --test) ---
+        # Runs after packaging, so nothing the app writes while it runs can end up in the
+        # AppImage. It only logs: the AppImage is finished either way.
+        t_test_start = time.monotonic()
+        test_label = "skipped"
+        skip_reason = _smoke_test_skip_reason(args, recipe.smoke_test, system_arch)
+        if skip_reason:
+            log.info("Smoke test skipped: %s", skip_reason)
+        else:
+            appimages = [p for p in (outputs or []) if not p.name.endswith(".zsync")]
+
+            def _classify(paths, prefix):
+                """Split host libraries the app loaded into unexpected and expected ones."""
+                return classify_host_libs(paths, prefix, excluded_libs, set(excluded_debs),
+                                          package_names, bundle_libc)
+
+            smoke = run_smoke_test(
+                appdir, work_dir, seconds=args.smoke_test_seconds,
+                appimage=appimages[0] if appimages else None, classify=_classify,
+            )
+            log_smoke_result(smoke)
+            if not smoke.skipped:
+                test_label = _format_duration(time.monotonic() - t_test_start)
         total_sec = time.monotonic() - build_start
 
         log.info("============================================================")
         log.info("%s (v%s) finished successfully (exit code: 0)", __app_name__, __version__)
         log.info(
-            "  Timing    : total %s (APT %s | extract %s | prepare %s | package [%s] %s)",
+            "  Timing    : total %s (APT %s | extract %s | prepare %s | package [%s] %s | smoke test %s)",
             _format_duration(total_sec),
             _format_duration(apt_sec),
             _format_duration(extract_sec),
             _format_duration(prepare_sec),
             effective_runtime,
             _format_duration(package_sec),
+            test_label,
         )
         _log_warning_recap()
         if logfile:
