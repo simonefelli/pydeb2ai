@@ -1433,6 +1433,58 @@ def relocate_webkitgtk(appdir: Path) -> List[str]:
     return helpers
 
 
+# KDE Frameworks helper dirs (`usr/lib/<triplet>/libexec/kf6`, `.../kf5`).
+_KF_LIBEXEC_DIRS = ("kf6", "kf5")
+
+
+def link_kf_kioexec(appdir: Path) -> List[str]:
+    """Link a bundled KIO's `kioexec` into every directory Qt may see as the app's own;
+    return the links made (AppDir-relative).
+
+    KIO starts `kioexec` (to open a remote file in an app that only takes local
+    files) from `QCoreApplication::applicationDirPath()` and otherwise only from the
+    compiled-in `/usr/lib/<triplet>/libexec/kf6`, so a bundled KDE app ran the host's
+    copy, or nothing on a host without KDE. The app's directory is usr/bin, or under
+    `bundle_libc` the directory of the bundled loader: the same directories that get
+    a Qt6 `qt.conf` (`qt6_conf_dirs`). The wrapper shims resolve their own path with
+    `readlink -f`, so a symlink works for wrapped and native helpers alike.
+
+    The other KDE helpers need no link: KIO finds `kioworker` next to the bundled
+    libKF6KIOCore by itself, and `kconf_update`, `purposeprocess` (Purpose plugins
+    packaged as QML only; the Share menus of Okular and Kate run their plugins
+    in-process) and drkonqi are only ever looked up at the host path.
+    """
+    usr_lib = appdir / "usr/lib"
+    if not usr_lib.is_dir():
+        return []
+    target = None
+    for triplet_dir in sorted(p for p in usr_lib.iterdir() if p.is_dir() and not p.is_symlink()):
+        for kf in _KF_LIBEXEC_DIRS:
+            candidate = triplet_dir / "libexec" / kf / "kioexec"
+            if candidate.is_file():
+                target = candidate
+                break
+        if target is not None:
+            break
+    if target is None:
+        return []
+    root = appdir.resolve()
+    target = target.resolve()
+    linked: List[str] = []
+    for app_dir in qt6_conf_dirs(appdir):
+        app_dir.mkdir(parents=True, exist_ok=True)
+        app_dir = app_dir.resolve()
+        link = app_dir / "kioexec"
+        if link.exists() or link.is_symlink():
+            continue
+        link.symlink_to(os.path.relpath(target, app_dir))
+        linked.append(link.relative_to(root).as_posix())
+    if linked:
+        log.info("KIO: linked %s into %s (KIO starts it from the app's own directory)",
+                 target.relative_to(root).as_posix(), ", ".join(str(Path(l).parent) for l in linked))
+    return linked
+
+
 # A /usr path in a binary: /usr/<well-known dir>, optionally one more path component, and no
 # further name characters (so random bytes like '/usrX' are not listed).
 _USR_STRING_RE = re.compile(

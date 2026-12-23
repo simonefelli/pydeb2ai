@@ -72,6 +72,7 @@ from .appdir import (
     drop_python_sitecustomize_links,
     install_qtwebengine_libc_shim,
     install_wrap_bins_shims,
+    link_kf_kioexec,
     auto_wrap_named_helpers,
     auto_wrap_path_bins,
     install_loader_in_bin,
@@ -705,6 +706,8 @@ def run_build(args: argparse.Namespace) -> int:
         # A copy of ld-linux in usr/bin, preferred by AppRun and every shim, so apps see
         # usr/bin as their own executable's directory (/proc/self/exe).
         install_loader_in_bin(appdir, bundle_libc=bundle_libc, enabled=recipe.loader_in_bin)
+        # KIO starts kioexec from the app's own directory before the host path (v1.0.60).
+        link_kf_kioexec(appdir)
         # Host programs the app opens (browser, file manager) get the host's environment
         # back instead of AppRun's (v1.0.52, idea from Anylinux-AppImages' anylinux.so).
         if recipe.restore_host_env and apprun_is_generated(appdir):
