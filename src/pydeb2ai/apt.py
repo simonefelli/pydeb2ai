@@ -17,6 +17,7 @@ import hashlib
 import http.client
 import json
 import logging
+import os
 import lzma
 from pathlib import Path
 import re
@@ -615,10 +616,18 @@ class AptResolver:
         work_dir: Path,
         excluded: Set[str],
         dry_run: bool = False,
+        shared_cache: Optional[Path] = None,
     ) -> None:
         """`excluded` are the packages left to the host (exclude lists and the recipe's
-        `exclude:`/`pretend:`); `dry_run` resolves without downloading anything."""
+        `exclude:`/`pretend:`); `dry_run` resolves without downloading anything.
+
+        `shared_cache` (v1.0.64) is a directory of SHA256-checked .debs shared by every
+        recipe (`~/.cache/pydeb2ai/debs`): a .deb another app's build already downloaded
+        is linked from there instead of downloaded again, and new downloads are added."""
         self.index = index
+        self.shared_cache = shared_cache
+        # .debs taken from the shared cache instead of downloaded (v1.0.64).
+        self.from_shared = 0
         self.work_dir = work_dir
         self.excluded = set(excluded)
         self.dry_run = dry_run
@@ -718,6 +727,12 @@ class AptResolver:
                         deb_filename)
             local_dest.unlink()
 
+        # Not in this app's directory yet: another recipe's build may have it (v1.0.64).
+        if check and not local_dest.is_file() and self._take_from_shared(entry, local_dest):
+            self.from_shared += 1
+        elif check and local_dest.is_file():
+            self._add_to_shared(local_dest)
+
         if local_dest.is_file() or (is_local and Path(entry.filename).is_file()):
             log.debug("  CACHED: %s (skipping download)", deb_filename)
         elif self.dry_run:
@@ -733,6 +748,42 @@ class AptResolver:
         # stale files in work_dir are never extracted.
         self.entries[entry.name] = entry
         self.mark_active_deb(deb_filename)
+
+    def _take_from_shared(self, entry: PackageEntry, dest: Path) -> bool:
+        """Link (or copy) `entry`'s .deb from the shared cache to `dest` if it matches."""
+        if self.shared_cache is None:
+            return False
+        cached = self.shared_cache / dest.name
+        if not cached.is_file():
+            return False
+        if file_sha256(cached) != entry.sha256:
+            log.debug("  Shared cache copy of %s does not match the index; ignoring it", dest.name)
+            try:
+                cached.unlink()
+            except OSError:
+                pass
+            return False
+        _link_or_copy(cached, dest)
+        # The modification time marks the last use, for prune_shared_cache().
+        try:
+            os.utime(cached)
+        except OSError:
+            pass
+        log.debug("  SHARED CACHE: %s", dest.name)
+        return True
+
+    def _add_to_shared(self, path: Path) -> None:
+        """Put a SHA256-checked .deb into the shared cache (hard link when possible)."""
+        if self.shared_cache is None:
+            return
+        target = self.shared_cache / path.name
+        try:
+            if target.is_file():
+                return
+            self.shared_cache.mkdir(parents=True, exist_ok=True)
+            _link_or_copy(path, target)
+        except OSError as exc:
+            log.debug("  Could not add %s to the shared cache: %s", path.name, exc)
 
     def download_pending(self, jobs: int = DEFAULT_DOWNLOAD_JOBS) -> int:
         """Download every queued `.deb`, `jobs` at a time; return how many were downloaded.
@@ -766,6 +817,8 @@ class AptResolver:
                         f"({entry.sha256}); the mirror or the connection returned a different "
                         f"file. Try again later or use another mirror."
                     )
+            if check:
+                self._add_to_shared(dest)
             # The GIL makes this increment safe enough for a progress counter.
             counter["done"] += 1
             log.info("  DOWNLOADED [%d/%d]: %s", counter["done"], len(todo), entry.filename)
@@ -785,6 +838,43 @@ class AptResolver:
         # downloads it and walks its dependencies.
         self.excluded.discard(pkg_name)
         self.resolve_and_download(pkg_name)
+
+
+def _link_or_copy(src: Path, dest: Path) -> None:
+    """Hard-link `src` to `dest` (same file system), else copy it; atomic either way."""
+    tmp = dest.with_name(dest.name + f".part{os.getpid()}")
+    try:
+        if tmp.exists():
+            tmp.unlink()
+        try:
+            os.link(src, tmp)
+        except OSError:
+            shutil.copy2(src, tmp)
+        os.replace(tmp, dest)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+SHARED_CACHE_MAX_DAYS = 90
+
+
+def prune_shared_cache(cache: Path, max_days: int = SHARED_CACHE_MAX_DAYS) -> Tuple[int, int]:
+    """Delete shared-cache .debs no build used for `max_days` days; return (files, bytes)."""
+    if not cache.is_dir():
+        return 0, 0
+    limit = time.time() - max_days * 86400
+    files = size = 0
+    for path in cache.glob("*.deb"):
+        try:
+            st = path.stat()
+            if st.st_mtime < limit:
+                path.unlink()
+                files += 1
+                size += st.st_size
+        except OSError:
+            continue
+    return files, size
 
 
 # Asset-name tokens tried in priority order when picking an amd64 `.deb` from a release.

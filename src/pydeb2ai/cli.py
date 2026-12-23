@@ -88,17 +88,20 @@ from .appdir import (
     run_recipe_script,
     strip_desktop_icon_extensions,
 )
+from .manifest import build_manifest, check_outdated, log_outdated, write_manifest
 from .apprun import apprun_is_generated, detect_private_lib_dirs, install_host_env_helpers, write_apprun
 from .apt import (
     AptIndex,
     AptResolver,
     DEFAULT_DOWNLOAD_JOBS,
+    SHARED_CACHE_MAX_DAYS,
     acquire_github_releases,
     acquire_recipe_debs,
     build_sources_list,
     deb_arch_from_system,
     index_local_deb,
     load_excludedeblist,
+    prune_shared_cache,
     read_list_file,
 )
 from .drafter import draft_recipe
@@ -349,6 +352,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-j", "--jobs", type=int, default=DEFAULT_DOWNLOAD_JOBS, metavar="N",
                    help=f"Download up to N .debs and APT indexes at the same time "
                         f"(default {DEFAULT_DOWNLOAD_JOBS}; 1 downloads one by one)")
+    p.add_argument("--deb-cache", metavar="DIR", default=os.environ.get("PYDEB2AI_DEB_CACHE") or None,
+                   help="Directory of .debs shared by every recipe's build (default ~/.cache/pydeb2ai/debs)")
+    p.add_argument("--no-deb-cache", action="store_true",
+                   help="Keep downloaded .debs only in the app's own directory, as before v1.0.64")
+    p.add_argument("--outdated", nargs="+", metavar="PATH", default=None,
+                   help="List bundled packages that have newer versions in the sources recorded in "
+                        "these AppImages, AppDirs, manifest files or directories of AppImages")
     p.add_argument("--allow-unknown-keys", action="store_true", help="Disable strict YAML key validation")
     p.add_argument("--draft", metavar="PKG", default=None, help="Draft a starter YAML recipe for Debian package PKG by querying APT indexes")
     p.add_argument("--dist", default=None, help="Target Debian/Ubuntu suite for --draft (e.g. trixie, forky, stonking; defaults to host suite)")
@@ -388,6 +398,8 @@ def run_build(args: argparse.Namespace) -> int:
     repo_root = _repo_root()
     data_dir = repo_root / "data"
     cache_dir = _cache_dir()
+    # .debs shared by every recipe's build (v1.0.64); --no-deb-cache keeps each app's own.
+    deb_cache = None if args.no_deb_cache else Path(args.deb_cache or cache_dir / "debs").expanduser()
     system_arch = _detect_system_arch(args.arch)
     try:
         deb_arch = deb_arch_from_system(system_arch)
@@ -453,6 +465,8 @@ def run_build(args: argparse.Namespace) -> int:
                 shutil.rmtree(appdir)
 
         active_debs: List[str] = []
+        sources: List[str] = []
+        resolver: Optional[AptResolver] = None
         apt_index: Optional[AptIndex] = None
         excluded_debs: set = set()
         extra_local_debs: List[Path] = []
@@ -535,6 +549,7 @@ def run_build(args: argparse.Namespace) -> int:
                 work_dir=work_dir,
                 excluded=excluded,
                 dry_run=args.dry_run,
+                shared_cache=deb_cache,
             )
             # GitHub release and ingredients.debs files are part of the build even though no
             # dependency names them.
@@ -570,6 +585,14 @@ def run_build(args: argparse.Namespace) -> int:
             unresolved_count: Optional[int] = len(resolver.unresolved)
             if resolver.verified:
                 log.info("SHA256 of %d downloaded or cached .deb(s) matches the APT index", resolver.verified)
+            if resolver.from_shared:
+                log.info("Shared .deb cache: %d .deb(s) taken from %s instead of downloaded",
+                         resolver.from_shared, deb_cache)
+            if deb_cache is not None and not args.dry_run:
+                pruned, pruned_bytes = prune_shared_cache(deb_cache)
+                if pruned:
+                    log.info("Shared .deb cache: removed %d .deb(s) unused for %d days (%s)",
+                             pruned, SHARED_CACHE_MAX_DAYS, _human_size(pruned_bytes))
         else:
             # No dist: (local .debs only), so nothing was resolved.
             unresolved_count = None
@@ -769,6 +792,21 @@ def run_build(args: argparse.Namespace) -> int:
         if recipe.post_script:
             run_recipe_script(recipe.post_script, cwd=appdir, label="post_script")
 
+        # What this AppImage is made of, for `--outdated` (v1.0.64).
+        pins = {}
+        for raw in (recipe.ingredients.packages or ([recipe.ingredients.package] if recipe.ingredients.package else [])):
+            if "=" in raw:
+                name, ver = raw.split("=", 1)
+                pins[name.split(":", 1)[0].strip()] = ver.strip()
+        write_manifest(appdir, build_manifest(
+            tool_version=__version__, app=recipe.app, recipe_path=recipe.source_path,
+            recipe_text=recipe.raw_text, arch=system_arch, deb_arch=deb_arch,
+            dist=recipe.ingredients.dist, sources=sources,
+            entries=resolver.entries if resolver is not None else {},
+            active_debs=active_debs if active_debs else [p.name for p in sorted(work_dir.glob("*.deb"))],
+            pins=pins, bundle_libc=bundle_libc, app_version=version, host_os=_detect_host_os(),
+        ))
+
         normalize_permissions(appdir)
 
         # Reports only: what the host must supply, and where the size comes from.
@@ -870,6 +908,23 @@ def run_build(args: argparse.Namespace) -> int:
         return 1
 
 
+def run_outdated(args: argparse.Namespace) -> int:
+    """`--outdated PATH...`: compare bundled package versions with the current sources."""
+    start_dir = Path.cwd().resolve()
+    logfile = _resolve_logfile(args, start_dir, "outdated")
+    _setup_logging(logfile=logfile, verbose=args.verbose)
+    t0 = time.monotonic()
+    reports = check_outdated(args.outdated, jobs=args.jobs)
+    stale = log_outdated(reports)
+    failed = sum(1 for r in reports if r.error and not r.checked)
+    log.info("============================================================")
+    log.info("--outdated: %d checked, %d to rebuild, %d could not be checked (%s)",
+             len(reports) - failed, stale, failed, _format_duration(time.monotonic() - t0))
+    if logfile:
+        log.info("  Debug log : %s", logfile)
+    return 1 if failed and failed == len(reports) else 0
+
+
 def run_draft(args: argparse.Namespace) -> int:
     """Query Debian/Ubuntu APT indexes and write or print a starter YAML recipe."""
     start_dir = Path.cwd().resolve()
@@ -944,6 +999,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     if args.jobs < 1:
         parser.error("--jobs must be 1 or more")
+    if args.outdated:
+        return run_outdated(args)
     if args.draft:
         return run_draft(args)
     if not args.recipe:

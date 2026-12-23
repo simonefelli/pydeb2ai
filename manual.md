@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.63`  
+**Version:** `1.0.64`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.63.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.64.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -94,13 +94,16 @@ pydeb2ai [OPTIONS] RECIPE
 | `--smoke-test-seconds N` | — | How long the smoke test lets the app run (default `10`; `0` skips the test). |
 | `-j N`, `--jobs N` | — | Download up to `N` `.deb`s and APT indexes at the same time (v1.0.56, default `6`; `1` downloads one by one as before). A higher value helps on a slow-to-answer mirror; the result is the same whatever the value. |
 | `--allow-unknown-keys` | — | Disable strict YAML key validation (useful for experimental or third-party recipes). |
+| `--deb-cache DIR` | `PYDEB2AI_DEB_CACHE` | Directory of `.deb`s shared by every recipe's build (v1.0.64, default `~/.cache/pydeb2ai/debs`, see [Shared `.deb` Cache](#shared-deb-cache-v1064)). |
+| `--no-deb-cache` | — | Keep downloaded `.deb`s only in the app's own directory, as before v1.0.64. |
+| `--outdated PATH...` | — | List the bundled packages that have newer versions in the sources recorded in these AppImages, AppDirs, manifest files or directories of AppImages (v1.0.64, see [Bundle Manifest and `--outdated`](#bundle-manifest-and---outdated-v1064)). Builds nothing. |
 | `--draft PKG` | — | Query Debian APT indexes for `PKG`, inspect its dependency tree, and emit a starter YAML recipe (to stdout or `-o`). |
 | `--dist SUITE` | — | Target Debian suite for `--draft` (e.g. `trixie`, `forky`; defaults to host suite). |
 | `--host SUITE` | — | Host Debian suite for `--draft` cross-release detection (defaults to `/etc/os-release`). |
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.63` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.64` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -378,6 +381,23 @@ While the app runs, the smoke test asks the test display twice a second which to
 Matching ignores case, as KDE's task manager does. Wayland compositors match the window's app id against the `.desktop` file name and also read `StartupWMClass=`; the test display is X11 only, so a Wayland-only problem is not seen. The display check is skipped, with an INFO line, if the display cannot be asked (the smoke test still runs).
 
 The build itself checks the `.desktop` file's `Icon=` after `.DirIcon` is chosen: a missing `Icon=` or an absolute path (it does not exist once the AppImage is integrated) is a WARNING; no copy in `usr/share/icons/hicolor` (integrators then fall back to `.DirIcon`) and only bitmaps smaller than 128 px with no SVG (blurry on large docks) are INFO lines starting `Desktop icon:`.
+
+### Bundle Manifest and `--outdated` (v1.0.64)
+Every build writes `usr/share/pydeb2ai/manifest.json` into the AppDir, so each AppImage records how it was made: the pydeb2ai version, the build time and host, the recipe's path and full text, the architecture, the APT source lines (PPAs expanded), and every bundled package with its version, source package, the SHA256 of its `.deb` and its download URL (`"local"` for a recipe's own `.deb`). `.deb`s that came from no APT index (GitHub releases, `ingredients.debs` without `dist:`) are listed by file name. The file is plain JSON, about 100 bytes per package.
+
+```sh
+pydeb2ai --outdated out/                       # every *.AppImage in out/
+pydeb2ai --outdated ~/Apps/Kate-*.AppImage kdenlive/kdenlive.AppDir
+```
+For each AppImage, `--outdated` takes the manifest out with the AppImage runtime's own `--appimage-extract usr/share/pydeb2ai/manifest.json` (into a temporary directory; no FUSE needed), downloads the current indexes of the recorded source lines once for all AppImages that share them, and logs:
+* `WARNING <app> (<file>): 3 of 640 bundled packages have newer versions; rebuild with `pydeb2ai <recipe>`: libfoo1 2.0-1 -> 2.0-2, ...` — rebuild it (the same recipe gives the new versions);
+* `<app> (<file>): up to date (640 packages checked, built ...)`;
+* INFO lines for packages the recipe pins with `name=version` although newer ones exist, packages no longer in the sources (renamed by a transition, or removed), and what could not be checked (local `.deb`s, GitHub releases).
+
+It builds and changes nothing. AppImages built before v1.0.64 have no manifest and are reported as such. The exit code is 1 only when nothing could be checked.
+
+### Shared `.deb` Cache (v1.0.64)
+Each app's build keeps its `.deb`s in `./<app>/`, so before v1.0.64 the same Qt, KDE Frameworks or GTK packages were downloaded again for every app. Now every `.deb` whose SHA256 matched the APT index is also put into `~/.cache/pydeb2ai/debs` (a hard link when both are on the same file system, so it takes no extra space; a copy otherwise), and a build takes a `.deb` it lacks from there instead of downloading it, after checking its SHA256 against the index again. A copy that does not match is deleted and downloaded. The log says `Shared .deb cache: 96 .deb(s) taken from ... instead of downloaded` (gThumb after Font Manager in a trixie test: 34 downloads instead of 130). `.deb`s no build used for 90 days are deleted from the shared directory at the end of the APT phase. `--deb-cache DIR` (or `PYDEB2AI_DEB_CACHE`) moves it, `--no-deb-cache` turns it off. Local `.deb`s are never put there.
 
 ### Pinned Tool Downloads (v1.0.52)
 `appimagetool` (1.9.1), the `uruntime` builder and runtime header (v0.8.5) and the upstream `AppRun` binary are downloaded from fixed releases and checked against a SHA256 written in `src/pydeb2ai/tools.py`, on download and every time the cached copy in `~/.cache/pydeb2ai` is used. A damaged cached copy is downloaded again; a download with the wrong SHA256 stops the build. Before, they came from the moving "continuous"/"latest" releases and the first cached copy was used forever without a check. An `appimagetool` (or `uruntime-appimage-dwarfs-<arch>`) on `PATH` or in the working directory is still used as is, unchecked: that is how to use a newer release. Since v1.0.63 the AppImage runtime that `appimagetool` writes at the head of each SquashFS AppImage is pinned too (`runtime-<arch>` of type2-runtime's dated release `20251108`) and passed with `--runtime-file`; before, `appimagetool` downloaded it from the moving "continuous" release on every build, unchecked. `PYDEB2AI_RUNTIME_FILE=/path/to/runtime` uses another runtime file instead (unchecked, your choice).
@@ -691,6 +711,7 @@ All tests use Python's built-in `unittest` module and verify:
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * `--draft` leaving the host's `zoneinfo` paths out of `binpatch_files:`, and the plain-draft darktable recipe (v1.0.54, `tests/test_drafter.py`, `tests/test_recipe.py`)
 * The Qt6 `qt.conf` in `usr/bin` and next to the real loader (not the `lib64` symlink), its keys pointing into the bundle only for bundled directories, the Qt6 and plugin/data-dir AppRun defaults (`MAGIC` only with a bundled libmagic), the Qt5 `qt.conf` unchanged, and the compiled-in `/usr` path report with its `env:` coverage and host split (v1.0.59, `tests/test_v1059.py`)
+* The bundle manifest (contents, sorted packages, local and other `.deb`s, pins) written into the AppDir by the offline pipeline, read back from an AppDir, a `.json` file and an AppImage's `--appimage-extract`; `--outdated` comparing versions (newer, pinned, gone, unchecked), reading each set of source lines once, its log lines and exit code; the shared `.deb` cache (a second app takes the first one's `.deb`s, a damaged shared copy is replaced, an app's existing cache fills it, `None` turns it off, pruning by age) and the new options (v1.0.64, `tests/test_v1064.py`)
 * The smoke test's window check against a real `Xvfb` (an `xterm` with its own class: window, `WM_CLASS`, screenshot), the PNG writer, the window/`.desktop` matching rules and their log lines, `startup_wm_class:` writing `StartupWMClass=` into `[Desktop Entry]` only, the `Icon=` report, and the pinned AppImage runtime with `PYDEB2AI_RUNTIME_FILE` (v1.0.63, `tests/test_v1063.py`)
 * `--draft` adding the Qt SQLite driver (server drivers as suggestions) and `ffmpeg`/`mediainfo` when the app runs them from its own directory, the smoke test's WARNING for libraries left to the host that the machine lacks, and the plain-draft Shotcut recipe (v1.0.62, `tests/test_v1062.py`)
 * `bundle_libc` AppRun dropping the host's `LD_PRELOAD` unless `PYDEB2AI_KEEP_LD_PRELOAD=1` (a recipe's `LD_PRELOAD` still applies, the host's value is saved for host programs), the debug log listing the sorted environment, and no verified recipe repeating the Qt6 paths the build sets while Qt5 and Zoom's own Qt paths stay (v1.0.61, `tests/test_v1061.py`)
