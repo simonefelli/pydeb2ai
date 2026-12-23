@@ -1,17 +1,28 @@
-# This file lists libraries that we will assume to be present on the host system and hence
-# should NOT be bundled inside AppImages. This is a working document; expect it to change
-# over time. File format: one filename per line. Each entry should have a justification comment.
+# Shared libraries (by file name, usually the soname) that pydeb2ai deletes from the
+# AppDir after extraction, so the host's copy is used. Format: one file name per line,
+# `#` starts a comment (whole line or after an entry). Each entry should have a
+# justification comment. data/excludedeblist does the same for whole packages before
+# download; this list also catches libraries that arrive inside packages that list
+# does not block (third-party .debs, renamed packages).
+#
+# Since v1.0.48 the host check keeps a listed library when the host's copy is missing
+# or lacks a symbol or symbol version that bundled files use, except the graphics
+# driver and daemon-client libraries (host-only: libGL/EGL/GLX/GLES/GLdispatch/OpenGL,
+# libdrm, libgbm, libglapi, libjack, libpipewire), which always come from the host.
+# Under `bundle_libc: true` the glibc libraries below are kept, not deleted.
+# A recipe can keep a listed library anyway with `include_libs:`.
+# Origin: pkg2appimage's excludelist, reviewed against trixie (glibc 2.41) in v1.0.53.
 
 # See the useful tool at https://abi-laboratory.pro/index.php?view=navigator&symbol=hb_buffer_set_cluster_level#result
 # to investigate issues with missing symbols.
 
-ld-linux.so.2
+ld-linux.so.2 # i386 loader (for --arch i386 builds)
 ld-linux-x86-64.so.2
 libanl.so.1
 libBrokenLocale.so.1
-libcidn.so.1
 # libcrypt.so.1 # Not part of glibc anymore as of Fedora 30. See https://github.com/slic3r/Slic3r/issues/4798 and https://pagure.io/fedora-docs/release-notes/c/01d74b33564faa42959c035e1eee286940e9170e?branch=f28
 libc.so.6
+libc_malloc_debug.so.0 # glibc >= 2.34
 libdl.so.2
 libm.so.6
 libmvec.so.1
@@ -21,15 +32,17 @@ libnss_compat.so.2
 libnss_dns.so.2
 libnss_files.so.2
 libnss_hesiod.so.2
-libnss_nisplus.so.2
-libnss_nis.so.2
+libnss_nisplus.so.2 # separate libnss-nisplus package since glibc 2.32
+libnss_nis.so.2 # separate libnss-nis package since glibc 2.32
 libpthread.so.0
 libresolv.so.2
 librt.so.1
 libthread_db.so.1
 libutil.so.1
-# These files are all part of the GNU C Library which should never be bundled.
-# List was generated from a fresh build of glibc 2.25.
+# These files are part of the GNU C Library, which is never bundled unless the recipe
+# sets `bundle_libc: true` (then all of them are kept). List first generated from
+# glibc 2.25; checked against trixie's libc6 (2.41) in v1.0.53: libcidn.so.1 is gone,
+# libc_malloc_debug.so.0 is new.
 
 libstdc++.so.6
 # Workaround for:
@@ -44,8 +57,14 @@ libEGL.so.1
 
 libGLdispatch.so.0
 libGLX.so.0
+libGLESv2.so.2
+libGLESv1_CM.so.1
 # reported to be superfluent and conflicting system libraries (graphics driver)
 # see https://github.com/linuxdeploy/linuxdeploy/issues/89
+# libGLESv2/libGLESv1_CM (v1.0.53) are glvnd dispatchers like libGLX: they must match
+# the host's libGLdispatch.so.0.
+# libvulkan.so.1 (the Vulkan loader) is not listed: a bundled loader still loads the
+# host's drivers (ICDs), and the drivers themselves (mesa-vulkan-drivers) stay on the host.
 
 libOpenGL.so.0
 # Qt installed via install-qt.sh apparently links to this library
@@ -61,7 +80,7 @@ libdrm.so.2
 # Unrecognized OpenGL version
 
 libglapi.so.0
-# Part of mesa
+# Part of mesa (merged into libgallium since Mesa 25, kept for older suites such as noble)
 # known to cause problems with graphics, see https://github.com/RPCS3/rpcs3/issues/4427#issuecomment-381674910
 
 libgbm.so.1
@@ -117,6 +136,11 @@ libwayland-client.so.0
 # libpango-1.0.so.0: undefined symbol: hb_ot_layout_get_horizontal_baseline_tag_for_script
 # See https://github.com/AppImageCommunity/pkg2appimage/issues/528
 
+# pydeb2ai note: data/excludedeblist leaves libpango-1.0-0/libpangocairo/libpangoft2 to
+# the host although GLib is bundled. That works because every target suite is as new as
+# the host or newer, so bundled GLib is never older than host Pango needs; a recipe
+# whose target is OLDER than its host may need those packages in include_debs.
+
 # Commented as we currently bundle libpango
 # If libthai is bundled but libpango is not, this error can happen:
 # audacity: /tmp/.mount_AudaciUsFbON/usr/lib/libthai.so.0: version `LIBTHAI_0.1.25' not found (required by /usr/lib64/libpango-1.0.so.0)
@@ -167,7 +191,7 @@ libharfbuzz.so.0
 libcom_err.so.2
 libexpat.so.1
 libgcc_s.so.1
-libgpg-error.so.0
+libgpg-error.so.0 # see the Spotify workaround below
 # libgssapi_krb5.so.2 # Disputed, seemingly needed by Arch Linux since Kerberos is named differently there
 # libgssapi.so.3 # Seemingly needed when running Ubuntu 14.04 binaries on Fedora 23
 # libhcrypto.so.4 # Missing on openSUSE LEAP 42.0
@@ -191,12 +215,11 @@ libuuid.so.1
 # libwind.so.0 # Missing on openSUSE LEAP 42.0
 libz.so.1
 
-# Workaround for:
+# libgpg-error.so.0 (listed above) was also added as a workaround for:
 # e.g., Spotify
 # relocation error: /lib/x86_64-linux-gnu/libgcrypt.so.20:
 # symbol gpgrt_lock_lock, version GPG_ERROR_1.0 not defined
 # in file libgpg-error.so.0 with link time reference
-libgpg-error.so.0
 
 libjack.so.0
 # it must match the ABI of the JACK server which is installed in the base system

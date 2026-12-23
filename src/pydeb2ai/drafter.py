@@ -938,6 +938,9 @@ def draft_recipe_from_index(
     excl_debs = _load_list_entries(excludedeblist_path)
     if excl_debs is not None:
         include_debs = [p for p in include_debs if p in excl_debs]
+        # Excludes data/excludedeblist already makes (Mesa, GnuPG, procps, systemd since
+        # v1.0.53) would only repeat the global list in every recipe.
+        exclude = [p for p in exclude if p not in excl_debs]
     excl_libs = _load_list_entries(excludelist_path)
     if excl_libs is not None:
         include_libs = [lib for lib in include_libs if lib in excl_libs]

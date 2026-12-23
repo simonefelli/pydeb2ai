@@ -143,14 +143,14 @@ class TestCheckHostPackages(unittest.TestCase):
         return resolver, result
 
     def test_too_old_library_is_bundled_with_its_deps(self):
-        host = HostPackages(versions={"libgpg-error0": "1.51-4", "libcairo2": "1.18.2-2",
+        host = HostPackages(versions={"libgpg-error0": "1.51-4", "libcairo2": "1.18.4-0.1",
                                       "dpkg": "1.22", "libgl1": "1.7", "libc6": "2.41-12"})
         resolver, result = self._run(host)
         self.assertIn("libgpg-error0", result.kept)
         self.assertIn("libgcrypt20 needs libgpg-error0 (>= 1.56), host has 1.51-4", result.kept["libgpg-error0"])
         self.assertIn("libgpg-error0", resolver.entries)
         self.assertIn("libnewdep", resolver.entries)  # the kept package's own deps
-        self.assertNotIn("libcairo2", result.kept)  # "=" pin skipped
+        self.assertNotIn("libcairo2", result.kept)  # "=" pin to the same upstream release: skipped (v1.0.53)
         self.assertEqual(result.pins_skipped, 1)
         self.assertIn("dpkg", result.non_library)
         self.assertIn("libgl1", result.host_too_old)  # driver: never bundled
