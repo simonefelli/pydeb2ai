@@ -245,6 +245,14 @@ _SHARED_LIB_DIRS = frozenset(
 
 _HARDCODED_USR_RE = re.compile(rb"/usr/(?:share/|lib/(?!debug/))[A-Za-z0-9._+-]+")
 
+# Host system data that a bundle never carries: relocating these strings would make the
+# app look for them inside the AppDir and find nothing. darktable 5.4.1's geotagging
+# module reads /usr/share/zoneinfo/zone.tab (then /usr/lib/zoneinfo/zone.tab) for its
+# time zone list; the strings sit in 16-byte .rodata constants, so the scan also sees
+# overlapping fragments such as `/usr/share/zoneineinfo` and `/usr/lib/zoneinf`, hence
+# the short `zonei` prefix. A file whose only hits are these is not listed.
+_HOST_DATA_USR_RE = re.compile(r"/usr/(?:share|lib)/zonei")
+
 # Library sonames named as strings in the app's own ELF files. A library the app
 # loads with dlopen() at runtime is never a package dependency, so it is missing from
 # the AppDir unless the recipe lists it: Audacity 3.7.7 opens `libavformat.so.%d`
@@ -431,6 +439,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         else:
             continue
         hits = sorted({m.group().decode("ascii", "replace") for m in pattern.finditer(data)})
+        hits = [h for h in hits if not _HOST_DATA_USR_RE.match(h)]
         if hits:
             rel_cand = cand.relative_to(root_dir).as_posix()
             matched_paths.append(rel_cand)

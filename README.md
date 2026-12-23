@@ -102,7 +102,7 @@ pydeb2ai/
 │   ├── excludedeblist       # Base Debian packages excluded by default
 │   └── excludelist          # Base shared libraries excluded by default
 ├── tests/                   # Automated unittest suite (incl. offline end-to-end build test)
-├── verified_yml/            # 78 recipes: 28 Trixie-on-Trixie, 28 native Forky-on-Forky, 10 Forky-on-Trixie, 2 Ubuntu Stonking-on-Trixie, 10 Ubuntu Resolute-on-Trixie
+├── verified_yml/            # 79 recipes: 28 Trixie-on-Trixie, 28 native Forky-on-Forky, 10 Forky-on-Trixie, 2 Ubuntu Stonking-on-Trixie, 11 Ubuntu Resolute-on-Trixie
 ├── examples/
 │   └── example.yml          # Commented reference recipe template
 ├── manual.md                # Comprehensive user & recipe authoring manual

@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.0.51, 2026-12-23)
+## Current State (v1.0.54, 2026-12-23)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 78 verified recipes, 227 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 79 verified recipes, 229 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing, dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -29,9 +29,9 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 78 verified recipes, 227 `unitte
 3. **Prepare:** icons, lib-dir flattening, WebKitGTK relocation, AppRun (recipe `env:` over automatic defaults), `.desktop`/`qt.conf`, `prune_docs`/`binpatch_files`, `script:`, desktop validation, caches, shims, `loader_in_bin`, version detection, `binpatch`/`union`, library half of the host check and excludelist pruning, `.DirIcon`, `post_script:`, permissions, build reports.
 4. **Package:** `appimagetool` or `uruntime` into `./out/` or the `-o`/`output:` target, then the timing summary and warning recap.
 
-### Verified recipes (`verified_yml/`, 78)
+### Verified recipes (`verified_yml/`, 79)
 * `trixy_on_trixy/` (28) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50).
-* `forky_on_trixy/` (10), `resolute_on_trixy/` (10: Audacity, Blender, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio), `stonking_on_trixy/` (2): cross-release, `bundle_libc: true`.
+* `forky_on_trixy/` (10), `resolute_on_trixy/` (11: Audacity, Blender, darktable, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio), `stonking_on_trixy/` (2): cross-release, `bundle_libc: true`.
 
 ### Known caveats
 * `union: true` (legacy `libunionpreload.so`) does not intercept the `openat`-style calls of glibc 2.41 / GLib 2.84; prefer a direct AppRun with path relocation.
@@ -634,3 +634,12 @@ Commented source and an up-to-date change log (no behaviour change).
 * **Checked:** the Python syntax tree of every source file, with docstrings removed, is identical to v1.0.50's; all tests pass.
 * **`ai_log.md`:** a "Current State" section at the top (modules, pipeline, recipe sets, caveats, open items); release sections in one order (oldest first: v1.0.42 to v1.0.50 had been added newest first after v1.0.41); the v1.0.1/v1.0.2 headings now follow the release format.
 * **Docs & Tests:** `README.md` (project layout lists `hostcheck.py` and `report.py`), `manual.md` (version, test list). Added 1 test (227 total): every module, class and function in `src/pydeb2ai/` has a docstring.
+
+---
+
+## v1.0.54 (2026-12-23)
+darktable from a plain `--draft`, and a draft fix it showed.
+* **`--draft`:** the host's time zone data (`/usr/share/zoneinfo`, `/usr/lib/zoneinfo`) no longer counts as a hardcoded `/usr` path for `binpatch_files:`. darktable 5.4.1's geotagging module reads `/usr/share/zoneinfo/zone.tab` for its time zone list; the bundle has no tzdata, so the patched module (`././share/zoneinfo/...`) found nothing. The strings sit in 16-byte `.rodata` constants, so the scan sees overlapping fragments (`/usr/share/zoneineinfo`, `/usr/lib/zoneinf`); the filter matches the `zonei` prefix.
+* **New `verified_yml/resolute_on_trixy/Darktable-resolute.yml`:** darktable 5.4.1 from Ubuntu 26.04, the `--draft` output with no hand edits (`loader_in_bin`, `binpatch_files` for `libdarktable.so` and `darktable-rs-identify`, helpers auto-wrapped). 190 MB.
+* **Checked:** built in a `debian:trixie` container with a desktop library set (host check bundled only `libgpg-error0`, no warnings). As a normal user under Xvfb: the GUI opens a JPEG in the darkroom, the lighttable opens, `darktable-cli` exports a PNG, the bundled lensfun database is loaded (strace), and geotagging reads the host's `zone.tab` (strace; before the fix it looked inside the AppDir). Not checked: RAW files (no sample reachable), OpenCL on a real GPU.
+* **Docs & Tests:** `README.md`, `manual.md` (darktable recipe, draft note, test list). Added 2 tests (229 total).
