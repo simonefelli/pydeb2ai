@@ -91,12 +91,19 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
+GitHub runs the same suite on Python 3.9 and 3.13 for every pull request and every push to `main` (`.github/workflows/tests.yml`).
+
+## Releases
+
+Releases are tagged `vX.Y.Z` and published on the repository's GitHub Releases page with a ZIP of the tree; what changed is in [`CHANGELOG.md`](CHANGELOG.md).
+
 ---
 
 ## Project Layout
 
 ```text
 pydeb2ai/
+├── .github/workflows/tests.yml  # CI: the test suite on Python 3.9 and 3.13 for every pull request
 ├── pydeb2ai                 # Executable launcher
 ├── src/pydeb2ai/
 │   ├── __init__.py          # Package version
@@ -127,6 +134,7 @@ pydeb2ai/
 ├── manual.md                # Comprehensive user & recipe authoring manual
 ├── ai_log.md                # Current architecture overview & release-by-release change log
 ├── LICENSE                  # MIT License
+├── CHANGELOG.md             # User-facing release notes
 └── README.md
 ```
 

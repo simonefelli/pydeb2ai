@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.0.65, 2026-12-23)
+## Current State (v1.1.0, 2026-12-23)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 82 verified recipes, 384 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 82 verified recipes, 387 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -788,3 +788,10 @@ Last part of the list: signed APT indexes, several recipes in one run, `--lint`;
 * **All 25 buildable trixie recipes in one run** (`debian:trixie` container, normal user, one shared cache; QGIS, Pdfbooklet, Weasis and Zoom left out as before): 25 built in 12 min; 19 kept running with a window. The other six are the container, not the bundle: GNOME Disks needs udisks, Mumble aborts without PipeWire's `client.conf`, MuPDF needs a file argument, Xsane aborts in D-Bus without SANE's daemon, Grub Customizer runs `pkexec`, WebHTTrack is a server that opens a browser. Window matching: Dia, Font Manager, HexChat and Okular match through `StartupWMClass=`; 14 matched by file name only and GhostWriter and qpwgraph not at all, so those 16 trixie recipes got `startup_wm_class:` with the class the test saw.
 * **All 25 buildable forky recipes in one run** (`debian:forky` container, same setup): 25 built in 13m49s, the same six container-only stops as on trixie, and the same 16 apps without a class match with the same classes (VLC and QDirStat are Qt6 there and still report `vlc` and `QDirStat`), so the 16 `forky_on_forky` recipes got the same `startup_wm_class:` lines. The user's first v1.0.65 run (forky_on_trixy gThumb on trixie: signed index OK, pinned runtime, manifest, window after 1.1 s, `Warnings: none`) suggested the same class, so the 8 `forky_on_trixy` recipes of those apps (same forky packages) got it too. `--lint` over all recipes: 0 errors, 0 warnings.
 * **Docs & Tests:** `README.md` (features, module tree), `manual.md` (several recipes, `--lint`, signed indexes, options, test list), this file. Added 27 tests (384 total) in `tests/test_v1065.py` and `tests/test_v1065_release.py` (real `gpg` keys, checked by `sqv` and `gpgv` in a trixie container).
+
+## v1.1.0 (2026-12-23)
+The first tagged release (the user's "yes" to naming it 1.1.0 and running the tests on every pull request). No change in behaviour from v1.0.65.
+* **Release:** git tag `v1.1.0` on `main` after this change and the beginner guide (`appimage-basics.md`) are merged, and a GitHub Release with the notes from `CHANGELOG.md` and the ZIP of the tree (`pydeb2ai-v1.1.0.zip`, made with `git archive --prefix=pydeb2ai-v1.1.0/`). Versions 1.0.1 to 1.0.65 were never tagged.
+* **`CHANGELOG.md`:** new, user-facing notes per release; this file stays the engineering log.
+* **CI (`.github/workflows/tests.yml`):** the `unittest` suite on `ubuntu-24.04` with Python 3.9 (the oldest supported) and 3.13 (trixie's), for every pull request, every push to `main` and by hand. The runner gets `desktop-file-utils`, `dpkg-dev`, `gcc`, `gnupg`, `gpgv`, `xterm`, `xvfb` and `zstd`; tests needing anything else (`sqv`) skip themselves.
+* **Docs & Tests:** `README.md` (CI, Releases, layout), `manual.md` (version, CI, test list), this file. Added 3 tests (387 total) in `tests/test_v110.py`: the version in `__init__.py` matches `manual.md` (header, ZIP name, `--version` line), `ai_log.md` (Current State and the last section) and the first `CHANGELOG.md` entry.

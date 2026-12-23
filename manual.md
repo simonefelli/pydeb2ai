@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.65`  
+**Version:** `1.1.0`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.65.zip -d pydeb2ai
+unzip pydeb2ai-v1.1.0.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -114,7 +114,7 @@ The exit code is 1 when any build failed. With several recipes `-o` must be a di
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.65` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.1.0` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -726,6 +726,8 @@ Host side: OpenGL/Vulkan drivers and `libjack.so.0` come from the host. Ubuntu s
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
+GitHub runs the same suite on Python 3.9 and 3.13 for every pull request and every push to `main` (`.github/workflows/tests.yml`); tests that need a tool the runner lacks skip themselves.
+
 All tests use Python's built-in `unittest` module and verify:
 * YAML parsing, inline comments, multiline block scalars, flow lists, double-quoted escapes, `env:` key validation, schema validation, and `output:` key parsing (`tests/test_recipe.py`)
 * Debian Policy §5.6.12 version comparison (`tests/test_debver.py`)
@@ -757,4 +759,5 @@ All tests use Python's built-in `unittest` module and verify:
 * The exclude lists have no duplicate or malformed entries and none of the package names that no longer exist in trixie, forky or resolute; the GLES dispatchers are host-only; `bundle_libc` keeps every glibc library; split source families (exact pins, siblings of packages the check bundled) and the upstream-version comparison (v1.0.53, `tests/test_v1053.py`)
 * The smoke test after each build: loader errors and softer lines in the app's output, host libraries split by soname into expected ones (drivers and what they need, NSS, the exclude lists) and gaps, plug-in dirs as INFO, the private environment, the `smoke_test:` key, `--no-smoke-test` and the skip reasons, and real runs under `Xvfb` (still running, early quit with a loader error, a signal, the throw-away `HOME`, a helper that left the session) and the VLC recipes bundling `libv4l-0t64` (v1.0.55, `tests/test_v1055.py`); the pipeline passes the packaged AppImage to it (`tests/test_pipeline.py`)
 * Host programs the app opens get the host's environment back: the AppRun save snippet in every generated mode, `host-run`, the `xdg-open` and `gio-launch-desktop` helpers run against a small AppDir, `PYDEB2AI_KEEP_ENV`, a second AppRun keeping the first saved values, the `restore_host_env:` key; pinned tool downloads with SHA256 checks of cached and downloaded files (v1.0.52, `tests/test_v1052.py`)
+* The version number agrees in `src/pydeb2ai/__init__.py`, this manual, `ai_log.md` and `CHANGELOG.md` (v1.1.0, `tests/test_v110.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes
