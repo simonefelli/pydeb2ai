@@ -401,6 +401,10 @@ PATH_ENV_DEFAULTS: Tuple[Tuple[str, Tuple[str, ...], str], ...] = (
     ("FOLKS_BACKEND_PATH", ("usr/lib/*/folks/*/backends",), "dir"),
     # libmagic's compiled database: it must match the bundled libmagic's format version.
     ("MAGIC", ("usr/lib/file/magic.mgc", "usr/share/file/magic.mgc", "usr/share/misc/magic.mgc"), "file"),
+    # Debian's pandoc reads its templates and data files (pandoc-data) from the compiled-in
+    # /usr/share/pandoc; Cabal's Paths module lets `pandoc_datadir` move it (v1.0.61:
+    # GhostWriter's pandoc preview failed "Could not find data file .../abbreviations").
+    ("pandoc_datadir", ("usr/share/pandoc",), "dir"),
 )
 
 

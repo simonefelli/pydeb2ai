@@ -139,3 +139,17 @@ class TestRecipesWithoutQt6Paths(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPandocDataDir(unittest.TestCase):
+    """v1.0.61: a bundled pandoc-data gets `pandoc_datadir` (Debian's pandoc names /usr/share/pandoc)."""
+
+    def test_pandoc_datadir_set_for_bundled_data(self):
+        from pydeb2ai.appdir import path_env_defaults
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "X.AppDir"
+            app.mkdir()
+            self.assertNotIn("pandoc_datadir", path_env_defaults(app))
+            (app / "usr/share/pandoc/data").mkdir(parents=True)
+            (app / "usr/share/pandoc/data/abbreviations").write_text("Mr.\n")
+            self.assertEqual(path_env_defaults(app)["pandoc_datadir"], "$HERE/usr/share/pandoc")
