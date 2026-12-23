@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.0.51, 2026-12-23)
+## Current State (v1.0.52, 2026-12-23)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 78 verified recipes, 227 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 78 verified recipes, 244 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing, dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -17,16 +17,17 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 78 verified recipes, 227 `unitte
 * **`apt.py`:** `Packages` index download/parsing (`.xz` > `.gz` > plain, flat repos, PPAs over HTTPS), local `.deb` indexing, the recursive resolver (`Pre-Depends`/`Depends`, `Provides`, `|` alternatives, exclude lists, `pretend:`), SHA256-checked atomic downloads, GitHub release assets, and the stop on unreachable sources (v1.0.46).
 * **`hostcheck.py`:** the host check (v1.0.48): versioned relations against `/var/lib/dpkg/status` in the APT phase, and an ELF symbol/symbol-version comparison of excluded libraries with the host's copies in the prune phase.
 * **`appdir.py`:** `.deb` extraction (`dpkg-deb`, or `ar` + `tar`), icons and `.DirIcon`, `.desktop` repair and validation, GLib schema/MIME/gdk-pixbuf caches, every ld-linux shim (python3, QtWebEngine, glycin `bwrap`, gst-plugin-scanner, `wrap_bins:` with globs, auto-wrapped helpers), `loader_in_bin`, WebKitGTK relocation, `binpatch`/`binpatch_files`, `prune_docs`, excludelist pruning, permission clean-up, and the GTK 4.20+/MLT/GStreamer AppRun defaults.
-* **`apprun.py`:** AppRun generators (bundle_libc loader-aware, legacy `union:`, native script, upstream binary), the bundled library search path and the shim template, private library dir detection.
+* **`apprun.py`:** AppRun generators (bundle_libc loader-aware, legacy `union:`, native script, upstream binary), the bundled library search path and the shim template, private library dir detection, and the host-environment helpers (v1.0.52: AppRun saves the host's values, `usr/lib/pydeb2ai/host-run`, `gio-launch-desktop` and the `usr/bin/xdg-open` shim put them back for host programs).
 * **`report.py`:** read-only build reports: a small ELF reader (`PT_INTERP`, `DT_NEEDED`), libraries the host must provide, unwrapped helpers, Python modules the app imports but the bundle lacks, symlinks leaving the AppImage, largest packages.
 * **`drafter.py`:** `--draft PKG`: target/host suite detection, toolkit heuristics, inspection of the app's own and same-source packages (hardcoded `/usr` paths, `dlopen()` names, helpers, QML and Python imports, `/proc/self/exe`), producing a recipe that is parsed by the real loader before it is written.
 * **`packager.py`:** version detection, the `.glibcX.Y` label, `appimagetool` (SquashFS) or `uruntime` (DwarFS) packaging with a live progress bar, output placement.
+* **`tools.py`:** pinned releases and SHA256s of `appimagetool` (1.9.1), `uruntime` (v0.8.5) and the upstream `AppRun`, checked on download and on every cached use (v1.0.52).
 * **`data/excludedeblist`, `data/excludelist`:** packages and libraries left to the host (`#` comments allowed).
 
 ### Build pipeline (`cli.run_build()`)
 1. **APT:** recipe validation; GitHub releases, `ingredients.script`, `ingredients.debs`; exclude lists; index local `.deb`s and APT sources; resolve, download and SHA256-check; package half of the host check. `--dry-run` stops here.
 2. **Extract:** `ingredients.post_script`, then exactly this build's `.deb`s into a fresh `<app>/<app>.AppDir`.
-3. **Prepare:** icons, lib-dir flattening, WebKitGTK relocation, AppRun (recipe `env:` over automatic defaults), `.desktop`/`qt.conf`, `prune_docs`/`binpatch_files`, `script:`, desktop validation, caches, shims, `loader_in_bin`, version detection, `binpatch`/`union`, library half of the host check and excludelist pruning, `.DirIcon`, `post_script:`, permissions, build reports.
+3. **Prepare:** icons, lib-dir flattening, WebKitGTK relocation, AppRun (recipe `env:` over automatic defaults), `.desktop`/`qt.conf`, `prune_docs`/`binpatch_files`, `script:`, desktop validation, caches, shims, `loader_in_bin`, host-environment helpers, version detection, `binpatch`/`union`, library half of the host check and excludelist pruning, `.DirIcon`, `post_script:`, permissions, build reports.
 4. **Package:** `appimagetool` or `uruntime` into `./out/` or the `-o`/`output:` target, then the timing summary and warning recap.
 
 ### Verified recipes (`verified_yml/`, 78)
@@ -36,7 +37,8 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 78 verified recipes, 227 `unitte
 ### Known caveats
 * `union: true` (legacy `libunionpreload.so`) does not intercept the `openat`-style calls of glibc 2.41 / GLib 2.84; prefer a direct AppRun with path relocation.
 * Host daemons and permissions (`ipp-usb`, SANE udev rules, `/dev/fuse`) stay the host's job; graphics drivers, JACK and PipeWire client libraries always come from the host.
-* APT index signatures (`InRelease`) are not verified; `.deb` files are checked against the index's SHA256 only.
+* APT index signatures (`InRelease`) are not verified; `.deb` files are checked against the index's SHA256 only. `appimagetool` still downloads the AppImage runtime from the moving "continuous" release.
+* Host programs that the app starts directly (KDE's KIO on Plasma, plain `fork`+`exec`) still inherit AppRun's environment; only `xdg-open` and GLib `.desktop` launches restore the host's (v1.0.52). Minimal native recipes using the upstream AppRun binary get no restore at all.
 * The host-library report guesses package names from sonames (`libjack.so.0` shows `libjack0`, Debian desktops usually have `libjack-jackd2-0`).
 * gjs prepends its compiled-in typelib path, so on a host with a different gjs installed the host's `GjsPrivate` typelib wins.
 * A plain `--draft gimp` still needs `GEGL_PATH`, `BABL_PATH` and `GIMP3_SYSCONFDIR` by hand.
@@ -44,6 +46,7 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 78 verified recipes, 227 `unitte
 
 ### Not started
 * Parallel `.deb` downloads (item 4 of the v1.0.45 improvement study).
+* From the Anylinux-AppImages study (2026-12-23): a post-build smoke test under `xvfb-run` with an `LD_DEBUG=libs` report of libraries loaded from the host; a `StartupWMClass=` check; a build-report line for binaries hard-coding `/usr/share/locale`.
 
 ---
 
@@ -634,3 +637,13 @@ Commented source and an up-to-date change log (no behaviour change).
 * **Checked:** the Python syntax tree of every source file, with docstrings removed, is identical to v1.0.50's; all tests pass.
 * **`ai_log.md`:** a "Current State" section at the top (modules, pipeline, recipe sets, caveats, open items); release sections in one order (oldest first: v1.0.42 to v1.0.50 had been added newest first after v1.0.41); the v1.0.1/v1.0.2 headings now follow the release format.
 * **Docs & Tests:** `README.md` (project layout lists `hostcheck.py` and `report.py`), `manual.md` (version, test list). Added 1 test (227 total): every module, class and function in `src/pydeb2ai/` has a docstring.
+
+---
+
+## v1.0.52 (2026-12-23)
+Host programs get the host's environment back; pinned, checked tool downloads. Both ideas come from the study of [Anylinux-AppImages](https://github.com/pkgforge-dev/Anylinux-AppImages).
+* **Host environment:** AppRun points `PYTHONHOME`, `GCONV_PATH`, `GDK_PIXBUF_MODULE_FILE`, `GSETTINGS_SCHEMA_DIR`, `GI_TYPELIB_PATH`, plugin paths, `env:` values (and `LD_LIBRARY_PATH` in native mode) at the AppDir, and every host program the app opened inherited them. Anylinux fixes this with a preload library (`anylinux.so`, which hooks `execve`); pydeb2ai stays stdlib/`sh` only: every generated AppRun (bundle_libc, native, union) first saves the host's value of each variable it may change (`PYDEB2AI_HOST_<NAME>`, names in `PYDEB2AI_HOST_ENV_VARS`, values saved by an earlier AppRun kept). New `usr/lib/pydeb2ai/host-run` puts them back (unsetting the ones the host did not have) and execs a program; `usr/bin/xdg-open` runs the host's `xdg-open` through it (a bundled one becomes `xdg-open.bundled`, used only when the host has none); `usr/lib/pydeb2ai/gio-launch-desktop`, set as `GIO_LAUNCH_DESKTOP`, does it for GLib `.desktop` launches of programs outside the AppDir. Opt-outs: `restore_host_env: false` (recipe), `PYDEB2AI_KEEP_ENV=1` (run time).
+* **Pinned tools:** new `tools.py`. `appimagetool` 1.9.1, `uruntime` v0.8.5 (builder and lite header) and AppImageKit's last `AppRun` binaries, for x86_64 and aarch64, come from fixed release URLs with SHA256s in the source. The cached copy (named after the release) is checked before every use and downloaded again when damaged; a wrong download stops the build. Before: "continuous"/"latest" URLs, no check, first cached copy used forever. Tools on `PATH` or in the working directory are still used unchecked.
+* **Checked:** in a `debian:trixie` container, the forky Pdfarranger recipe (`bundle_libc`, Python 3.14) built with the pinned `appimagetool` and, with `--dwarfs`, the pinned `uruntime`; both AppImages start under Xvfb. From inside the AppDir, bundled Python + bundled GLib opened a file with `xdg-open` and launched a host `.desktop` app with `Gio.DesktopAppInfo.launch_uris()`; the host program ran the host's Python 3.13. Before (same AppDir, `PYDEB2AI_KEEP_ENV=1`) both host programs got `PYTHONHOME`, `GCONV_PATH`, `GDK_PIXBUF_MODULE_FILE` and AppDir-first `PATH`, and the host Python stopped with "Failed to import encodings module"; now both see the host's `PATH` and none of the AppImage's variables.
+* **Docs & Tests:** `README.md`, `manual.md` (new sections, `restore_host_env`, `PYDEB2AI_KEEP_ENV`, test list), `examples/example.yml`. Added 17 tests (244 total) in `tests/test_v1052.py`; three older tests now mock the pinned downloads instead of fetching real files.
+

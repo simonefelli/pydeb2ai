@@ -30,7 +30,7 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
     struct = None  # type: ignore[assignment]
     termios = None  # type: ignore[assignment]
 
-from .apt import download_file
+from .tools import appimagetool_name, fetch_pinned_tool, uruntime_name
 from .debver import version_sort_key
 
 log = logging.getLogger("pydeb2ai.packager")
@@ -210,9 +210,9 @@ def _log_tool_output(tag: str, raw_output: str) -> None:
 
 
 def ensure_appimagetool(work_dir: Path, system_arch: str, cache_dir: Path) -> Path:
-    """Return path to executable appimagetool (PATH -> work_dir -> cache_dir -> download)."""
-    # Look-up order: an appimagetool on PATH, one next to the recipe (work_dir), the shared
-    # cache in ~/.cache/pydeb2ai, and only then a download of the continuous release.
+    """Return path to executable appimagetool (PATH -> work_dir -> pinned, verified download)."""
+    # Look-up order: an appimagetool on PATH, one next to the recipe (work_dir), then the
+    # pinned release (cached in ~/.cache/pydeb2ai, SHA256-checked on every use).
     in_path = shutil.which("appimagetool")
     if in_path:
         return Path(in_path)
@@ -221,16 +221,8 @@ def ensure_appimagetool(work_dir: Path, system_arch: str, cache_dir: Path) -> Pa
     if local_tool.is_file() and os.access(local_tool, os.X_OK):
         return local_tool.resolve()
 
-    cached_tool = cache_dir / f"appimagetool-{system_arch}.AppImage"
-    if cached_tool.is_file() and os.access(cached_tool, os.X_OK):
-        log.debug("Using cached appimagetool: %s", cached_tool)
-        return cached_tool.resolve()
-
-    url = f"https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-{system_arch}.AppImage"
-    log.info("Downloading appimagetool (%s)...", url)
-    download_file(url, cached_tool)
-    os.chmod(cached_tool, 0o755)
-    return cached_tool.resolve()
+    # Pinned release, SHA256-checked on download and on every cached use (tools.py).
+    return fetch_pinned_tool(appimagetool_name(system_arch), cache_dir)
 
 
 def _in_docker() -> bool:
@@ -454,30 +446,22 @@ def ensure_uruntime_tools(
     work_dir: Path, system_arch: str, cache_dir: Path
 ) -> Tuple[Path, Path]:
     """Return (builder_path, lite_header_path) for VHSgunzo/uruntime DwarFS packaging."""
-    def _ensure_bin(filename: str) -> Path:
-        """Find or download one uruntime release file: PATH, work_dir, the shared cache, then
-        GitHub's latest release.
-        """
+    def _ensure_bin(filename: str, pinned_name: str) -> Path:
+        """Find one uruntime release file: PATH, work_dir, then the pinned, checked release."""
         in_path = shutil.which(filename)
         if in_path:
             return Path(in_path)
         local_bin = work_dir / filename
         if local_bin.is_file() and os.access(local_bin, os.X_OK):
             return local_bin.resolve()
-        cached_bin = cache_dir / filename
-        if cached_bin.is_file() and os.access(cached_bin, os.X_OK):
-            log.debug("Using cached uruntime binary: %s", cached_bin)
-            return cached_bin.resolve()
-        url = f"https://github.com/VHSgunzo/uruntime/releases/latest/download/{filename}"
-        log.info("Downloading %s (%s)...", filename, url)
-        download_file(url, cached_bin)
-        os.chmod(cached_bin, 0o755)
-        return cached_bin.resolve()
+        # Pinned release, SHA256-checked on download and on every cached use (tools.py).
+        return fetch_pinned_tool(pinned_name, cache_dir)
 
     # The full uruntime builds the image; the 'lite' runtime (no built-in tools) is the header
     # placed in front of the DwarFS image of the final AppImage.
-    builder = _ensure_bin(f"uruntime-appimage-dwarfs-{system_arch}")
-    lite_header = _ensure_bin(f"uruntime-appimage-dwarfs-lite-{system_arch}")
+    builder = _ensure_bin(f"uruntime-appimage-dwarfs-{system_arch}", uruntime_name("dwarfs", system_arch))
+    lite_header = _ensure_bin(f"uruntime-appimage-dwarfs-lite-{system_arch}",
+                              uruntime_name("dwarfs-lite", system_arch))
     return builder, lite_header
 
 

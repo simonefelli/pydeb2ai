@@ -264,7 +264,8 @@ class TestAppRunV1027(unittest.TestCase):
             text = (appdir / "AppRun").read_text(encoding="utf-8")
             self.assertTrue(text.startswith("#!/bin/sh\n"))
             self.assertIn('cd "$HERE/usr"', text)
-            self.assertNotIn("GDK_PIXBUF_MODULE_FILE", text, "host pixbuf override is binpatch-only")
+            # (The name itself is in the v1.0.52 list of saved host variables.)
+            self.assertNotIn("export GDK_PIXBUF_MODULE_FILE", text, "host pixbuf override is binpatch-only")
 
 
 class TestAppRunScriptInterpV1032(unittest.TestCase):
@@ -547,5 +548,9 @@ class TestNativeAppRunForTypelibsV1050(unittest.TestCase):
             # An empty typelib dir does not count.
             (appdir / "usr/lib/x86_64-linux-gnu/girepository-1.0").mkdir(parents=True)
             self.assertEqual(bundled_gi_typelib_dirs(appdir), [])
-            write_apprun(appdir=appdir, bundle_libc=False, union=False, arch="x86_64", env={}, cache_dir=cache)
+            # v1.0.52: the upstream AppRun is a pinned, checked download (tools.py).
+            from unittest import mock
+            with mock.patch("pydeb2ai.apprun.fetch_pinned_tool", return_value=cache / "AppRun-x86_64"):
+                write_apprun(appdir=appdir, bundle_libc=False, union=False, arch="x86_64", env={},
+                             cache_dir=cache)
             self.assertEqual((appdir / "AppRun").read_bytes(), b"\x7fELF-upstream")

@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.51`  
+**Version:** `1.0.52`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.51.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.52.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -96,7 +96,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.51` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.52` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -141,6 +141,7 @@ Since v1.0.44, under `bundle_libc`, `--draft` adds `loader_in_bin: true` when th
 
 ### Runtime Environment Variables (When Running the Built AppImage)
 * `APPIMAGE_DEBUG_LOG=/tmp/app.log` — Supported by `bundle_libc` `AppRun` scripts; logs `HERE`, `LOADER`, `LIB_PATH`, `TARGET_BIN`, `SCRIPT_INTERP`, arguments, and full stdout/stderr to the specified file.
+* `PYDEB2AI_KEEP_ENV=1` — Host programs the app opens (browser, file manager, terminal through `xdg-open` or a GLib launch) keep the AppImage's environment instead of getting the host's back (v1.0.52, see [Host Programs Get the Host's Environment](#host-programs-get-the-hosts-environment-v1052)). For comparing behaviour; normally not needed.
 * `NO_GLIBC_VERSION=1` — When set at **build time**, omits the `.glibc2.xx` suffix from the generated `VERSION` string.
 
 ---
@@ -159,6 +160,7 @@ Since v1.0.44, under `bundle_libc`, `--draft` adds `loader_in_bin: true` when th
 | `lowerapp` | string | `app.lower()` | Lowercase identifier used to match `.deb` version, `.desktop`, and icon files. |
 | `bundle_libc` | bool | `false` | Bundle target `libc6` / `ld-linux` and generate a loader-aware `AppRun`. |
 | `wrap_bins` | list | `[]` | Helper ELF binaries (bare name like `mpv`/`ffmpeg` or AppDir-relative path) to auto-wrap with a bundled `ld-linux --library-path` POSIX `/bin/sh` shim under `bundle_libc: true` (ignored with a warning otherwise). A symlink inside the AppDir wraps its target (`melt` -> `melt-7`, since v1.0.35). An entry with glob characters wraps every ELF program it matches (`usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/*/*` for GIMP's plug-ins, v1.0.36); the `<name>.bin` backups have no execute bit, since only ld-linux runs them. Non-ELF scripts (such as custom arg-filtering wrappers) are skipped. Programs in the bin dirs are wrapped anyway (`auto_wrap_bins`), so this is for helpers elsewhere (`usr/libexec/...`). Accepts `- item` lines or `[mpv, ffmpeg]`. |
+| `restore_host_env` | bool | `true` | Give host programs the app opens the host's environment back (v1.0.52, see [Host Programs Get the Host's Environment](#host-programs-get-the-hosts-environment-v1052)). Set `false` to let them inherit AppRun's variables, as before. |
 | `host_check` | bool | `true` | Compare what the bundle needs with what the building host has (v1.0.48, see [Host Check](#host-check-v1048)): packages `data/excludedeblist` leaves to the host are bundled when the host's version is older than a bundled package asks for (or missing), and libraries `data/excludelist` would delete are kept when the host's copy lacks symbols or symbol versions bundled files use. Each decision is logged with its reason. Set `false` (or pass `--no-host-check`) to build exactly as before. |
 | `auto_wrap_bins` | bool | `true` | Under `bundle_libc: true`, wrap every dynamically linked program in `usr/bin`, `usr/sbin`, `usr/games`, `bin` and `sbin`, except the `.desktop` `Exec=` program (AppRun starts it), symlinks, scripts and static executables (v1.0.35). Since v1.0.47 also every such program outside those dirs that another bundled file names (KDE's `kioworker`, glib's `gio-launch-desktop`, `dconf-service`). Set `false` to wrap only `wrap_bins:`. |
 | `loader_in_bin` | bool | `false` | Under `bundle_libc: true`, put a copy of the bundled `ld-linux` in `usr/bin` and start the app and every shim through it (v1.0.43). Programs run as `ld-linux prog`, so their own executable (`/proc/self/exe`, Qt's `applicationDirPath()`) is the loader; with the copy in `usr/bin`, apps that find their files from their executable's directory (`<dir>/../share`, `<dir>/../lib/...`: Krita, Blender) find them in `usr/` as in a normal install. Off by default, so existing recipes start as before; since v1.0.44 `--draft` adds it for apps that look up their own executable. Apps that re-run `/proc/self/exe` with their own options (Audacity's plugin host) still need a recipe fix, now in `usr/bin`. |
@@ -323,6 +325,21 @@ pydeb2ai builds on the machine the AppImage will run on, so it no longer has to 
 4. **Needless overrides.** INFO lines name the `include_debs:` entries whose every bundled use the host's version satisfies, and the `include_libs:` entries whose host copy covers every bundled use: `the entries may be unneeded here, not on older hosts`.
 
 The check only knows the building host. An AppImage built on Debian forky and copied to a trixie machine needs the older host's view: build it there, or keep explicit `include_debs:`/`include_libs:`.
+
+### Host Programs Get the Host's Environment (v1.0.52)
+AppRun points many variables at the AppDir: `PYTHONHOME`, `GCONV_PATH`, `GDK_PIXBUF_MODULE_FILE`, `GSETTINGS_SCHEMA_DIR`, the GStreamer, MLT and Qt plugin paths, a recipe's `env:`, and `LD_LIBRARY_PATH` in native recipes. Every process the app starts inherits them, including the programs of the host it opens: the browser for a help link, the file manager, a text editor. Those then load the AppImage's plug-ins or Python instead of their own. In the sandbox, a host Python 3.13 started from the forky Pdfarranger AppImage (Python 3.14) stopped with `Fatal Python error: Failed to import encodings module`.
+
+Since v1.0.52 (the idea comes from Anylinux-AppImages' `anylinux.so`, done here in plain `sh`):
+* AppRun saves the host's value of every variable it may change as `PYDEB2AI_HOST_<NAME>` and lists the names in `PYDEB2AI_HOST_ENV_VARS`. When the app restarts itself through AppRun, the values saved the first time are kept.
+* `usr/bin/xdg-open`, first on the app's `PATH`, runs the host's `xdg-open` with those values back (variables the host did not have are unset). A bundled `xdg-open` is kept as `usr/lib/pydeb2ai/xdg-open.bundled` and only used when the host has none.
+* GTK/GLib apps launch `.desktop` applications through `gio-launch-desktop`; AppRun points GLib at `usr/lib/pydeb2ai/gio-launch-desktop` (`GIO_LAUNCH_DESKTOP`), which does the same for programs outside the AppDir.
+* Programs the app starts directly (KDE's KIO on a Plasma desktop, a plain `fork`+`exec`) still inherit the AppImage's environment.
+* Only AppImages with a generated AppRun get this; minimal native recipes that use the upstream AppRun binary do not.
+
+Turn it off with `restore_host_env: false` in the recipe, or with `PYDEB2AI_KEEP_ENV=1` when starting the AppImage.
+
+### Pinned Tool Downloads (v1.0.52)
+`appimagetool` (1.9.1), the `uruntime` builder and runtime header (v0.8.5) and the upstream `AppRun` binary are downloaded from fixed releases and checked against a SHA256 written in `src/pydeb2ai/tools.py`, on download and every time the cached copy in `~/.cache/pydeb2ai` is used. A damaged cached copy is downloaded again; a download with the wrong SHA256 stops the build. Before, they came from the moving "continuous"/"latest" releases and the first cached copy was used forever without a check. An `appimagetool` (or `uruntime-appimage-dwarfs-<arch>`) on `PATH` or in the working directory is still used as is, unchecked: that is how to use a newer release. `appimagetool` itself still downloads the AppImage runtime from AppImage's "continuous" release.
 
 ## 7. Automatic Shims & AppDir Polish
 
@@ -614,4 +631,5 @@ All tests use Python's built-in `unittest` module and verify:
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * Every module, class and function under `src/pydeb2ai/` has a docstring, so the commented source stays documented (v1.0.51, `tests/test_v1051.py`)
+* Host programs the app opens get the host's environment back: the AppRun save snippet in every generated mode, `host-run`, the `xdg-open` and `gio-launch-desktop` helpers run against a small AppDir, `PYDEB2AI_KEEP_ENV`, a second AppRun keeping the first saved values, the `restore_host_env:` key; pinned tool downloads with SHA256 checks of cached and downloaded files (v1.0.52, `tests/test_v1052.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes
