@@ -37,6 +37,8 @@ from .debver import compare_versions
 
 log = logging.getLogger(__name__)
 
+# The dpkg database: one deb822 stanza per package known to dpkg, with its Status, Version,
+# Architecture and Provides. Reading it needs no root and no dpkg binary.
 DPKG_STATUS = Path("/var/lib/dpkg/status")
 
 # Packages the host must provide even when too old: graphics drivers and their loaders.
@@ -44,6 +46,8 @@ _HOST_ONLY_DEB_RE = re.compile(
     r"^(?:libgl1(?:-.*)?|libegl1(?:-.*)?|libegl-.*|libgles.*|libglx.*|libgbm1|libdrm2|libdrm-.*|"
     r"libglapi.*|libwayland-egl1(?:-.*)?|mesa-.*|libvulkan1|libglu1-mesa)$"
 )
+# glibc packages: only bundled when the recipe asks for bundle_libc (then they are never
+# excluded at all), so the check never adds them by itself.
 _LIBC_DEBS = ("libc6", "libc6-dev", "libc-bin")
 
 # Libraries the host must provide even when too old (drivers, daemon clients).
@@ -52,6 +56,8 @@ HOST_ONLY_SONAMES = frozenset({
     "libdrm.so.2", "libglapi.so.0", "libgbm.so.1", "libjack.so.0", "libpipewire-0.3.so.0",
 })
 
+# One alternative of a Depends-style relation: package name, an optional ':arch' qualifier
+# (ignored) and an optional '(op version)' part. Group 1 = name, 2 = operator, 3 = version.
 _RELATION_RE = re.compile(
     r"^\s*([A-Za-z0-9][A-Za-z0-9.+-]*)(?::[A-Za-z0-9-]+)?\s*"
     r"(?:\(\s*(<<|<=|=|>=|>>|<|>)\s*([^)\s]+)\s*\))?"
@@ -67,6 +73,7 @@ def parse_relations(raw: str) -> List[List[Relation]]:
     `[[("libgpg-error0", ">=", "1.56")], [("a", "", ""), ("b", ">>", "2")]]`.
     The deprecated `<` and `>` mean `<=` and `>=`.
     """
+    # Commas separate AND groups, '|' separates OR alternatives inside a group.
     groups: List[List[Relation]] = []
     for part in (raw or "").split(","):
         alts: List[Relation] = []
@@ -74,6 +81,7 @@ def parse_relations(raw: str) -> List[List[Relation]]:
             m = _RELATION_RE.match(alt)
             if not m:
                 continue
+            # Map the deprecated single-character operators to their modern meaning.
             op = {"<": "<=", ">": ">="}.get(m.group(2) or "", m.group(2) or "")
             alts.append((m.group(1), op, m.group(3) or ""))
         if alts:
@@ -85,6 +93,8 @@ def _version_ok(have: str, op: str, want: str) -> bool:
     """True when version `have` satisfies `op want` (an empty `op` is always satisfied)."""
     if not op:
         return True
+    # compare_versions() returns -1/0/1; each operator is a test on that result. An unknown
+    # operator is treated as satisfied rather than blocking the build.
     c = compare_versions(have, want)
     return {">=": c >= 0, ">>": c > 0, "<=": c <= 0, "<<": c < 0, "=": c == 0}.get(op, True)
 
@@ -102,6 +112,8 @@ class HostPackages:
         have = self.versions.get(name)
         if have is not None and _version_ok(have, op, version):
             return True
+        # Fall back to virtual packages: an unversioned Provides only satisfies an unversioned
+        # relation, a versioned one is compared like a real version.
         for pv in self.provides.get(name, []):
             if not op or (pv and _version_ok(pv, op, version)):
                 return True
@@ -128,15 +140,22 @@ def read_dpkg_status(path: Path = DPKG_STATUS, deb_arch: str = "") -> Optional[H
     except OSError:
         return None
     host = HostPackages()
+    # Package name -> architecture rank of the stanza kept so far (0 native, 1 all, 2 foreign),
+    # so a multiarch host keeps the native copy's version.
     rank: Dict[str, int] = {}
 
     def flush(cur: Dict[str, str]) -> None:
+        """Store the stanza collected in `cur` when it describes an installed package."""
         name = cur.get("Package", "")
+        # Status is 'want flag state', e.g. 'install ok installed'; only the third word says
+        # whether the files are really on disk (removed packages leave 'config-files' stanzas
+        # behind).
         status = cur.get("Status", "").split()
         if not name or len(status) < 3 or status[2] != "installed":
             return
         arch = cur.get("Architecture", "")
         r = 0 if arch == deb_arch else 1 if arch == "all" else 2
+        # Keep the better-ranked architecture when the same package appears twice.
         if name in host.versions and rank[name] <= r:
             return
         host.versions[name] = cur.get("Version", "")
@@ -151,6 +170,9 @@ def read_dpkg_status(path: Path = DPKG_STATUS, deb_arch: str = "") -> Optional[H
         if not line.strip():
             flush(cur)
             cur, last = {}, ""
+        # Continuation lines (leading blank) belong to the previous field. Only Provides is
+        # needed among the multi-line fields, so the others (Description, Conffiles) are
+        # dropped.
         elif line[0] in " \t":
             if last == "Provides":
                 cur[last] += " " + line.strip()
@@ -167,6 +189,8 @@ def _auto_keepable(pkg: str, bundle_libc: bool) -> bool:
         return False  # under bundle_libc glibc is never excluded in the first place
     if _HOST_ONLY_DEB_RE.match(pkg):
         return False
+    # Debian names shared-library packages lib<soname>; zlib1g is the historical exception.
+    # Other packages (dpkg, debconf, data packages) are never bundled by the check.
     return pkg.startswith("lib") or pkg == "zlib1g"
 
 
@@ -202,6 +226,8 @@ def check_host_packages(
     nothing more changes.
     """
     result = PackageCheck()
+    # Packages whose relations were already examined. Keeping a package pulls in its own
+    # dependencies, so the loop below repeats until a pass bundles nothing new.
     checked: Set[str] = set()
     while True:
         wanted: Dict[str, str] = {}
@@ -209,22 +235,35 @@ def check_host_packages(
             if name in checked:
                 continue
             checked.add(name)
+            # relations_raw holds the package's Pre-Depends and Depends with their version
+            # constraints (the resolver strips versions for its own work).
             for group in parse_relations(entry.relations_raw):
                 if any(n in resolver.entries or n in resolver.visited for n, _o, _v in group):
                     continue  # satisfied by the bundle
+                # Only relations that point to a package left to the host matter here.
                 host_side = [(n, o, v) for n, o, v in group if n in resolver.excluded]
                 if not host_side:
                     continue  # unresolved, already reported by the resolver
+                # Exact pins and upper bounds tie packages of one source together (e.g.
+                # libcairo2 = version); they say nothing about a minimum ABI, so they are
+                # skipped.
                 if all(o in ("=", "<<", "<=") for _n, o, _v in host_side):
                     result.pins_skipped += 1
                     log.debug("Host check: skipping %s's pin %s", name,
                               " | ".join(f"{n} ({o} {v})" for n, o, v in host_side))
                     continue
+                # Any alternative the host meets settles the group. Upper-bound operators are
+                # treated as unversioned here for the same reason as above.
                 if any(host.satisfies(n, o if o in (">=", ">>", "") else "", v) for n, o, v in host_side):
                     continue
+                # Report the first alternative with a lower bound (the one that explains why the
+                # host is too old).
                 n, o, v = next((r for r in host_side if r[1] not in ("=", "<<", "<=")), host_side[0])
                 want = f"{n} ({o} {v})" if o else n
                 reason = f"{name} needs {want}, {host.describe(n)}"
+                # Three outcomes: a library package excluded only by data/excludedeblist is
+                # bundled; a library the host has but too old (driver, glibc, or excluded by the
+                # recipe) gets a WARNING; anything else is an INFO line.
                 if n in list_excluded and _auto_keepable(n, bundle_libc):
                     wanted.setdefault(n, reason)
                 elif (n.startswith("lib") or n == "zlib1g") and n in host.versions:
@@ -244,10 +283,13 @@ def check_host_packages(
     for pkg in include_debs:
         if pkg not in resolver.entries:
             continue
+        # Every version constraint other bundled packages put on this include_debs entry.
         rels = [
             (o, v) for name, entry in resolver.entries.items() if name != pkg
             for group in parse_relations(entry.relations_raw) for n, o, v in group if n == pkg
         ]
+        # If the host already meets every lower bound, the recipe's override is not needed on
+        # this host (it may still be on an older one).
         lower = [(o, v) for o, v in rels if o in (">=", ">>", "")]
         if lower and all(host.satisfies(pkg, o, v) for o, v in lower):
             result.unneeded_overrides.append(pkg)
@@ -279,10 +321,14 @@ def deb_member_names(deb_path: Path) -> Set[str]:
     """File names (basenames) inside a `.deb`'s data archive, or an empty set."""
     names: Set[str] = set()
     out = ""
+    # Fast path: dpkg-deb lists the data archive directly.
     if shutil.which("dpkg-deb"):
         res = subprocess.run(["dpkg-deb", "-c", str(deb_path)], capture_output=True, text=True, check=False)
         if res.returncode == 0:
             out = res.stdout
+    # Fallback for hosts without dpkg-deb: a .deb is an ar archive holding control.tar.* and
+    # data.tar.*; extract data.tar.* with ar and list it with tar, using the decompressor its
+    # suffix names.
     if not out:
         try:
             members = subprocess.run(["ar", "t", str(deb_path)], capture_output=True, text=True,
@@ -296,6 +342,8 @@ def deb_member_names(deb_path: Path) -> Set[str]:
         except (OSError, subprocess.CalledProcessError, StopIteration):
             return names
     for line in out.splitlines():
+        # A listing line ends with the path (and ' -> target' for symlinks); only the basename
+        # is kept, directories are skipped.
         path = line.split(" -> ", 1)[0].rsplit(" ", 1)[-1]
         if path and not path.endswith("/"):
             names.add(path.rsplit("/", 1)[-1])
@@ -306,6 +354,8 @@ def deb_member_names(deb_path: Path) -> Set[str]:
 # ELF symbols and symbol versions
 # ---------------------------------------------------------------------------
 
+# ELF constants (see elf.h): section types of the dynamic symbol table and of the GNU symbol-
+# version definition/requirement tables, symbol bindings, and version flags.
 _SHT_DYNSYM = 11
 _SHT_GNU_VERDEF = 0x6FFFFFFD
 _SHT_GNU_VERNEED = 0x6FFFFFFE
@@ -326,6 +376,7 @@ class ElfSymbols:
 
 
 def _cstr(buf, off: int) -> str:
+    """Read the NUL-terminated string at `off` in `buf` (an ELF string table entry)."""
     end = buf.find(b"\0", off)
     return bytes(buf[off:end if end >= 0 else len(buf)]).decode("ascii", "replace")
 
@@ -338,6 +389,8 @@ def read_elf_symbols(path: Path) -> Optional[ElfSymbols]:
                 return None
             fh.seek(0)
             try:
+                # mmap avoids reading large libraries (hundreds of MB for libLLVM) into memory;
+                # an empty file raises ValueError.
                 buf = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             except ValueError:
                 return None
@@ -345,6 +398,7 @@ def read_elf_symbols(path: Path) -> Optional[ElfSymbols]:
         return None
     try:
         return _parse_elf_symbols(buf)
+    # Truncated or malformed files are simply treated as not ELF.
     except (struct.error, IndexError, ValueError):
         return None
     finally:
@@ -352,11 +406,22 @@ def read_elf_symbols(path: Path) -> Optional[ElfSymbols]:
 
 
 def _parse_elf_symbols(buf) -> ElfSymbols:
+    """Parse an ELF image held in `buf` (ELF32/ELF64, either byte order).
+
+    Only the section headers are used: `.dynsym` gives the defined and strong undefined
+    dynamic symbols, `.gnu.version_d` the version nodes the file defines and
+    `.gnu.version_r` the version nodes it needs from each library.
+    """
+    # e_ident[EI_CLASS] (1 = ELF32, 2 = ELF64) and e_ident[EI_DATA] (1 = little endian).
     is64 = buf[4] == 2
     end = "<" if buf[5] == 1 else ">"
+    # e_machine (x86-64, aarch64, ...) at offset 18; class and machine together say whether a
+    # host library can stand in for a bundled one.
     machine = struct.unpack_from(end + "H", buf, 18)[0]
     out = ElfSymbols(machine=(buf[4], machine))
     if is64:
+        # e_shoff, e_shentsize and e_shnum: where the section header table is, the size of one
+        # entry and how many there are.
         shoff = struct.unpack_from(end + "Q", buf, 40)[0]
         shentsize, shnum = struct.unpack_from(end + "HH", buf, 58)
         sh_fmt = end + "IIQQQQIIQQ"
@@ -365,18 +430,22 @@ def _parse_elf_symbols(buf) -> ElfSymbols:
         shentsize, shnum = struct.unpack_from(end + "HH", buf, 46)
         sh_fmt = end + "IIIIIIIIII"
     sections = []
+    # The 4096 caps protect against corrupt headers looping for ever.
     for i in range(min(shnum, 4096)):
         _n, s_type, _f, _a, s_off, s_size, s_link, s_info, _al, s_entsize = struct.unpack_from(
             sh_fmt, buf, shoff + i * shentsize)
         sections.append((s_type, s_off, s_size, s_link, s_info, s_entsize))
 
     def strtab(link: int) -> int:
+        """File offset of the string table a section links to (sh_link)."""
         return sections[link][1]
 
     for s_type, s_off, s_size, s_link, s_info, s_entsize in sections:
         if s_type == _SHT_DYNSYM:
             str_off = strtab(s_link)
             if is64:
+                # Elf64_Sym: name, info, other, shndx, value, size (24 bytes); Elf32_Sym orders
+                # the fields differently (16 bytes).
                 fmt, size = end + "IBBHQQ", 24
             else:
                 fmt, size = end + "IIIBBH", 16
@@ -385,10 +454,14 @@ def _parse_elf_symbols(buf) -> ElfSymbols:
                     st_name, st_info, _other, st_shndx, _v, _s = struct.unpack_from(fmt, buf, pos)
                 else:
                     st_name, _v, _s, st_info, _other, st_shndx = struct.unpack_from(fmt, buf, pos)
+                # The upper four bits of st_info are the binding (local, global, weak, unique).
                 bind = st_info >> 4
                 if not st_name or bind not in (_STB_GLOBAL, _STB_WEAK, _STB_GNU_UNIQUE):
                     continue
                 name = _cstr(buf, str_off + st_name)
+                # st_shndx 0 (SHN_UNDEF) means the symbol is needed from elsewhere; anything
+                # else is defined here. Only strong undefined symbols count, since a weak one
+                # may stay unresolved.
                 if st_shndx != 0:
                     out.defined.add(name)
                 elif bind == _STB_GLOBAL:
@@ -396,6 +469,9 @@ def _parse_elf_symbols(buf) -> ElfSymbols:
         elif s_type == _SHT_GNU_VERDEF:
             str_off, pos = strtab(s_link), s_off
             for _ in range(min(s_info, 4096)):
+                # Elf_Verdef entries form a linked list (vd_next); the first auxiliary entry
+                # names the version. The VER_FLG_BASE entry is the file's own soname, not a
+                # version node.
                 _ver, flags, _ndx, cnt, _hash, aux, nxt = struct.unpack_from(end + "HHHHIII", buf, pos)
                 if cnt and not flags & _VER_FLG_BASE:
                     out.verdefs.add(_cstr(buf, str_off + struct.unpack_from(end + "I", buf, pos + aux)[0]))
@@ -405,6 +481,9 @@ def _parse_elf_symbols(buf) -> ElfSymbols:
         elif s_type == _SHT_GNU_VERNEED:
             str_off, pos = strtab(s_link), s_off
             for _ in range(min(s_info, 4096)):
+                # Elf_Verneed: one entry per needed library (vn_file = its soname), with a
+                # linked list of Elf_Vernaux entries naming each version node needed from it.
+                # Weak version references are optional and skipped.
                 _ver, cnt, vn_file, aux, nxt = struct.unpack_from(end + "HHIII", buf, pos)
                 versions = out.verneeds.setdefault(_cstr(buf, str_off + vn_file), set())
                 apos = pos + aux
@@ -421,7 +500,11 @@ def _parse_elf_symbols(buf) -> ElfSymbols:
     return out
 
 
+# A line of `ldconfig -p`: '<tab>libfoo.so.1 (libc6,x86-64) => /lib/x86_64-linux-
+# gnu/libfoo.so.1'.
 _LDCONFIG_LINE_RE = re.compile(r"^\s*(\S+)\s+\(([^)]*)\)\s+=>\s+(\S+)\s*$")
+# Directories searched in addition to the ldconfig cache, also in their multiarch
+# subdirectories.
 _HOST_LIB_DIRS = ("/lib", "/usr/lib", "/lib64", "/usr/lib64")
 
 
@@ -429,11 +512,15 @@ class HostLibraries:
     """Finds the host's copy of a library, matching the bundled copy's ELF class/machine."""
 
     def __init__(self, search: Optional[Callable[[str], List[Path]]] = None) -> None:
+        """`search` maps a soname to candidate host paths; tests pass a fake one. The default
+        asks the ldconfig cache and the standard library directories.
+        """
         self._search = search or self._default_search
         self._cache: Optional[Dict[str, List[Path]]] = None
         self._syms: Dict[Path, Optional[ElfSymbols]] = {}
 
     def _ldconfig(self) -> Dict[str, List[Path]]:
+        """soname -> paths from `ldconfig -p`, run once and cached for the rest of the build."""
         if self._cache is None:
             self._cache = {}
             exe = shutil.which("ldconfig") or next(
@@ -450,6 +537,9 @@ class HostLibraries:
         return self._cache
 
     def _default_search(self, soname: str) -> List[Path]:
+        """Candidate host paths for `soname`: the ldconfig cache first, then the standard
+        directories.
+        """
         found = list(self._ldconfig().get(soname, []))
         for base in _HOST_LIB_DIRS:
             b = Path(base)
@@ -457,6 +547,7 @@ class HostLibraries:
         return found
 
     def symbols(self, path: Path) -> Optional[ElfSymbols]:
+        """Symbols of a host library, cached by path."""
         if path not in self._syms:
             self._syms[path] = read_elf_symbols(path)
         return self._syms[path]
@@ -469,12 +560,15 @@ class HostLibraries:
                 continue
             seen.add(cand)
             syms = self.symbols(cand)
+            # A 32-bit or foreign-architecture copy (multiarch hosts) cannot stand in for the
+            # bundled one.
             if syms is not None and syms.machine == machine:
                 return cand, syms
         return None
 
 
 def _shorten(items: Iterable[str], limit: int = 4) -> str:
+    """Sorted, comma-separated list for a log line, cut after `limit` items."""
     items = sorted(items)
     return ", ".join(items[:limit]) + (f" (+{len(items) - limit} more)" if len(items) > limit else "")
 
@@ -490,6 +584,7 @@ class LibraryCheck:
 
 
 def _elf_consumers(appdir: Path, elf_infos) -> Dict[str, List[Path]]:
+    """soname -> the AppDir ELF files that list it in DT_NEEDED."""
     consumers: Dict[str, List[Path]] = {}
     for path, info in elf_infos:
         for soname in info.needed:
@@ -514,6 +609,8 @@ def check_host_libraries(
     consumers = _elf_consumers(appdir, elf_infos)
     host_only = set(host_only)
     wanted = set(sonames)
+    # Where each candidate library actually is in the AppDir (first regular file with that name,
+    # symlinks resolved).
     present: Dict[str, Path] = {}
     for p in appdir.rglob("*"):
         if p.name in wanted and p.name not in present and p.is_file():
@@ -521,11 +618,13 @@ def check_host_libraries(
     syms_cache: Dict[Path, Optional[ElfSymbols]] = {}
 
     def syms(p: Path) -> Optional[ElfSymbols]:
+        """Symbols of an AppDir file, cached by path."""
         if p not in syms_cache:
             syms_cache[p] = read_elf_symbols(p)
         return syms_cache[p]
 
     for soname in sorted(wanted):
+        # A library nothing needs (or only needed by itself) is left to the normal prune step.
         users = [p for p in consumers.get(soname, []) if p.name != soname]
         bundled = present.get(soname)
         if not users or bundled is None:
@@ -548,6 +647,9 @@ def check_host_libraries(
                     continue
                 versions |= u_syms.verneeds.get(soname, set())
                 used |= u_syms.undefined
+            # Two ways the host's copy can fall short: a missing version node makes the dynamic
+            # loader refuse to start the program; a missing symbol (one the bundled copy defines
+            # and a bundled file uses) fails at load time or at first call.
             lacking_versions = versions - h_syms.verdefs
             lacking_syms = (used & b_syms.defined) - h_syms.defined
             if lacking_versions:
@@ -559,6 +661,7 @@ def check_host_libraries(
             result.compatible.add(soname)
             continue
         reason += f" (e.g. {rel_user})"
+        # Host-only libraries (drivers, JACK, PipeWire) are never kept, only reported.
         if soname in host_only and found is None:
             result.host_only_missing.add(soname)  # listed by the host-library report
         elif soname in host_only:
@@ -582,6 +685,7 @@ def host_version_gaps(
     example: Dict[str, str] = {}
     host_syms: Dict[str, Optional[ElfSymbols]] = {}
     for path, info in elf_infos:
+        # Only libraries the AppDir does not carry, i.e. those the host will supply at run time.
         wanted = [s for s in info.needed if s not in present and not skip(s)]
         if not wanted:
             continue
@@ -621,11 +725,16 @@ def library_keep_list(
     PipeWire) that fail the check are logged as a WARNING instead. Returns the keep map
     (soname -> reason) and the `include_libs` entries the host's copy would serve.
     """
+    # glibc libraries follow bundle_libc, never the host check.
     excl = {lib for lib in excludelist if not is_glibc(lib)}
     keep: Dict[str, str] = {}
+    # Libraries shipped by packages the APT-phase check bundled stay, whatever the symbol
+    # comparison would say: the package was bundled because the host's is too old.
     for pkg, deb in sorted(kept_debs.items()):
         for name in sorted(deb_member_names(deb) & excl):
             keep[name] = f"in {pkg}, which the host check bundled"
+    # The recipe's include_libs entries are kept anyway; they are only checked so needless ones
+    # can be reported.
     recipe_kept = set(include_libs) & excl
     candidates = excl - set(keep) - recipe_kept
     elf_infos = _list_elf_infos(appdir)
@@ -641,6 +750,7 @@ def library_keep_list(
 
 
 def _list_elf_infos(appdir: Path):
+    """`[(path, ElfInfo), ...]` for every ELF file in the AppDir (see report.iter_elf_files)."""
     from .report import iter_elf_files  # local import: report imports nothing from here
     return list(iter_elf_files(appdir))
 

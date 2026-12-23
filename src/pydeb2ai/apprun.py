@@ -3,12 +3,22 @@
 Generates shell-validated, zero-Python-dependency AppRun scripts covering four modes:
   1. bundle_libc: true  -> loader-aware `ld-linux --library-path` AppRun
   2. union: true        -> legacy `libunionpreload.so` AppRun (with GI_TYPELIB_PATH + PYTHONPATH)
-  3. native (with env:) -> direct `LD_LIBRARY_PATH` POSIX /bin/sh AppRun
+  3. native script       -> direct `LD_LIBRARY_PATH` POSIX /bin/sh AppRun, used when a
+                           recipe without bundle_libc has `env:`, `binpatch:`,
+                           `chdir_usr:`/`binpatch_files:`, private library dirs or
+                           bundled GObject typelibs (v1.0.50)
   4. standard default   -> cached upstream `AppRun-<arch>` binary
+
+Every generated AppRun reads the program to start from the root `.desktop` file's
+`Exec=` line at launch time, so a recipe's `script:` can still change it.
 
 It also owns the single source of truth for the bundled-library search path
 (`BUNDLED_LIB_DIRS`) and the `ld-linux --library-path` shim template reused by
-`appdir.py` for `python3`, `QtWebEngineProcess`, glycin `bwrap`, and `wrap_bins:`.
+`appdir.py` for `python3`, `QtWebEngineProcess`, glycin `bwrap`, `gst-plugin-scanner`,
+`wrap_bins:` and the auto-wrapped helpers.
+
+The shell text below is what ends up in the AppImage, so its comments are written for
+someone reading AppRun inside a mounted AppImage; Python comments explain the choices.
 
 All generated shell scripts are tested against `/bin/sh -n` in `tests/test_apprun.py`.
 """
@@ -129,6 +139,8 @@ def detect_private_lib_dirs(appdir: Path) -> List[str]:
                 or "-linux-gnu" in name
             ):
                 continue
+            # A directory counts only when it directly holds a lib*.so* file; data-only dirs
+            # named after the package are skipped.
             has_so = False
             try:
                 for entry in child.iterdir():
@@ -156,6 +168,8 @@ def bundled_lib_path(var_ref: str = "$HERE", extra_lib_dirs: Optional[Sequence[s
     `var_ref` is the shell expression for the AppDir root (`$HERE` in scripts). Pass
     an empty string to get AppDir-relative paths (used at build time with cwd=AppDir).
     """
+    # BUNDLED_LIB_DIRS first, then the app's private dirs, so a private copy never shadows a
+    # standard library.
     prefix = f"{var_ref}/" if var_ref else ""
     base = ":".join(f"{prefix}{d}" for d in BUNDLED_LIB_DIRS)
     if not extra_lib_dirs:
@@ -211,6 +225,8 @@ def render_ld_shim(
         argv0_expr: Optional `--argv0` value so the program sees its public name
             (Python's `sys.executable`, multi-call binaries keyed on argv[0], etc.).
     """
+    # ld-linux --argv0 (glibc 2.33+) sets the argv[0] the program sees; without it argv[0] would
+    # be the path of the .bin file.
     argv0 = f' --argv0 "{argv0_expr}"' if argv0_expr else ""
     return (
         "#!/bin/sh\n"
@@ -239,6 +255,7 @@ def _format_env_exports(env: Dict[str, str]) -> str:
         return ""
     lines = ["# Recipe custom environment variables"]
     for key, val in env.items():
+        # Only the quote that would end the string is escaped (see the docstring).
         escaped = val.replace('"', '\\"')
         lines.append(f'export {key}="{escaped}"')
     return "\n".join(lines) + "\n"
@@ -413,6 +430,7 @@ def render_libc_apprun(
         (which is itself wrapped by `install_python3_libc_shim` when Python is bundled).
       - Honors `APPIMAGE_DEBUG_LOG=/path/to/log` to capture launch diagnostics.
     """
+    # The recipe's env: exports come after the automatic ones, so a recipe value always wins.
     custom_env = _format_env_exports(env or {})
     # Relocated binaries contain `././` in place of `/usr`, so chdir to `$HERE/usr`
     # BEFORE the APPIMAGE_DEBUG_LOG branch so traced and normal launches behave alike.
@@ -577,6 +595,8 @@ def render_union_apprun(
     """
     custom_env = _format_env_exports(env or {})
     binpatch_cd = _sh_chdir_usr("${HERE}") if (binpatch or chdir_usr) else ""
+    # The union AppRun keeps pkg2appimage's layout and quoting ("${HERE}"/dir/) so old recipes
+    # behave as before.
     lib_path = _join_dirs("${HERE}", _UNION_LIB_DIRS) + _format_extra_lib_suffix(extra_lib_dirs, "${HERE}")
     qt_path = _join_dirs("${HERE}", _UNION_QT_PLUGIN_DIRS)
     return (
@@ -631,6 +651,8 @@ def render_native_apprun(
         if binpatch
         else ""
     )
+    # Unlike the bundle_libc AppRun, the native one execs the program directly: the kernel uses
+    # the host loader, and LD_LIBRARY_PATH points it at the bundled libraries.
     binpatch_cd = _sh_chdir_usr("$HERE") if (binpatch or chdir_usr) else ""
     return (
         '#!/bin/sh\n'
@@ -664,6 +686,7 @@ def render_native_apprun(
 def bundled_gi_typelib_dirs(appdir: Path) -> List[str]:
     """Return the AppDir-relative typelib dirs that AppRun's GI_TYPELIB_PATH would list."""
     found: List[str] = []
+    # The same three locations, in the same order, as the _SH_GI_TYPELIB shell loop.
     patterns = ("usr/lib/*-linux-gnu/girepository-1.0", "usr/lib/girepository-1.0",
                 "usr/lib/*-linux-gnu/*/girepository-1.0")
     for pattern in patterns:
@@ -690,6 +713,8 @@ def write_apprun(
     `AppRun-<arch>` binary.
     """
     dest = appdir / "AppRun"
+    # Private lib dirs are detected here and written into the script. AppRun is written
+    # before the recipe's script: runs; the shims are written after it and re-scan.
     extra_lib_dirs = detect_private_lib_dirs(appdir)
     if extra_lib_dirs:
         log.info("Detected private library dir(s): %s", ", ".join(extra_lib_dirs))
@@ -722,6 +747,7 @@ def write_apprun(
         return
 
     # Minimal native recipe with no env, binpatch, or private libs: use upstream AppRun binary.
+    # The upstream C AppRun (AppImageKit) is downloaded once and cached in ~/.cache/pydeb2ai.
     url = f"https://github.com/AppImage/AppImageKit/releases/download/continuous/AppRun-{arch}"
     cached = (cache_dir / f"AppRun-{arch}") if cache_dir else None
     if cached and cached.is_file() and cached.stat().st_size > 0:

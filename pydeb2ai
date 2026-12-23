@@ -3,6 +3,9 @@
 import os
 import sys
 
+# Run straight from a checkout or an unpacked release ZIP, without installing: put
+# <this dir>/src first on the import path so `pydeb2ai` is the bundled package.
+# realpath() lets a symlink to this script (e.g. in ~/.local/bin) work too.
 HERE = os.path.dirname(os.path.realpath(__file__))
 SRC_DIR = os.path.join(HERE, "src")
 if SRC_DIR not in sys.path:

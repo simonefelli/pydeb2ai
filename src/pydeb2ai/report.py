@@ -17,6 +17,8 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 log = logging.getLogger(__name__)
 
+# ELF constants (see elf.h): program header types (loadable segment, dynamic section,
+# interpreter path) and the dynamic-section tags used below.
 _PT_LOAD = 1
 _PT_DYNAMIC = 2
 _PT_INTERP = 3
@@ -51,15 +53,21 @@ def read_elf_info(path: Path) -> Optional[ElfInfo]:
             ident = fh.read(16)
             if len(ident) < 16 or ident[:4] != b"\x7fELF":
                 return None
+            # e_ident[EI_CLASS]: 1 = ELF32, 2 = ELF64; e_ident[EI_DATA]: 1 = little endian, 2 =
+            # big endian.
             is64 = ident[4] == 2
             end = "<" if ident[5] == 1 else ">"
             if is64:
+                # The rest of the ELF64 header (64 bytes in all); e_phoff sits at byte 32 of the
+                # file (16 of this slice), e_phentsize/e_phnum at bytes 54/56.
                 hdr = fh.read(48)
                 if len(hdr) < 48:
                     return ElfInfo()
                 phoff = struct.unpack_from(end + "Q", hdr, 16)[0]
                 phentsize, phnum = struct.unpack_from(end + "HH", hdr, 38)
             else:
+                # The rest of the ELF32 header (52 bytes in all): e_phoff at byte 28,
+                # e_phentsize/e_phnum at bytes 42/44.
                 hdr = fh.read(36)
                 if len(hdr) < 36:
                     return ElfInfo()
@@ -69,6 +77,9 @@ def read_elf_info(path: Path) -> Optional[ElfInfo]:
             info = ElfInfo()
             loads: List[Tuple[int, int, int]] = []  # (vaddr, offset, filesz)
             dynamic: Optional[Tuple[int, int]] = None  # (offset, filesz)
+            # Walk the program headers (capped so a corrupt count cannot loop for long).
+            # PT_INTERP marks a dynamically linked executable, PT_LOAD segments map virtual
+            # addresses to file offsets, PT_DYNAMIC locates the dynamic section.
             for i in range(min(phnum, 512)):
                 fh.seek(phoff + i * phentsize)
                 ph = fh.read(phentsize)
@@ -88,6 +99,8 @@ def read_elf_info(path: Path) -> Optional[ElfInfo]:
                 return info
 
             fh.seek(dynamic[0])
+            # The dynamic section is a table of (tag, value) pairs ending with DT_NULL.
+            # DT_NEEDED values are offsets into the string table that DT_STRTAB points to.
             raw = fh.read(min(dynamic[1], 1 << 20))
             entry_fmt = end + ("qQ" if is64 else "iI")
             entry_size = struct.calcsize(entry_fmt)
@@ -113,6 +126,7 @@ def read_elf_info(path: Path) -> Optional[ElfInfo]:
                 return info
             for name_off in needed_offsets:
                 fh.seek(strtab_off + name_off)
+                # Sonames are short; 256 bytes is plenty for one NUL-terminated name.
                 name = fh.read(256).split(b"\0", 1)[0]
                 if name:
                     info.needed.append(name.decode("ascii", "replace"))
@@ -165,16 +179,22 @@ def host_library_report(
     to have them). glibc is never reported. `package_names` (the APT index) turns
     sonames into likely package names.
     """
+    # Names of every file and symlink in the AppDir. Matching by name alone is deliberate:
+    # AppRun puts every bundled library dir on the search path.
     present = {p.name for p in appdir.rglob("*")}
     report = HostLibraryReport()
     for path, info in iter_elf_files(appdir):
         rel = path.relative_to(appdir).as_posix()
+        # Needs of known optional plugins only get an INFO line (see _OPTIONAL_PLUGIN_RE).
         optional = bool(_OPTIONAL_PLUGIN_RE.search(rel))
         for soname in info.needed:
             if soname in present or _GLIBC_SONAME_RE.match(soname):
                 continue
+            # Each soname is reported once, for the first file that needs it.
             if soname in report.host_provided or soname in report.missing:
                 continue
+            # Guess the package from the soname. The library is left to the host on purpose
+            # when the soname is in data/excludelist or that package is excluded.
             pkg = soname_package(package_names or set(), soname)
             if soname in excluded_libs or (pkg and pkg in (excluded_debs or set())):
                 report.host_provided[soname] = pkg
@@ -205,11 +225,15 @@ def soname_package(names: Set[str], soname: str) -> str:
     alias = _SONAME_PACKAGE_ALIASES.get(soname)
     if alias and alias in names:
         return alias
+    # Group 1: the name before '.so' (non-greedy, so 'libfoo.so.1.2' gives 'libfoo'); group 2:
+    # the major version, if any.
     m = re.fullmatch(r"(lib[A-Za-z0-9_.+-]+?)\.so(?:\.([0-9]+)(?:\.[0-9.]+)?)?", soname)
     if not m:
         return ""
     stem, major = m.group(1).lower().replace("_", "-"), m.group(2) or ""
     # An unversioned soname (NSS's `libnss3.so`) is named like its package.
+    # Policy: when the library name ends in a digit, a hyphen separates it from the soname
+    # version (libfoo2.so.3 -> libfoo2-3).
     sep = "-" if major and stem[-1].isdigit() else ""
     for cand in (f"{stem}{sep}{major}", f"{stem}{sep}{major}t64"):
         if cand in names:
@@ -250,12 +274,17 @@ def unwrapped_helpers(appdir: Path) -> List[str]:
     """
     out: List[str] = []
     for path, info in iter_elf_files(appdir):
+        # Skip static programs (no PT_INTERP: they need no loader), libraries and glycin
+        # loaders.
         rel = path.relative_to(appdir).as_posix()
         if not info.has_interp or ".so" in path.name or "glycin-loaders" in path.parts:
             continue
+        # Programs in the bin dirs are on AppRun's PATH and auto-wrapped; files at the AppDir
+        # top level are AppRun itself and its companions.
         if any(rel.startswith(d + "/") for d in _BIN_DIRS) or "/" not in rel:
             continue
         try:
+            # Not executable: a wrap_bins backup (.bin) or a data file that happens to be ELF.
             if not path.stat().st_mode & 0o111:
                 continue
         except OSError:
@@ -264,6 +293,8 @@ def unwrapped_helpers(appdir: Path) -> List[str]:
     return out
 
 
+# Helpers only used while building: pydeb2ai writes the gdk-pixbuf loaders.cache itself, so the
+# program never runs inside the AppImage.
 _BUILD_TIME_TOOLS = frozenset({"gdk-pixbuf-query-loaders"})
 # Named in a bundled library, but only started for features apps rarely use:
 # libgstreamer starts gst-ptp-helper only for PTP network clocks (Blender's warning).
@@ -277,6 +308,8 @@ def helpers_named_in_binaries(appdir: Path, helpers: Sequence[str]) -> List[str]
     `ov511-decomp` in libv4lconvert) is one it likely starts by path; the rest
     (udev tools, glib's command-line tools) usually only came along with a package.
     """
+    # One regular expression matching every helper name; longest first, so a name that is a
+    # prefix of another (melt / melt-7) does not hide the longer match.
     names = sorted({Path(h).name for h in helpers}, key=len, reverse=True)
     if not names:
         return []
@@ -291,12 +324,16 @@ def helpers_named_in_binaries(appdir: Path, helpers: Sequence[str]) -> List[str]
         except OSError:
             continue
         seen.update(m.group().decode() for m in pattern.finditer(data))
+        # Stop early once every helper has been found.
         if len(seen) == len(names):
             break
     return [h for h in helpers if Path(h).name in seen]
 
 
 def _shorten(items: Sequence[str], limit: int) -> str:
+    """Comma-separated list for a log line, cut after `limit` items with an 'and N more'
+    tail.
+    """
     return ", ".join(items[:limit]) + (f" and {len(items) - limit} more" if len(items) > limit else "")
 
 
@@ -333,6 +370,8 @@ def largest_debs(deb_paths: Sequence[Path], top: int = 10) -> List[Tuple[str, in
     sized: List[Tuple[str, int]] = []
     for p in deb_paths:
         try:
+            # .deb file names are <package>_<version>_<arch>.deb; the package name is the part
+            # before the first underscore.
             sized.append((p.name.split("_", 1)[0], p.stat().st_size))
         except OSError:
             continue
@@ -346,6 +385,9 @@ def largest_debs(deb_paths: Sequence[Path], top: int = 10) -> List[Tuple[str, in
 # `import a.b as c, d` with nothing else on the line but a comment, or `from a.b import`.
 _PY_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 _PY_DOTTED = _PY_NAME + r"(?:\." + _PY_NAME + r")*"
+# Group 1: the indentation (empty = module-level import); group 2: the first module of `import
+# a.b`; group 3: the module of `from a.b import`. Only the top-level package name is captured,
+# since that is what a Debian package provides.
 _PY_IMPORT_RE = re.compile(
     r"^([ \t]*)(?:import[ \t]+(" + _PY_NAME + r")(?:\." + _PY_NAME + r")*(?:[ \t]+as[ \t]+" + _PY_NAME + r")?"
     r"(?:[ \t]*,[ \t]*" + _PY_DOTTED + r"(?:[ \t]+as[ \t]+" + _PY_NAME + r")?)*[ \t]*(?:#.*)?$"
@@ -360,11 +402,15 @@ _PY_MODULE_PACKAGES = {"PIL": "python3-pil", "yaml": "python3-yaml", "cv2": "pyt
 def python_module_package(module: str) -> str:
     """The Debian package that normally provides top-level Python module `module`."""
     return _PY_MODULE_PACKAGES.get(module, "python3-" + module.lower().replace("_", "-"))
+# Modules that never need a package: the running Python's standard library list (3.10+) and its
+# built-in modules.
 _PY_STDLIB = frozenset(getattr(sys, "stdlib_module_names", ())) | frozenset(sys.builtin_module_names) | {"__future__"}
+# Directories whose files are tests; their imports (pytest, mock) are not run by the app.
 _PY_TEST_DIRS = frozenset({"test", "tests", "tester"})
 
 
 def _is_test_file(rel_parts: Sequence[str]) -> bool:
+    """True for pytest files (test_*.py, conftest.py) and files under a test directory."""
     name = rel_parts[-1]
     return name.startswith("test_") or name == "conftest.py" or bool(_PY_TEST_DIRS & set(rel_parts[:-1]))
 
@@ -392,6 +438,9 @@ def scan_python_imports(
         rel_s = rel.as_posix()
         if skip and rel_s.startswith(skip):
             continue
+        # Every module name and package directory found under root_dir is the app's own code, so
+        # importing it needs no package. Test files count too, since another file may import
+        # them.
         own.add(py.stem)
         own.update(rel.parts[:-1])
         if _is_test_file(rel.parts):
@@ -406,7 +455,10 @@ def scan_python_imports(
             name = m.group(2) or m.group(3)
             if name in _PY_STDLIB or name in own:
                 continue
+            # Indented imports (inside a function or try:) are usually optional, module-level
+            # ones run when the file loads.
             (optional if m.group(1) else always).setdefault(name, rel_s)
+    # A module imported unconditionally anywhere is not optional.
     for name in always:
         optional.pop(name, None)
     return always, optional
@@ -415,6 +467,8 @@ def scan_python_imports(
 def _bundled_python_dirs(appdir: Path) -> List[Path]:
     """sys.path of the bundled Python: usr/lib/python3.X (+ lib-dynload) and dist-packages."""
     lib = appdir / "usr/lib"
+    # Only a real standard library (it has os.py) counts as a bundled Python; usr/lib/python3.X
+    # dirs that only hold a few packaged modules do not.
     dirs = [d for d in sorted(lib.glob("python3.*")) if d.is_dir() and (d / "os.py").is_file()]
     dirs += [d / "lib-dynload" for d in list(dirs)]
     dirs += [lib / "python3/dist-packages"]
@@ -422,6 +476,9 @@ def _bundled_python_dirs(appdir: Path) -> List[Path]:
 
 
 def _module_in(dirs: Sequence[Path], name: str) -> bool:
+    """True when top-level module `name` exists in one of `dirs`: a package directory, a .py
+    file or a compiled extension (name.cpython-*.so or name.so).
+    """
     for d in dirs:
         if (d / name).is_dir() or (d / f"{name}.py").is_file():
             return True
@@ -441,10 +498,13 @@ def missing_python_modules(appdir: Path) -> Tuple[Dict[str, str], Dict[str, str]
     py_dirs = _bundled_python_dirs(appdir)
     if not py_dirs:
         return {}, {}
+    # Library dirs are skipped: their optional imports belong to the bundled packages, not the
+    # app.
     skip = [d.relative_to(appdir).as_posix() for d in py_dirs] + ["usr/share/python3", "usr/lib/python3", "etc"]
     always, optional = scan_python_imports(appdir, skip_dirs=skip)
     miss_a = {m: f for m, f in always.items() if not _module_in(py_dirs, m)}
     miss_o = {m: f for m, f in optional.items() if not _module_in(py_dirs, m)}
+    # Modules compiled into the app's own executable are not missing.
     embedded = _embedded_modules(appdir, set(miss_a) | set(miss_o))
     return ({m: f for m, f in miss_a.items() if m not in embedded},
             {m: f for m, f in miss_o.items() if m not in embedded})
@@ -457,6 +517,8 @@ def _embedded_modules(appdir: Path, names: Set[str]) -> Set[str]:
     if not names:
         return set()
     alts = b"|".join(re.escape(n.encode()) for n in sorted(names, key=len, reverse=True))
+    # Whole-word match in the binary's bytes, so 'bl_math' does not match inside
+    # 'bl_math_extra'.
     pattern = re.compile(rb"(?<![A-Za-z0-9_])(" + alts + rb")(?![A-Za-z0-9_])")
     found: Set[str] = set()
     for d in _BIN_DIRS:
@@ -481,6 +543,7 @@ def log_missing_python_modules(appdir: Path, package_names: Optional[Set[str]] =
     always, optional = missing_python_modules(appdir)
 
     def _pkg(mod: str) -> str:
+        """The python3-* package for `mod`, or '' when the APT index has no such package."""
         pkg = python_module_package(mod)
         return pkg if package_names is None or pkg in package_names else ""
 
@@ -520,6 +583,7 @@ def outside_links(appdir: Path) -> List[Tuple[str, str]]:
 
 
 def log_outside_links(links: Sequence[Tuple[str, str]], limit: int = 12) -> None:
+    """INFO line listing the symlinks that leave the AppImage (see outside_links)."""
     if not links:
         return
     log.info("%d symlink(s) point outside the AppImage and resolve on the host: %s", len(links),

@@ -92,9 +92,11 @@ pydeb2ai/
 │   ├── recipe.py            # Zero-dependency YAML parser & schema validator
 │   ├── debver.py            # Debian Policy §5.6.12 version comparator
 │   ├── apt.py               # In-memory Packages indexer & dependency resolver
+│   ├── hostcheck.py         # Host check: bundle what the building host has too old
 │   ├── drafter.py           # Automatic starter YAML recipe drafter (--draft)
 │   ├── apprun.py            # POSIX /bin/sh AppRun generators & private lib detection
 │   ├── appdir.py            # .deb extraction, desktop/icon/cache/shim/blacklist helpers
+│   ├── report.py            # Read-only build reports (ELF reader, host libs, helpers, Python)
 │   └── packager.py          # Version/glibc scan, output routing & appimagetool packaging
 ├── data/
 │   ├── excludedeblist       # Base Debian packages excluded by default
@@ -104,7 +106,7 @@ pydeb2ai/
 ├── examples/
 │   └── example.yml          # Commented reference recipe template
 ├── manual.md                # Comprehensive user & recipe authoring manual
-├── ai_log.md                # Architecture & evolution log
+├── ai_log.md                # Current architecture overview & release-by-release change log
 ├── LICENSE                  # MIT License
 └── README.md
 ```
