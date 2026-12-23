@@ -258,11 +258,12 @@ class TestAptIndexFetchV1028(unittest.TestCase):
         from pydeb2ai import apt
         seen = []
 
-        def fake_fetch(self, idx_dir, base_url):
+        def fake_read(idx_dir, base_url):
             seen.append((idx_dir, base_url))
-            return 2
+            return [apt.PackageEntry(name=f"p{len(seen)}{i}", version="1", filename="x") for i in range(2)], ""
 
-        with mock.patch.object(apt.AptIndex, "fetch_index_dir", fake_fetch):
+        # jobs=1 keeps the order of `seen` (v1.0.56 reads index dirs in parallel).
+        with mock.patch.object(apt, "read_index_dir", fake_read):
             total = apt.AptIndex().update_from_sources(
                 [
                     "deb [arch=amd64 signed-by=/k.gpg] https://deb.example/debian/ forky main contrib",
@@ -271,6 +272,7 @@ class TestAptIndexFetchV1028(unittest.TestCase):
                     "deb-src https://deb.example/debian forky main",
                 ],
                 deb_arch="arm64",
+                jobs=1,
             )
         self.assertEqual(total, 6)
         self.assertEqual(seen, [

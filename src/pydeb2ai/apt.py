@@ -7,8 +7,10 @@ Replaces legacy bash/awk/sed cache.txt pipelines with a fast in-memory index:
   - Resolves both Pre-Depends and Depends, stripping `:any` / `:arch` qualifiers
   - Resolves virtual packages via `Provides` and picks the first available `|` alternative
   - Honors `data/excludedeblist`, recipe `exclude:`, `bundle_libc:`, `include_debs:`, `pretend:`
+  - Downloads the resolved .debs and the Packages indexes several at a time (v1.0.56)
 """
 
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 import gzip
 import hashlib
@@ -20,6 +22,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from urllib.request import Request, urlopen
 
@@ -42,6 +45,13 @@ REMOTE_URL_PREFIXES = ("http://", "https://", "ftp://")
 # Network failures `urlopen()` can raise: URLError/HTTPError/TimeoutError/ConnectionResetError
 # are all OSError subclasses, while truncated bodies raise http.client.IncompleteRead.
 _NETWORK_ERRORS = (OSError, http.client.HTTPException)
+# How many .debs and Packages indexes are downloaded at the same time (v1.0.56, `--jobs`).
+# Most .debs are small, so a sequential build spends its time waiting for each request to
+# start; 6 connections to one mirror is about what browsers open per host.
+DEFAULT_DOWNLOAD_JOBS = 6
+# A .deb download that fails with a network error is tried this many more times, after a
+# short pause, before the build stops (a reset connection among hundreds is not rare).
+DOWNLOAD_RETRIES = 2
 
 
 def read_list_file(path: Path) -> List[str]:
@@ -91,6 +101,9 @@ class PackageEntry:
     source: str = ""
     # `SHA256:` of the .deb from the Packages index (v1.0.47); empty for local .debs.
     sha256: str = ""
+    # `Size:` of the .deb in bytes from the Packages index (v1.0.56, for the download
+    # summary); 0 when unknown.
+    size: int = 0
     # Raw `Pre-Depends:` + `Depends:` text with its version constraints (v1.0.48), for
     # the host check (hostcheck.py), which compares them with the host's packages.
     relations_raw: str = ""
@@ -163,6 +176,7 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
                     # binary's ('Source: foo (1.2-3)').
                     source=cur.get("Source", "").split("(", 1)[0].strip() or pkg,
                     sha256=cur.get("SHA256", "").strip().lower(),
+                    size=int(cur["Size"]) if cur.get("Size", "").isdigit() else 0,
                     relations_raw=", ".join(
                         r for r in (cur.get("Pre-Depends", "").strip(), cur.get("Depends", "").strip()) if r
                     ),
@@ -189,7 +203,7 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
             # Keep only the fields the resolver and --draft use; Description and the other
             # fields would only cost memory.
             if k in ("Package", "Source", "Version", "Filename", "Depends", "Pre-Depends", "Provides",
-                     "Recommends", "SHA256"):
+                     "Recommends", "SHA256", "Size"):
                 cur[k] = v.strip()
     flush()
     return entries
@@ -252,6 +266,24 @@ def download_file(url: str, dest: Path, timeout: int = 120) -> Path:
             tmp.unlink()
         raise
     return dest
+
+
+def _download_with_retries(url: str, dest: Path, retries: int = DOWNLOAD_RETRIES) -> Path:
+    """download_file(), tried `retries` more times after a network error (v1.0.56)."""
+    for attempt in range(retries + 1):
+        try:
+            return download_file(url, dest)
+        except _NETWORK_ERRORS as exc:
+            if attempt == retries:
+                raise
+            log.warning("Download of %s failed (%s); trying again", url, exc)
+            time.sleep(1 + attempt)
+    return dest
+
+
+def _format_mib(size: int) -> str:
+    """Byte count as `12.3 MiB` for the download summary."""
+    return f"{size / (1 << 20):.1f} MiB"
 
 
 def load_excludedeblist(
@@ -364,6 +396,66 @@ def parse_source_line(line: str) -> Optional[Tuple[str, str, List[str]]]:
     return base_url, dist_name, components
 
 
+def read_index_dir(idx_dir: str, base_url: str) -> Tuple[Optional[List[PackageEntry]], str]:
+    """Download and parse `Packages.xz` -> `Packages.gz` -> `Packages` from `idx_dir`.
+
+    Tries `.xz` first because modern Debian/Ubuntu repos publish `.xz` and it is
+    substantially smaller than `.gz` (avoiding extra 404 round-trips on security/updates).
+    Returns (entries, "") or (None, reason). It touches no shared state, so several
+    index directories can be read at the same time (v1.0.56).
+    """
+    candidates = [
+        (f"{idx_dir}/Packages.xz", "xz"),
+        (f"{idx_dir}/Packages.gz", "gz"),
+        (f"{idx_dir}/Packages", "plain"),
+    ]
+    errors: List[str] = []
+    # The first index that downloads and decompresses wins; failures are collected so an
+    # unreachable source can say why.
+    for url, fmt in candidates:
+        raw = _http_get_bytes(url, errors=errors)
+        if raw is None:
+            continue
+        try:
+            if fmt == "gz":
+                text = gzip.decompress(raw).decode("utf-8", errors="replace")
+            elif fmt == "xz":
+                text = lzma.decompress(raw).decode("utf-8", errors="replace")
+            else:
+                text = raw.decode("utf-8", errors="replace")
+        except Exception as exc:
+            log.debug("Failed to decompress %s: %s", url, exc)
+            errors.append(f"cannot decompress {url.rsplit('/', 1)[-1]}: {exc}")
+            continue
+        entries = parse_packages_text(text, base_url=base_url)
+        log.debug("Indexed %d entries from %s", len(entries), url)
+        return entries, ""
+    return None, (errors[-1] if errors else "no Packages index")
+
+
+def _run_parallel(func, items: Sequence, jobs: int) -> List:
+    """Return `[func(item) for item in items]`, running up to `jobs` calls at once.
+
+    Results keep the order of `items`. The first exception stops the rest: calls not yet
+    started are cancelled, running ones are waited for, then the exception is raised.
+    """
+    jobs = max(1, min(jobs, len(items)))
+    if jobs == 1:
+        return [func(item) for item in items]
+    pool = ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="pydeb2ai-dl")
+    try:
+        futures = [pool.submit(func, item) for item in items]
+        done, _pending = wait(futures, return_when=FIRST_EXCEPTION)
+        for fut in futures:
+            if fut in done and fut.exception() is not None:
+                raise fut.exception()
+        return [fut.result() for fut in futures]
+    finally:
+        # On an error (or Ctrl+C) drop the queued calls; the running ones finish their
+        # current file first (download_file() never leaves a partial .deb behind).
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 class AptIndex:
     """In-memory index of Debian binary packages and virtual `Provides` mappings."""
 
@@ -388,44 +480,28 @@ class AptIndex:
             self.add_entry(entry)
 
     def fetch_index_dir(self, idx_dir: str, base_url: str) -> int:
-        """Fetch `Packages.xz` -> `Packages.gz` -> `Packages` from `idx_dir` and index them.
+        """Fetch the Packages index of `idx_dir` (see read_index_dir()) and index it.
 
-        Tries `.xz` first because modern Debian/Ubuntu repos publish `.xz` and it is
-        substantially smaller than `.gz` (avoiding extra 404 round-trips on security/updates).
+        Returns the number of entries added; an index that cannot be read is recorded in
+        `missing_indexes` and counts 0.
         """
-        candidates = [
-            (f"{idx_dir}/Packages.xz", "xz"),
-            (f"{idx_dir}/Packages.gz", "gz"),
-            (f"{idx_dir}/Packages", "plain"),
-        ]
-        errors: List[str] = []
-        # The first index that downloads and decompresses wins; failures are collected so an
-        # unreachable source can say why.
-        for url, fmt in candidates:
-            raw = _http_get_bytes(url, errors=errors)
-            if raw is None:
-                continue
-            try:
-                if fmt == "gz":
-                    text = gzip.decompress(raw).decode("utf-8", errors="replace")
-                elif fmt == "xz":
-                    text = lzma.decompress(raw).decode("utf-8", errors="replace")
-                else:
-                    text = raw.decode("utf-8", errors="replace")
-            except Exception as exc:
-                log.debug("Failed to decompress %s: %s", url, exc)
-                errors.append(f"cannot decompress {url.rsplit('/', 1)[-1]}: {exc}")
-                continue
-            entries = parse_packages_text(text, base_url=base_url)
-            self.add_entries(entries)
-            log.debug("Indexed %d entries from %s", len(entries), url)
-            return len(entries)
-        reason = errors[-1] if errors else "no Packages index"
-        log.debug("No Packages index found at %s (%s)", idx_dir, reason)
-        self.missing_indexes.append((idx_dir, reason))
-        return 0
+        entries, reason = read_index_dir(idx_dir, base_url)
+        return self._register_index(idx_dir, entries, reason)
 
-    def update_from_sources(self, sources: Sequence[str], deb_arch: str) -> int:
+    def _register_index(
+        self, idx_dir: str, entries: Optional[List[PackageEntry]], reason: str
+    ) -> int:
+        """Add the entries read from `idx_dir`, or record why it gave none."""
+        if entries is None:
+            log.debug("No Packages index found at %s (%s)", idx_dir, reason)
+            self.missing_indexes.append((idx_dir, reason))
+            return 0
+        self.add_entries(entries)
+        return len(entries)
+
+    def update_from_sources(
+        self, sources: Sequence[str], deb_arch: str, jobs: int = DEFAULT_DOWNLOAD_JOBS
+    ) -> int:
         """Download and index all remote APT source lines for `deb_arch`.
 
         A source line none of whose index directories can be read (host down, proxy
@@ -434,9 +510,12 @@ class AptIndex:
         resolve its packages from the other sources, e.g. the main archive's older
         version instead of the PPA's. A line where only some components are missing
         logs a WARNING and the build continues.
+
+        The index directories of all lines are downloaded `jobs` at a time (v1.0.56), then
+        added in source-line order, so the result is the same as reading them one by one.
         """
-        total = 0
-        failed: List[Tuple[str, List[Tuple[str, str]]]] = []
+        # (source line, its index directories, base URL) of every usable line.
+        plan: List[Tuple[str, List[str], str]] = []
         for line in sources:
             parsed = parse_source_line(line)
             if not parsed:
@@ -451,14 +530,26 @@ class AptIndex:
                     f"{base_url.rstrip('/')}/dists/{dist_name}/{comp}/binary-{deb_arch}"
                     for comp in components
                 ]
+                for comp in components:
+                    log.info("Caching %s %s %s ...", base_url, dist_name, comp)
+            plan.append((line, idx_dirs, base_url))
+
+        # Download every index directory first, several at a time; results keep plan order.
+        todo = [(idx_dir, base_url) for _line, idx_dirs, base_url in plan for idx_dir in idx_dirs]
+        results = _run_parallel(lambda job: read_index_dir(*job), todo, jobs)
+
+        total = 0
+        failed: List[Tuple[str, List[Tuple[str, str]]]] = []
+        pos = 0
+        for line, idx_dirs, _base_url in plan:
             missing: List[Tuple[str, str]] = []
             # Index every component; missing_indexes grows with each one that has no Packages
             # file.
-            for comp, idx_dir in zip(components or ["/"], idx_dirs):
-                if dist_name != "/":
-                    log.info("Caching %s %s %s ...", base_url, dist_name, comp)
+            for idx_dir in idx_dirs:
+                entries, reason = results[pos]
+                pos += 1
                 before = len(self.missing_indexes)
-                total += self.fetch_index_dir(idx_dir, base_url)
+                total += self._register_index(idx_dir, entries, reason)
                 missing.extend(self.missing_indexes[before:])
             # Not one component could be read: the whole line is unreachable (raised after all
             # lines are tried, so every broken line is reported at once).
@@ -509,6 +600,10 @@ class AptResolver:
     Maintains `active_debs` as an ordered, deduplicated list of `.deb` filenames
     belonging to the current build so stale `.deb`s sitting in `work_dir` from an
     older recipe never leak into the freshly built AppDir.
+
+    Since v1.0.56 resolving only queues the `.deb`s that are not cached yet;
+    `download_pending()` then downloads them several at a time. Nothing in the
+    resolution needs the files themselves (Depends come from the index).
     """
 
     def __init__(
@@ -535,6 +630,9 @@ class AptResolver:
         self.verified = 0
         # Every package entry acquired for this build, by package name (v1.0.48 host check).
         self.entries: Dict[str, PackageEntry] = {}
+        # Remote .debs still to download, in resolution order (v1.0.56): (entry, dest, check).
+        self.pending: List[Tuple[PackageEntry, Path, bool]] = []
+        self._pending_dests: Set[Path] = set()
 
     def mark_active_deb(self, deb_filename: str) -> None:
         """Record a `.deb` filename in the ordered, deduplicated active extraction list."""
@@ -543,7 +641,10 @@ class AptResolver:
             self.active_debs.append(deb_filename)
 
     def resolve_and_download(self, raw_pkg: str) -> None:
-        """Resolve `raw_pkg` (supports `name=version` and `:arch`) and its transitive deps."""
+        """Resolve `raw_pkg` (supports `name=version` and `:arch`) and its transitive deps.
+
+        The `.deb`s that are not cached yet are queued; call `download_pending()` to fetch them.
+        """
         if "=" in raw_pkg:
             pkg_name, exact_ver = raw_pkg.split("=", 1)
         else:
@@ -597,7 +698,7 @@ class AptResolver:
             self.resolve_and_download(alts[0])
 
     def _acquire_entry(self, entry: PackageEntry) -> None:
-        """Download `entry` into `work_dir` if not already cached locally, and mark it active."""
+        """Queue `entry` for download into `work_dir` unless it is cached, and mark it active."""
         deb_filename = Path(entry.filename).name
         log.info("PACKAGE: %s (%s)", entry.name, entry.version)
         local_dest = self.work_dir / deb_filename
@@ -618,18 +719,10 @@ class AptResolver:
             log.debug("  CACHED: %s (skipping download)", deb_filename)
         elif self.dry_run:
             log.info("  [dry-run] WOULD DOWNLOAD: %s", entry.filename)
-        else:
-            log.info("  DOWNLOADING: %s", entry.filename)
-            download_file(entry.filename, local_dest)
-            if check:
-                got = file_sha256(local_dest)
-                if got != entry.sha256:
-                    local_dest.unlink()
-                    raise ChecksumMismatchError(
-                        f"{deb_filename}: SHA256 {got} does not match the Packages index "
-                        f"({entry.sha256}); the mirror or the connection returned a different "
-                        f"file. Try again later or use another mirror."
-                    )
+        elif local_dest not in self._pending_dests:
+            # Downloaded (and SHA256-checked) later by download_pending().
+            self._pending_dests.add(local_dest)
+            self.pending.append((entry, local_dest, check))
         if check:
             self.verified += 1
 
@@ -637,6 +730,48 @@ class AptResolver:
         # stale files in work_dir are never extracted.
         self.entries[entry.name] = entry
         self.mark_active_deb(deb_filename)
+
+    def download_pending(self, jobs: int = DEFAULT_DOWNLOAD_JOBS) -> int:
+        """Download every queued `.deb`, `jobs` at a time; return how many were downloaded.
+
+        Each file is checked against the index's SHA256 as soon as it arrives: a mismatch
+        removes it and raises ChecksumMismatchError, and a network error that persists
+        after DOWNLOAD_RETRIES more tries is raised too. Either stops the queue (files not
+        started yet are skipped; the next build downloads them).
+        """
+        todo, self.pending = self.pending, []
+        self._pending_dests.clear()
+        if not todo:
+            return 0
+        total_bytes = sum(entry.size for entry, _dest, _check in todo)
+        jobs = max(1, min(jobs, len(todo)))
+        log.info("Downloading %d .deb(s)%s, %d at a time...", len(todo),
+                 f" ({_format_mib(total_bytes)})" if total_bytes else "", jobs)
+        started = time.monotonic()
+        counter = {"done": 0}
+
+        def fetch(job: Tuple[PackageEntry, Path, bool]) -> None:
+            """Download one queued .deb and check its SHA256 (runs in a worker thread)."""
+            entry, dest, check = job
+            _download_with_retries(entry.filename, dest)
+            if check:
+                got = file_sha256(dest)
+                if got != entry.sha256:
+                    dest.unlink()
+                    raise ChecksumMismatchError(
+                        f"{dest.name}: SHA256 {got} does not match the Packages index "
+                        f"({entry.sha256}); the mirror or the connection returned a different "
+                        f"file. Try again later or use another mirror."
+                    )
+            # The GIL makes this increment safe enough for a progress counter.
+            counter["done"] += 1
+            log.info("  DOWNLOADED [%d/%d]: %s", counter["done"], len(todo), entry.filename)
+
+        _run_parallel(fetch, todo, jobs)
+        secs = time.monotonic() - started
+        log.info("Downloaded %d .deb(s)%s in %.1f s", len(todo),
+                 f" ({_format_mib(total_bytes)})" if total_bytes else "", secs)
+        return len(todo)
 
     def keep_excluded(self, pkg_name: str) -> None:
         """Bundle `pkg_name` after all, although an exclude list names it (host check).

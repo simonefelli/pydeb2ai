@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.55`  
+**Version:** `1.0.56`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.55.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.56.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -92,6 +92,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--no-host-check` | — | Skip the host check (v1.0.48): bundle and prune exactly as the exclude lists and the recipe say, as before. Same as `host_check: false`. |
 | `--no-smoke-test` | — | Do not start the finished app after the build (v1.0.55, see [Smoke Test After Each Build](#smoke-test-after-each-build-v1055)). Same as `smoke_test: false`. |
 | `--smoke-test-seconds N` | — | How long the smoke test lets the app run (default `10`; `0` skips the test). |
+| `-j N`, `--jobs N` | — | Download up to `N` `.deb`s and APT indexes at the same time (v1.0.56, default `6`; `1` downloads one by one as before). A higher value helps on a slow-to-answer mirror; the result is the same whatever the value. |
 | `--allow-unknown-keys` | — | Disable strict YAML key validation (useful for experimental or third-party recipes). |
 | `--draft PKG` | — | Query Debian APT indexes for `PKG`, inspect its dependency tree, and emit a starter YAML recipe (to stdout or `-o`). |
 | `--dist SUITE` | — | Target Debian suite for `--draft` (e.g. `trixie`, `forky`; defaults to host suite). |
@@ -99,7 +100,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.55` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.56` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -229,7 +230,7 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
    * Indexes local `.deb`s via `dpkg-deb -f` and remote APT `Packages.gz`/`Packages.xz` in memory.
    * Recursively resolves `Pre-Depends`, `Depends`, `Provides` virtual packages, and `|` alternatives, honoring `excludedeblist`, `exclude`, `bundle_libc`, and `include_debs`.
    * **Host check, packages (v1.0.48):** compares the versioned `Depends` of every resolved package on packages left to the host with the host's `/var/lib/dpkg/status`, and resolves the library packages the host has too old or not at all (see [Host Check](#host-check-v1048)). Runs in `--dry-run` too.
-   * Downloads missing `.deb`s into `./<app>/` (skips already-cached files). Since v1.0.47 every `.deb` from an APT index, downloaded or cached, is checked against the index's `SHA256:`; a cached file that doesn't match is downloaded again, a download that doesn't match stops the build.
+   * Downloads missing `.deb`s into `./<app>/` (skips already-cached files), after the whole tree (host check included) is resolved and 6 at a time since v1.0.56 (`--jobs`). The log shows `Downloading N .deb(s) (X MiB), 6 at a time...`, one `DOWNLOADED [i/N]` line per file and the time taken. A download that fails with a network error is tried twice more before the build stops. Since v1.0.47 every `.deb` from an APT index, downloaded or cached, is checked against the index's `SHA256:`; a cached file that doesn't match is downloaded again, a download that doesn't match stops the build.
    * If `--dry-run` is set, prints the summary and exits here.
 4. **Extraction:** Runs `ingredients.post_script`, then extracts only the `active_debs` into `<app>.AppDir`.
 5. **Initial AppDir Setup:**
@@ -301,7 +302,7 @@ Once your host itself is upgraded to **stable Debian Forky**, the host already p
 3. Run `./pydeb2ai --dry-run YourRecipe.yml` to verify zero unresolved packages, then rebuild and test launch.
 4. Keep `bundle_libc: true` only if you still plan to copy and run that AppImage on older hosts (such as Debian Trixie or Bookworm).
 
-**Native recipe sets (v1.0.50):** `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes (no `bundle_libc`), for building and running on trixie and on forky. The forky set was made from the trixie set and the earlier Forky-on-Trixie recipes with this checklist; what forky itself changed:
+**Native recipe sets (v1.0.50):** `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes (no `bundle_libc`; the trixie set also has Dia since v1.0.56), for building and running on trixie and on forky. The forky set was made from the trixie set and the earlier Forky-on-Trixie recipes with this checklist; what forky itself changed:
 * **Qt6 instead of Qt5:** forky's VLC (3.0.24-6) and QDirStat (2.0) are Qt6 builds, so their recipes point `QT_PLUGIN_PATH` at `qt6/plugins` and bundle `qt6-svg-plugins` and `qt6-image-formats-plugins` (with the Qt5 path VLC stops with "Could not find the Qt platform plugin xcb").
 * **Packages missing from forky:** HexChat is gone from Debian testing and unstable, and XSane is in unstable only. Their forky recipes add the trixie suite as a fallback source: pydeb2ai takes the highest version, so everything forky has still comes from forky.
 * **QGIS** comes from Debian forky itself (3.44); the trixie recipe keeps the qgis.org LTR repository.
@@ -664,6 +665,7 @@ All tests use Python's built-in `unittest` module and verify:
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * `--draft` leaving the host's `zoneinfo` paths out of `binpatch_files:`, and the plain-draft darktable recipe (v1.0.54, `tests/test_drafter.py`, `tests/test_recipe.py`)
+* Parallel downloads: resolving only queues the `.deb`s, all of them are downloaded with at most `--jobs` running at once and in resolution order for the build, cached files are skipped, a SHA256 mismatch or a persistent network error stops the queue and leaves no partial file, network errors are retried, `--dry-run` downloads nothing, the indexes read in parallel give the same result as one by one, an unreachable source still stops the build, and the `--jobs` option (v1.0.56, `tests/test_v1056.py`)
 * Every module, class and function under `src/pydeb2ai/` has a docstring, so the commented source stays documented (v1.0.51, `tests/test_v1051.py`)
 * The exclude lists have no duplicate or malformed entries and none of the package names that no longer exist in trixie, forky or resolute; the GLES dispatchers are host-only; `bundle_libc` keeps every glibc library; split source families (exact pins, siblings of packages the check bundled) and the upstream-version comparison (v1.0.53, `tests/test_v1053.py`)
 * The smoke test after each build: loader errors and softer lines in the app's output, host libraries split by soname into expected ones (drivers and what they need, NSS, the exclude lists) and gaps, plug-in dirs as INFO, the private environment, the `smoke_test:` key, `--no-smoke-test` and the skip reasons, and real runs under `Xvfb` (still running, early quit with a loader error, a signal, the throw-away `HOME`, a helper that left the session) and the VLC recipes bundling `libv4l-0t64` (v1.0.55, `tests/test_v1055.py`); the pipeline passes the packaged AppImage to it (`tests/test_pipeline.py`)

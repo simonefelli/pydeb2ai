@@ -9,10 +9,10 @@ AppImage, `run_draft()` (`--draft PKG`) writes a starter recipe (see `drafter.py
      load and validate the YAML recipe (`recipe.py`); fetch GitHub release `.deb`s,
      run `ingredients.script`, copy/download `ingredients.debs`; load
      `data/excludedeblist` (minus `include_debs:`, plus `exclude:`/`pretend:`); index
-     the local `.deb`s and the APT sources (PPAs, `sources:`); resolve the packages
-     and their dependencies, downloading and SHA256-checking each `.deb` (`apt.py`);
-     then the package half of the host check bundles what the host has too old
-     (`hostcheck.py`).
+     the local `.deb`s and the APT sources (PPAs, `sources:`, read in parallel); resolve
+     the packages and their dependencies (`apt.py`); the package half of the host check
+     bundles what the host has too old (`hostcheck.py`); then the queued `.deb`s are
+     downloaded `--jobs` at a time and each is SHA256-checked (v1.0.56).
   2. Extract: run `ingredients.post_script`, then unpack exactly this build's `.deb`s
      into a fresh `<app>/<app>.AppDir` (`appdir.py`).
   3. Prepare: icons; flatten auxiliary lib dirs; WebKitGTK relocation; AppRun with
@@ -87,6 +87,7 @@ from .apprun import apprun_is_generated, detect_private_lib_dirs, install_host_e
 from .apt import (
     AptIndex,
     AptResolver,
+    DEFAULT_DOWNLOAD_JOBS,
     acquire_github_releases,
     acquire_recipe_debs,
     build_sources_list,
@@ -331,6 +332,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Do not start the finished app under Xvfb to check it (same as smoke_test: false)")
     p.add_argument("--smoke-test-seconds", type=int, default=SMOKE_SECONDS, metavar="N",
                    help=f"How long the smoke test lets the app run (default {SMOKE_SECONDS})")
+    p.add_argument("-j", "--jobs", type=int, default=DEFAULT_DOWNLOAD_JOBS, metavar="N",
+                   help=f"Download up to N .debs and APT indexes at the same time "
+                        f"(default {DEFAULT_DOWNLOAD_JOBS}; 1 downloads one by one)")
     p.add_argument("--allow-unknown-keys", action="store_true", help="Disable strict YAML key validation")
     p.add_argument("--draft", metavar="PKG", default=None, help="Draft a starter YAML recipe for Debian package PKG by querying APT indexes")
     p.add_argument("--dist", default=None, help="Target Debian/Ubuntu suite for --draft (e.g. trixie, forky, stonking; defaults to host suite)")
@@ -501,7 +505,7 @@ def run_build(args: argparse.Namespace) -> int:
             log.info("Indexed %d local .deb package(s)", local_count)
 
             sources = build_sources_list(recipe)
-            apt_index.update_from_sources(sources, deb_arch=deb_arch)
+            apt_index.update_from_sources(sources, deb_arch=deb_arch, jobs=args.jobs)
 
             # What to install: packages:, else the single legacy package:, else the lowerapp
             # name.
@@ -545,6 +549,9 @@ def run_build(args: argparse.Namespace) -> int:
                         if entry is not None:
                             host_kept_debs[pkg] = work_dir / Path(entry.filename).name
 
+            # Every package is resolved (host check included): fetch the queued .debs, several
+            # at a time (v1.0.56).
+            resolver.download_pending(jobs=args.jobs)
             active_debs = resolver.active_debs
             unresolved_count: Optional[int] = len(resolver.unresolved)
             if resolver.verified:
@@ -901,6 +908,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.version:
         print(f"{__app_name__} v{__version__}")
         return 0
+    if args.jobs < 1:
+        parser.error("--jobs must be 1 or more")
     if args.draft:
         return run_draft(args)
     if not args.recipe:
