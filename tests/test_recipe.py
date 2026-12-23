@@ -433,9 +433,11 @@ class TestVerifiedGimpResolute(unittest.TestCase):
                                             "usr/lib/x86_64-linux-gnu/gimp/3.0/extensions/*/*",
                                             "usr/lib/x86_64-linux-gnu/gimp/gimp-debug-tool-3.2"])
         self.assertTrue(recipe.loader_in_bin)
-        for key in ("GIMP3_DATADIR", "GIMP3_SYSCONFDIR", "GIMP3_PLUGINDIR", "GIMP3_LOCALEDIR",
-                    "GEGL_PATH", "BABL_PATH"):
+        for key in ("GIMP3_DATADIR", "GIMP3_SYSCONFDIR", "GIMP3_PLUGINDIR", "GIMP3_LOCALEDIR"):
             self.assertTrue(recipe.env[key].startswith("$HERE/"), key)
+        # v1.0.59: the build sets GEGL_PATH and BABL_PATH (appdir.path_env_defaults).
+        self.assertNotIn("GEGL_PATH", recipe.env)
+        self.assertNotIn("BABL_PATH", recipe.env)
         self.assertEqual(recipe.env["GIMP3_SYSCONFDIR"], "$HERE/etc/gimp/3.0")
 
 

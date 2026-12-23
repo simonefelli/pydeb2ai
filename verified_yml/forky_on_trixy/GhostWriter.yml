@@ -5,10 +5,9 @@ bundle_libc: true
 
 env:
   PERLLIB: "$HERE/usr/share/perl5:$HERE/usr/lib/perl5:${PERLLIB:-}"
-  QT_PLUGIN_PATH: "$HERE/usr/lib/qt6/plugins:$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins:${QT_PLUGIN_PATH:-}"
-  QTWEBENGINEPROCESS_PATH: "$HERE/usr/lib/qt6/libexec/QtWebEngineProcess"
-  QTWEBENGINE_RESOURCES_PATH: "$HERE/usr/share/qt6/resources/"
-  QTWEBENGINE_LOCALES_PATH: "$HERE/usr/share/qt6/translations/qtwebengine_locales/"
+  # v1.0.59: no Qt plugin or QtWebEngine paths; the build writes a Qt6 qt.conf next to
+  # the bundled loader (QtWebEngineProcess, resources) and sets QT_PLUGIN_PATH and
+  # QTWEBENGINE_LOCALES_PATH itself.
 
 ingredients:
   dist: forky
