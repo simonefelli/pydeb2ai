@@ -596,3 +596,125 @@ def log_outside_links(links: Sequence[Tuple[str, str]], limit: int = 12) -> None
         return
     log.info("%d symlink(s) point outside the AppImage and resolve on the host: %s", len(links),
              _shorten([f"{rel} -> {t}" for rel, t in links], limit))
+
+
+# `/usr/lib/...`, `/usr/libexec/...` and `/usr/share/...` strings compiled into a file,
+# up to the directory that names the feature (`/usr/lib/<triplet>/gegl-0.4`,
+# `/usr/share/locale`). v1.0.59: generalises the per-app scan `--draft` does for
+# `binpatch_files:` to every bundled library, in the spirit of sharun's variable table.
+_COMPILED_USR_RE = re.compile(rb"/usr/(lib|libexec|share)/([A-Za-z0-9_.+-]+)(?:/([A-Za-z0-9_.+-]+))?")
+_TRIPLET_RE = re.compile(r"^[a-z0-9_]+-linux-gnu[a-z0-9_]*$")
+
+# Directories AppRun, the build or the host already handle: the bundled loader finds
+# libraries, AppRun sets GCONV_PATH, GDK_PIXBUF_MODULE_FILE, GI_TYPELIB_PATH, GStreamer,
+# Python and Perl paths, Qt has qt.conf, XDG_DATA_DIRS covers the freedesktop data
+# dirs (icons, MIME, schemas, themes, ...), AppRun sets LIBHEIF_PLUGIN_PATH and
+# GIO_LAUNCH_DESKTOP, and time zones, locale archives, debug links, GIO modules
+# (glib-networking, gvfs, dconf), D-Bus services and systemd/udev integration are the
+# host's on purpose.
+_COMPILED_USR_HANDLED = frozenset({
+    "usr/lib/locale", "usr/lib/debug", "usr/lib/gconv", "usr/lib/gdk-pixbuf-2.0",
+    "usr/lib/girepository-1.0", "usr/lib/gstreamer-1.0", "usr/lib/qt5", "usr/lib/qt6",
+    "usr/lib/python3", "usr/lib/perl5", "usr/lib/perl", "usr/lib/dri", "usr/lib/zoneinfo",
+    "usr/share/zoneinfo", "usr/share/mime", "usr/share/icons", "usr/share/glib-2.0",
+    "usr/share/applications", "usr/share/themes", "usr/share/fonts", "usr/share/pixmaps",
+    "usr/share/dbus-1", "usr/share/metainfo", "usr/share/qt5", "usr/share/qt6",
+    "usr/share/perl5", "usr/share/perl", "usr/lib/libheif", "usr/lib/gio", "usr/lib/glib-2.0",
+    "usr/lib/systemd", "usr/lib/udev", "usr/lib/tmpfiles.d", "usr/lib/sysusers.d",
+})
+
+
+def _compiled_usr_key(m: "re.Match[bytes]") -> Optional[str]:
+    """AppDir-relative feature dir for one match (`usr/lib/gegl-0.4` for any triplet),
+    or None for a bare library dir."""
+    top, first, second = (g.decode("ascii", "replace") if g else "" for g in m.groups())
+    if top in ("lib", "libexec") and _TRIPLET_RE.match(first):
+        if not second:
+            return None
+        return f"usr/{top}/{first}/{second}"
+    if top == "lib" and first.startswith("python3"):
+        return "usr/lib/python3"
+    return f"usr/{top}/{first}"
+
+
+def _handled_key(key: str) -> str:
+    """`key` with the triplet removed, for matching against `_COMPILED_USR_HANDLED`."""
+    parts = key.split("/")
+    if len(parts) == 4 and _TRIPLET_RE.match(parts[2]):
+        return "/".join(parts[:2] + parts[3:])
+    return key
+
+
+def compiled_usr_paths(appdir: Path, covered: Iterable[str] = ()) -> Dict[str, List[str]]:
+    """Directories the bundle contains that bundled ELF files only know by their host path.
+
+    Returns {AppDir-relative dir: [AppDir-relative files naming it]}: such a file reads
+    the host's copy (or nothing) at run time, never the bundled one. `covered` holds
+    AppDir-relative paths an AppRun variable already points at (the recipe's `env:`
+    and the automatic defaults); a directory inside or around one is left out, and so
+    are the ones in `_COMPILED_USR_HANDLED`. Files patched by binpatch carry `././`
+    instead of `/usr` and never match.
+    """
+    covered_paths = [c.strip("/") for c in covered if c]
+    found: Dict[str, List[str]] = {}
+    root = appdir.resolve()
+    for path, info in iter_elf_files(appdir):
+        if path.name.startswith("ld-linux"):
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        rel = path.relative_to(appdir).as_posix()
+        keys: Set[str] = set()
+        for m in _COMPILED_USR_RE.finditer(data):
+            key = _compiled_usr_key(m)
+            if key:
+                keys.add(key)
+        for key in keys:
+            if _handled_key(key) in _COMPILED_USR_HANDLED:
+                continue
+            target = appdir / key
+            if not (target.is_dir() or target.is_file()) or target.is_symlink():
+                continue
+            try:
+                target.resolve().relative_to(root)
+            except (OSError, ValueError):
+                continue
+            if any(key == c or key.startswith(c + "/") or c.startswith(key + "/") for c in covered_paths):
+                continue
+            found.setdefault(key, []).append(rel)
+    return found
+
+
+def env_covered_paths(env: Dict[str, str]) -> List[str]:
+    """AppDir-relative paths named as `$HERE/...` (or `${HERE}/...`) in AppRun variables."""
+    out: List[str] = []
+    for value in env.values():
+        for m in re.finditer(r"\$\{?HERE\}?/([^:\"'\s$]+)", value):
+            out.append(m.group(1).rstrip("/"))
+    return out
+
+
+def log_compiled_usr_paths(found: Dict[str, List[str]], host_root: Path = Path("/"), limit: int = 12) -> None:
+    """INFO lines for `compiled_usr_paths`, split by what the building host (the target)
+    has: a directory the host lacks means the feature finds nothing at run time, so
+    each gets its own line with the files that name it; the ones the host has are
+    used in the host's version and share one line."""
+    if not found:
+        return
+    missing = {k: v for k, v in found.items() if not (host_root / k).exists()}
+    on_host = sorted(k for k in found if k not in missing)
+    if missing:
+        log.info("%d bundled dir(s) are named only by their /usr path in bundled files, and this host "
+                 "lacks them, so those files find nothing there (binpatch_files: or an env: variable "
+                 "can point them at the bundle):", len(missing))
+        ordered = sorted(missing.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        for key, files in ordered[:limit]:
+            log.info("  /%s: %s", key, _shorten([Path(f).name for f in files], 6))
+        if len(ordered) > limit:
+            log.info("  ... and %d more: %s", len(ordered) - limit,
+                     _shorten(["/" + k for k, _ in ordered[limit:]], 20))
+    if on_host:
+        log.info("%d bundled dir(s) are named only by their /usr path in bundled files, so the "
+                 "host's copy is used: %s", len(on_host), _shorten(["/" + k for k in on_host], 20))

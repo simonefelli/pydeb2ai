@@ -726,12 +726,11 @@ def draft_recipe_from_index(
 
     # Toolkit-specific packages & environment variables
     if has_qt6:
-        env["QT_PLUGIN_PATH"] = f"$HERE/usr/lib/{triplet}/qt6/plugins"
-        # Qt looks for QML modules next to the executable (the bundled ld-linux under
-        # bundle_libc) or in its compiled-in /usr path, so an app with a QML UI (Kdenlive's
-        # splash and welcome screens) fails with "plugin qtquickcontrols2plugin not found".
-        if any(p.startswith("libqt6qml6") for p in deps):
-            env["QML_IMPORT_PATH"] = f"$HERE/usr/lib/{triplet}/qt6/qml"
+        # No QT_PLUGIN_PATH / QML_IMPORT_PATH / QtWebEngine paths any more (v1.0.59): the
+        # build writes a Qt6 qt.conf and sets the bundled plugin and QML dirs itself
+        # (appdir.configure_qt_conf, qt6_env_defaults). Before, an app with a QML UI
+        # (Kdenlive's splash and welcome screens) failed with "plugin
+        # qtquickcontrols2plugin not found" unless the draft set QML_IMPORT_PATH.
         # Always add the SVG image plugin when available: Qt6 icon themes are SVG, and
         # without it toolbar icons silently disappear even if libqt6svg6 is a dependency.
         if _in_index("qt6-svg-plugins"):
@@ -753,9 +752,8 @@ def draft_recipe_from_index(
         if "libkf6sonnetcore6" in deps and _in_index("sonnet6-plugins"):
             packages.append("sonnet6-plugins")
         if has_qt6_webengine:
-            env["QTWEBENGINEPROCESS_PATH"] = "$HERE/usr/lib/qt6/libexec/QtWebEngineProcess"
-            env["QTWEBENGINE_RESOURCES_PATH"] = "$HERE/usr/share/qt6/resources/"
-            env["QTWEBENGINE_LOCALES_PATH"] = "$HERE/usr/share/qt6/translations/qtwebengine_locales/"
+            # The process, resources and locales are found through qt.conf and the
+            # build's defaults; Chromium's sandbox cannot work inside the AppImage mount.
             env["QTWEBENGINE_DISABLE_SANDBOX"] = "1"
     elif has_qt5:
         env["QT_PLUGIN_PATH"] = f"$HERE/usr/lib/{triplet}/qt5/plugins"

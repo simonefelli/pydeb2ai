@@ -140,8 +140,10 @@ class TestDrafter(unittest.TestCase):
         )
         parsed = load_recipe_text(res_cross.yaml_text)
         self.assertTrue(parsed.bundle_libc)
-        self.assertIn("QT_PLUGIN_PATH", parsed.env)
-        self.assertIn("QTWEBENGINEPROCESS_PATH", parsed.env)
+        # v1.0.59: the build sets the Qt6 paths itself (qt.conf + qt6_env_defaults).
+        self.assertNotIn("QT_PLUGIN_PATH", parsed.env)
+        self.assertNotIn("QTWEBENGINEPROCESS_PATH", parsed.env)
+        self.assertEqual(parsed.env.get("QTWEBENGINE_DISABLE_SANDBOX"), "1")
         self.assertIn("qt6-svg-plugins", parsed.ingredients.packages)
 
         res_native = draft_recipe_from_index(
@@ -563,7 +565,8 @@ class TestDrafterAudacityV1033(unittest.TestCase):
 
 
 class TestDrafterQmlV1034(unittest.TestCase):
-    """v1.0.34: Qt6 apps with a QML UI get QML_IMPORT_PATH (Kdenlive)."""
+    """v1.0.34: Qt6 apps with a QML UI got QML_IMPORT_PATH (Kdenlive); since v1.0.59 the
+    build sets it (qt6_env_defaults), so no draft carries it."""
 
     def _draft(self, with_qml):
         from pydeb2ai.apt import AptIndex, PackageEntry
@@ -583,8 +586,7 @@ class TestDrafterQmlV1034(unittest.TestCase):
         )
 
     def test_qml_import_path_only_for_qml_apps(self):
-        line = 'QML_IMPORT_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml"'
-        self.assertIn(line, self._draft(True).yaml_text)
+        self.assertNotIn("QML_IMPORT_PATH", self._draft(True).yaml_text)
         self.assertNotIn("QML_IMPORT_PATH", self._draft(False).yaml_text)
 
 

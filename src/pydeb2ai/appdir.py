@@ -221,12 +221,105 @@ def copy_desktop_files(appdir: Path, lowerapp: str) -> None:
                 copied += 1
 
 
-def configure_qt_conf(appdir: Path) -> None:
-    """Write usr/bin/qt.conf when a Qt4 or Qt5 directory is bundled.
+def _qt6_triplet(appdir: Path) -> Optional[str]:
+    """The multiarch triplet whose `libQt6Core.so.6` is bundled, or None without one."""
+    for core in sorted(appdir.glob("usr/lib/*/libQt6Core.so.6*")):
+        if core.is_file():
+            return core.parent.name
+    return None
 
-    Qt4/Qt5 bake their install prefix into the library; `qt.conf` next to the
-    executable redirects it to the bundled tree. Qt6 recipes use `QT_PLUGIN_PATH`.
+
+def qt6_conf_text(appdir: Path, conf_dir: Path, triplet: str) -> str:
+    """The `qt.conf` for a bundled Qt6 (Debian/Ubuntu layout), written in `conf_dir`.
+
+    Qt6 reads `qt.conf` from its executable's directory (`applicationDirPath()`); without
+    one it uses the install paths compiled into libQt6Core, which all point into the
+    host's /usr. `Prefix` is AppDir/usr, relative to `conf_dir`; every other key is
+    relative to it. A key points into the AppDir only when the bundle has that
+    directory, and otherwise keeps Qt's compiled-in host path, so nothing the app found
+    on the host before is lost:
+
+    * `Plugins` and `QmlImports` always keep the host's directories: the bundled ones
+      come first through `QT_PLUGIN_PATH` and `QML_IMPORT_PATH` (`qt6_env_defaults`),
+      and the host's stay a fallback for plugins the bundle lacks (input methods such
+      as fcitx5). Qt 6 prefers a plugin built for its exact version whatever the
+      order, and ignores platform plugins built for another minor version.
+    * `Translations` points into the bundle only when it has Qt's own catalogues
+      (`qtbase_*.qm`): QtWebEngine ships only its locale files in that directory, and
+      the host's translations would otherwise be lost.
+    * `LibraryExecutables` and `Data` find a bundled `QtWebEngineProcess` and its
+      resources, which recipes had to point at with environment variables.
     """
+    usr = appdir / "usr"
+    prefix = os.path.relpath(usr, conf_dir)
+    host_lib = f"/usr/lib/{triplet}"
+    lib = f"lib/{triplet}"
+    entries: List[Tuple[str, str]] = [("Prefix", prefix)]
+
+    def _pick(key: str, rel: str, host: str, bundled: bool) -> None:
+        """Add `key` pointing into the bundle when `bundled`, else at the host path."""
+        entries.append((key, rel if bundled else host))
+
+    _pick("Libraries", lib, host_lib, (usr / lib).is_dir())
+    _pick("ArchData", f"{lib}/qt6", f"{host_lib}/qt6", (usr / lib / "qt6").is_dir())
+    _pick("LibraryExecutables", "lib/qt6/libexec", "/usr/lib/qt6/libexec", (usr / "lib/qt6/libexec").is_dir())
+    _pick("Binaries", "lib/qt6/bin", "/usr/lib/qt6/bin", (usr / "lib/qt6/bin").is_dir())
+    entries.append(("Plugins", f"{host_lib}/qt6/plugins"))
+    entries.append(("QmlImports", f"{host_lib}/qt6/qml"))
+    _pick("Data", "share/qt6", "/usr/share/qt6", (usr / "share/qt6/resources").is_dir())
+    translations = usr / "share/qt6/translations"
+    _pick("Translations", "share/qt6/translations", "/usr/share/qt6/translations",
+          translations.is_dir() and any(translations.glob("qtbase_*.qm")))
+    lines = ["# Written by pydeb2ai: Qt6 install paths inside the AppImage (see manual.md, qt.conf)", "[Paths]"]
+    lines += [f"{k} = {v}" for k, v in entries]
+    return "\n".join(lines) + "\n"
+
+
+def qt6_conf_dirs(appdir: Path) -> List[Path]:
+    """Directories that get a Qt6 `qt.conf`: usr/bin and the directory of every bundled loader.
+
+    Under bundle_libc the running executable is the bundled ld-linux, so Qt reads
+    `qt.conf` from the directory the kernel resolved it to (/proc/self/exe follows
+    symlinks: lib64/ld-linux-x86-64.so.2 -> usr/lib/<triplet>/). With `loader_in_bin`
+    or in a native AppDir that directory is usr/bin.
+    """
+    dirs: List[Path] = [appdir / "usr/bin"]
+    for p in sorted(appdir.rglob("ld-linux*.so.[0-9]")):
+        if len(p.relative_to(appdir).parts) > 4 or not (p.is_file() or p.is_symlink()):
+            continue
+        try:
+            real = p.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        # A symlink that leaves the AppDir (to the host's loader) is not ours.
+        try:
+            real.relative_to(appdir.resolve())
+        except ValueError:
+            continue
+        if real.parent not in dirs:
+            dirs.append(real.parent)
+    return dirs
+
+
+def configure_qt_conf(appdir: Path) -> None:
+    """Write `qt.conf` so the bundled Qt finds its own install tree.
+
+    Qt bakes its install paths into the library; `qt.conf` in the executable's
+    directory redirects them. Qt4/Qt5: one `Prefix` line in usr/bin/qt.conf, pointing
+    at the bundled `usr/lib/<triplet>/qt5` tree (unchanged since v1.0.0). Qt6 (v1.0.59,
+    idea from sharun's lib4bin): the full set of paths (see `qt6_conf_text`) in usr/bin
+    and next to every bundled loader, because under bundle_libc Qt sees the loader as
+    its executable. A bundled Qt6 wins over a Qt5 tree for usr/bin/qt.conf.
+    """
+    triplet = _qt6_triplet(appdir)
+    if triplet is not None:
+        dirs = qt6_conf_dirs(appdir)
+        for conf_dir in dirs:
+            conf_dir.mkdir(parents=True, exist_ok=True)
+            (conf_dir / "qt.conf").write_text(qt6_conf_text(appdir, conf_dir, triplet), encoding="utf-8")
+        log.info("Bundled Qt6: wrote qt.conf in %s",
+                 ", ".join(d.relative_to(appdir).as_posix() for d in dirs))
+        return
     usr_lib = appdir / "usr/lib"
     if not usr_lib.is_dir():
         return
@@ -242,6 +335,72 @@ def configure_qt_conf(appdir: Path) -> None:
     qt_conf = appdir / "usr/bin/qt.conf"
     qt_conf.parent.mkdir(parents=True, exist_ok=True)
     qt_conf.write_text(f"[Paths]\nPrefix = {qtpath}\n", encoding="utf-8")
+
+
+def qt6_env_defaults(appdir: Path) -> Dict[str, str]:
+    """AppRun environment for a bundled Qt6; {} when none is bundled (v1.0.59).
+
+    The bundled plugin and QML directories come first through `QT_PLUGIN_PATH` and
+    `QML_IMPORT_PATH`; the host's stay a fallback through qt.conf (see
+    `qt6_conf_text`). QtWebEngine's locales live in the translations directory, which
+    qt.conf may leave on the host, so `QTWEBENGINE_LOCALES_PATH` points at them. A
+    recipe's `env:` value wins (cli.py merges it on top), so recipes that set these
+    by hand build exactly as before.
+    """
+    triplet = _qt6_triplet(appdir)
+    if triplet is None:
+        return {}
+    env: Dict[str, str] = {}
+    base = f"usr/lib/{triplet}/qt6"
+    if (appdir / base / "plugins").is_dir():
+        env["QT_PLUGIN_PATH"] = f"$HERE/{base}/plugins"
+    if (appdir / base / "qml").is_dir():
+        env["QML_IMPORT_PATH"] = f"$HERE/{base}/qml"
+    if (appdir / "usr/share/qt6/translations/qtwebengine_locales").is_dir():
+        env["QTWEBENGINE_LOCALES_PATH"] = "$HERE/usr/share/qt6/translations/qtwebengine_locales"
+    return env
+
+
+# Libraries that read their plugin or data directory from an environment variable and
+# otherwise from a path compiled in as /usr/..., which is the host's under an AppImage
+# (v1.0.59, from sharun's table of variables). (variable, AppDir globs; the first
+# existing match wins, `kind` "dir" or "file"). The variable is set only when the
+# bundle has the directory; a recipe's `env:` value wins.
+PATH_ENV_DEFAULTS: Tuple[Tuple[str, Tuple[str, ...], str], ...] = (
+    # GEGL operations and babl conversions (GIMP: "GEGL operation missing: gegl:alien-map").
+    ("GEGL_PATH", ("usr/lib/*/gegl-0.*",), "dir"),
+    ("BABL_PATH", ("usr/lib/*/babl-0.*",), "dir"),
+    # Tcl/Tk script libraries (init.tcl, tk.tcl): Debian keeps them in usr/share/tcltk.
+    ("TCL_LIBRARY", ("usr/share/tcltk/tcl[0-9]*", "usr/lib/tcl[0-9]*"), "dir"),
+    ("TK_LIBRARY", ("usr/share/tcltk/tk[0-9]*", "usr/lib/tk[0-9]*"), "dir"),
+    # libdecor's window-decoration plugins (SDL, GLFW and GTK4-less Wayland apps).
+    ("LIBDECOR_PLUGIN_DIR", ("usr/lib/*/libdecor/plugins-1",), "dir"),
+    # Imlib2 image loaders and filters (feh, sxiv, ...).
+    ("IMLIB2_LOADER_PATH", ("usr/lib/*/imlib2/loaders",), "dir"),
+    ("IMLIB2_FILTER_PATH", ("usr/lib/*/imlib2/filters",), "dir"),
+    # libfolks contact backends (GNOME Contacts, Empathy-era apps).
+    ("FOLKS_BACKEND_PATH", ("usr/lib/*/folks/*/backends",), "dir"),
+    # libmagic's compiled database: it must match the bundled libmagic's format version.
+    ("MAGIC", ("usr/lib/file/magic.mgc", "usr/share/file/magic.mgc", "usr/share/misc/magic.mgc"), "file"),
+)
+
+
+def path_env_defaults(appdir: Path) -> Dict[str, str]:
+    """AppRun environment for the bundled directories in `PATH_ENV_DEFAULTS`; {} when none."""
+    env: Dict[str, str] = {}
+    for var, globs, kind in PATH_ENV_DEFAULTS:
+        # MAGIC only for a bundled libmagic: the host's own library reads its own database.
+        if var == "MAGIC" and not any(appdir.glob("usr/lib/*/libmagic.so.1*")):
+            continue
+        for pattern in globs:
+            if kind == "dir":
+                hits = [p for p in sorted(appdir.glob(pattern)) if p.is_dir() and any(p.iterdir())]
+            else:
+                hits = [p for p in sorted(appdir.glob(pattern)) if p.is_file()]
+            if hits:
+                env[var] = f"$HERE/{hits[0].relative_to(appdir).as_posix()}"
+                break
+    return env
 
 
 def flatten_aux_lib_dirs(appdir: Path) -> None:

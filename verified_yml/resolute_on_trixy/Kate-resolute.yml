@@ -17,9 +17,8 @@ binpatch_files:
   # has /usr/share/locale (usr/bin/kate itself has no /usr paths)
   - usr/lib/x86_64-linux-gnu/libkateprivate.so.25.12.3
 
+# v1.0.59: no QT_PLUGIN_PATH/QML_IMPORT_PATH; the build writes a Qt6 qt.conf and sets both.
 env:
-  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"
-  QML_IMPORT_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml"
   # KDE platform theme (plasma-integration): Breeze icons follow the colour scheme.
   QT_QPA_PLATFORMTHEME: "kde"
 

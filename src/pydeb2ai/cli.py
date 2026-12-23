@@ -76,6 +76,8 @@ from .appdir import (
     auto_wrap_path_bins,
     install_loader_in_bin,
     media_env_defaults,
+    path_env_defaults,
+    qt6_env_defaults,
     relocate_webkitgtk,
     normalize_and_validate_desktop,
     normalize_permissions,
@@ -115,6 +117,9 @@ from .report import (
     largest_debs,
     log_host_library_report,
     log_missing_python_modules,
+    log_compiled_usr_paths,
+    compiled_usr_paths,
+    env_covered_paths,
     log_outside_links,
     log_unwrapped_helpers,
     outside_links,
@@ -629,6 +634,16 @@ def run_build(args: argparse.Namespace) -> int:
         if media_defaults:
             log.info("Bundled media plugins detected: AppRun sets %s", ", ".join(sorted(media_defaults)))
             apprun_env = {**media_defaults, **apprun_env}
+        # Bundled Qt6 plugins/QML first (the host's stay a fallback through qt.conf) and
+        # the plugin/data dirs of GEGL, babl, Tcl/Tk, libdecor, ... (v1.0.59, from sharun).
+        for label, defaults in (
+            ("Bundled Qt6 detected", qt6_env_defaults(appdir)),
+            ("Bundled plugin/data dirs detected", path_env_defaults(appdir)),
+        ):
+            defaults = {k: v for k, v in defaults.items() if k not in apprun_env}
+            if defaults:
+                log.info("%s: AppRun sets %s", label, ", ".join(sorted(defaults)))
+                apprun_env = {**defaults, **apprun_env}
         if bundle_libc:
             gst_defaults = {
                 k: v for k, v in gstreamer_env_defaults(appdir, recipe.lowerapp).items() if k not in apprun_env
@@ -751,6 +766,7 @@ def run_build(args: argparse.Namespace) -> int:
             log_unwrapped_helpers(appdir, unwrapped_helpers(appdir), named_wrapped=recipe.auto_wrap_bins)
         log_missing_python_modules(appdir, package_names)
         log_outside_links(outside_links(appdir))
+        log_compiled_usr_paths(compiled_usr_paths(appdir, env_covered_paths(apprun_env)))
         deb_paths = [work_dir / d for d in dict.fromkeys(active_debs)] if active_debs else sorted(work_dir.glob("*.deb"))
         biggest = largest_debs(deb_paths)
         if biggest:

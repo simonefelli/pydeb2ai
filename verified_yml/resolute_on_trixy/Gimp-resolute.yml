@@ -38,10 +38,8 @@ env:
   GIMP3_SYSCONFDIR: "$HERE/etc/gimp/3.0"
   GIMP3_PLUGINDIR: "$HERE/usr/lib/x86_64-linux-gnu/gimp/3.0"
   GIMP3_LOCALEDIR: "$HERE/usr/share/locale"
-  # GEGL and babl look for their operations and conversions in /usr/lib/<triplet>;
-  # without these GIMP stops at "GEGL operation missing: gegl:alien-map".
-  GEGL_PATH: "$HERE/usr/lib/x86_64-linux-gnu/gegl-0.4"
-  BABL_PATH: "$HERE/usr/lib/x86_64-linux-gnu/babl-0.1"
+  # v1.0.59: GEGL_PATH and BABL_PATH are set by the build whenever gegl-0.4/babl-0.1
+  # are bundled (without them GIMP stops at "GEGL operation missing: gegl:alien-map").
 
 ingredients:
   dist: resolute
