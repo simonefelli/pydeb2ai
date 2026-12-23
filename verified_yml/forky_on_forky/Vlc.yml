@@ -20,6 +20,9 @@ ingredients:
     - vlc-plugin-video-output
     - qt6-svg-plugins
     - qt6-image-formats-plugins
+    # v1.0.55: the v4l2 capture module dlopen()s libv4l2/libv4lconvert (the smoke test
+    # saw them loaded from the host); bundled so webcams keep libv4l's format conversion.
+    - libv4l-0t64
   exclude:
     - mesa-libgallium
     - libegl-mesa0

@@ -1,0 +1,523 @@
+"""Post-build smoke test: start the new app for a few seconds and report what went wrong.
+
+The idea comes from Anylinux-AppImages' `--test` (v1.0.55). After packaging, the build
+starts the AppDir's `AppRun` (the same files the AppImage holds, without needing FUSE)
+on a private Xvfb display and lets it run for `seconds` (10 by default). Then it stops
+every process it started and reports:
+
+  * an early quit: WARNING when the exit code is not 0 or a signal killed the app, INFO
+    when it quit with 0 (a command-line tool does that, a GUI app normally keeps running);
+  * loader errors in the app's output ("error while loading shared libraries", "symbol
+    lookup error", "undefined symbol", "version `X' not found"): WARNING, even when the
+    app kept running, because a helper or plugin process failed;
+  * softer signs in the output (a module or Qt platform plugin that did not load, a Python
+    traceback, a crash message): INFO;
+  * libraries the app's processes loaded from the host although the bundle has no copy and
+    the exclude lists do not leave them to the host: WARNING. These are usually `dlopen()`
+    gaps that the build's `DT_NEEDED` reports cannot see. They work on this machine and
+    fail on hosts without the library. The study suggested `LD_DEBUG=libs`; reading
+    `/proc/<pid>/maps` of the running processes gives the same answer (every file each
+    process has mapped) without slowing the app or mixing loader output into its own.
+
+The app runs with a throw-away `HOME` and XDG dirs, its own D-Bus session bus when
+`dbus-run-session` exists, and no Wayland display, so it cannot touch the user's files or
+hand its start-up to an instance already running on the desktop. The test never changes
+the AppImage and never fails the build; it only logs. Without `Xvfb` (Debian package
+`xvfb`) it is skipped with an INFO line.
+"""
+import logging
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
+
+from .hostcheck import HOST_ONLY_SONAMES
+from .report import _GLIBC_SONAME_RE, read_elf_info, soname_package
+
+log = logging.getLogger(__name__)
+
+DEFAULT_SECONDS = 10
+
+# Lines that mean a program could not start or died in the dynamic loader. A process that
+# prints one of these is gone, even when the main window stays up.
+_FATAL_RE = re.compile(
+    r"error while loading shared libraries|symbol lookup error|undefined symbol|"
+    r"version `[^']+' not found|cannot execute binary file|No such file or directory.*ld-linux",
+    re.IGNORECASE,
+)
+# Lines worth a look that do not stop the app by themselves: a module or plugin that did not
+# load, a Python exception, a crash of some process.
+_SOFT_RE = re.compile(
+    r"cannot open shared object file|Could not load the Qt platform plugin|"
+    r"ModuleNotFoundError|ImportError|Traceback \(most recent call last\)|"
+    r"Namespace \S+ not available|Segmentation fault|core dumped|Aborted|"
+    r"Failed to load module|failed to load (?:module|plugin)",
+    re.IGNORECASE,
+)
+# Host files that are the host's job by design: graphics and video drivers, Vulkan layers
+# and ICDs, glibc's charset converters.
+_HOST_DRIVER_RE = re.compile(
+    r"/(?:dri|gbm|vdpau|gconv|libva-drivers)/|"
+    r"/lib(?:GLX|EGL|GLESv[12])_[^/]*\.so|/libvulkan_[^/]*\.so|/libVkLayer[^/]*\.so|"
+    r"/libnvidia-[^/]*\.so|/libgallium[^/]*\.so|/libdrm_[^/]*\.so|/libxatracker\.so"
+)
+# Libraries that a host library loads with dlopen() (so no DT_NEEDED shows it): expected
+# when that library itself came from the host. libX11 loads libXcursor for cursor themes.
+_DLOPENED_BY = {"libXcursor.so.1": "libX11.so.6"}
+# The host's plain library dirs (not their plugin subdirectories).
+_LIB_DIR_RE = re.compile(r"^(?:/usr(?:/local)?)?/lib(?:64|32)?(?:/[a-z0-9_]+-linux-gnu[a-z0-9_]*)?$")
+# A shared library's file name (`libz.so.1.3.1`, `radeonsi_dri.so`; not `ld.so.cache`).
+_SO_NAME_RE = re.compile(r"\.so(?:\.[0-9][0-9.]*)?$")
+
+
+@dataclass
+class SmokeResult:
+    """What one smoke-test run saw."""
+
+    skipped: str = ""                 # reason the test did not run ("" when it ran)
+    seconds: float = 0.0              # how long the app ran (or the test waited)
+    timeout: int = DEFAULT_SECONDS
+    still_running: bool = False       # some process of the app was alive at the end
+    exit_code: Optional[int] = None   # main process exit code; negative = killed by signal
+    fatal_lines: List[str] = field(default_factory=list)
+    soft_lines: List[str] = field(default_factory=list)
+    host_libs: Dict[str, str] = field(default_factory=dict)        # soname -> path, unexpected
+    expected_host_libs: Dict[str, str] = field(default_factory=dict)  # soname -> path
+    output_file: Optional[Path] = None
+    as_root: bool = False
+
+
+def find_xvfb() -> Optional[str]:
+    """Return the path of the `Xvfb` binary, or None when it is not installed."""
+    return shutil.which("Xvfb")
+
+
+def scan_output(text: str, limit: int = 10) -> Tuple[List[str], List[str]]:
+    """Split the app's output into loader errors and softer problems (deduplicated, capped).
+
+    Leading process ids and timestamps vary between lines that say the same thing, so lines
+    are compared after stripping digits; the first one of each kind is kept as printed.
+    """
+    fatal: List[str] = []
+    soft: List[str] = []
+    seen: Set[str] = set()
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        key = re.sub(r"[0-9]+", "#", line)
+        if key in seen:
+            continue
+        if _FATAL_RE.search(line):
+            seen.add(key)
+            if len(fatal) < limit:
+                fatal.append(line[:300])
+        elif _SOFT_RE.search(line):
+            seen.add(key)
+            if len(soft) < limit:
+                soft.append(line[:300])
+    return fatal, soft
+
+
+def _read_stat_session(pid: int) -> Optional[int]:
+    """Return the session id of `pid` from `/proc/<pid>/stat`, or None if it is gone or a zombie."""
+    try:
+        data = Path(f"/proc/{pid}/stat").read_text(errors="replace")
+    except OSError:
+        return None
+    # The command name (field 2) is in parentheses and may contain spaces or ')', so the
+    # fields are counted from the last ')': state, ppid, pgrp, session, ...
+    rest = data[data.rfind(")") + 2:].split()
+    # A zombie has finished; it lingers only until its parent (or init) reaps it.
+    if rest[:1] == ["Z"]:
+        return None
+    try:
+        return int(rest[3])
+    except (IndexError, ValueError):
+        return None
+
+
+def _all_pids() -> List[int]:
+    """Return the ids of every process visible in /proc."""
+    return [int(p.name) for p in Path("/proc").iterdir() if p.name.isdigit()]
+
+
+def session_pids(sid: int) -> List[int]:
+    """Return the processes of session `sid` (everything the test started, by default)."""
+    return [pid for pid in _all_pids() if _read_stat_session(pid) == sid]
+
+
+def _exe_of(pid: int) -> str:
+    """Return the resolved executable of `pid` ("" when unreadable or gone)."""
+    try:
+        return os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        return ""
+
+
+def appdir_pids(appdir_prefix: str) -> List[int]:
+    """Return processes whose executable is inside the AppDir, in any session.
+
+    This finds the app's processes that left the test's session (daemons that called
+    `setsid()`), so they can be stopped too.
+    """
+    return [pid for pid in _all_pids() if _exe_of(pid).startswith(appdir_prefix)]
+
+
+def mapped_libraries(pid: int) -> Set[str]:
+    """Return the paths of the shared libraries process `pid` has mapped."""
+    out: Set[str] = set()
+    try:
+        text = Path(f"/proc/{pid}/maps").read_text(errors="replace")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        # address perms offset dev inode path: the path is the sixth column and may
+        # contain spaces, so split at most five times.
+        parts = line.split(None, 5)
+        if len(parts) < 6:
+            continue
+        path = parts[5].strip()
+        if not path.startswith("/") or path.endswith(" (deleted)"):
+            continue
+        if _SO_NAME_RE.search(os.path.basename(path)):
+            out.add(path)
+    return out
+
+
+def classify_host_libs(
+    paths: Iterable[str],
+    appdir_prefix: str,
+    excluded_libs: Set[str],
+    excluded_debs: Set[str],
+    package_names: Optional[Set[str]],
+    bundle_libc: bool,
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Split libraries loaded from outside the AppDir into (unexpected, expected).
+
+    Each file is named by its `DT_SONAME` (`/proc/<pid>/maps` shows the real file,
+    `libX11.so.6.4.0`). Expected: drivers and charset modules, glibc's NSS modules, glibc
+    itself unless the bundle carries its own, sonames in `data/excludelist` or the host
+    check's host-only set, libraries of packages the exclude lists leave to the host, and
+    everything those host libraries need or are known to `dlopen()` in turn (a host Mesa
+    driver brings libLLVM, libsensors, ...; the host's libX11 opens libXcursor). Host
+    programs among `paths` (the host's python3 running a native recipe's script) count as
+    expected, so their own libraries do too. What is left are host copies of libraries the bundle neither has
+    nor leaves to the host on purpose: usually `dlopen()` gaps.
+    """
+    infos: Dict[str, Tuple[str, List[str], bool]] = {}  # path -> (soname, needed, program)
+    for path in sorted(set(paths)):
+        if path.startswith(appdir_prefix):
+            continue
+        info = read_elf_info(Path(path))
+        name = (info.soname if info and info.soname else "") or os.path.basename(path)
+        is_program = bool(info and info.has_interp and not info.soname)
+        infos[path] = (name, list(info.needed) if info else [], is_program)
+
+    expected: Dict[str, str] = {}
+    pending: Dict[str, str] = {}
+    for path, (name, _needed, is_program) in infos.items():
+        pkg = soname_package(package_names or set(), name)
+        if is_program or _HOST_DRIVER_RE.search(path) or name.startswith("libnss_"):
+            expected.setdefault(name, path)
+        elif _GLIBC_SONAME_RE.match(name):
+            # A bundled glibc must never be mixed with the host's: that is a real problem.
+            if bundle_libc:
+                pending.setdefault(name, path)
+            else:
+                expected.setdefault(name, path)
+        elif name in excluded_libs or name in HOST_ONLY_SONAMES or (pkg and pkg in excluded_debs):
+            expected.setdefault(name, path)
+        else:
+            pending.setdefault(name, path)
+
+    # Libraries that expected host libraries need are expected too, repeated until nothing
+    # changes. glibc stays a problem under bundle_libc whoever needs it.
+    changed = True
+    while changed and pending:
+        changed = False
+        needed_by_expected: Set[str] = set()
+        for _path, (name, needed, _program) in infos.items():
+            if name in expected:
+                needed_by_expected.update(needed)
+        for name in list(pending):
+            opener = _DLOPENED_BY.get(name, "")
+            if ((name in needed_by_expected or opener in expected)
+                    and not (bundle_libc and _GLIBC_SONAME_RE.match(name))):
+                expected[name] = pending.pop(name)
+                changed = True
+    return pending, expected
+
+
+def _start_xvfb(xvfb: str) -> Tuple[subprocess.Popen, str]:
+    """Start Xvfb on a free display number and return (process, ":N").
+
+    `-displayfd` makes Xvfb pick the number itself and write it to a pipe once the
+    server is ready, so there is no race with other X servers or a fixed sleep.
+    """
+    rfd, wfd = os.pipe()
+    proc = subprocess.Popen(
+        [xvfb, "-displayfd", str(wfd), "-nolisten", "tcp", "-screen", "0", "1280x800x24"],
+        pass_fds=(wfd,),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    os.close(wfd)
+    number = b""
+    deadline = time.monotonic() + 15
+    try:
+        os.set_blocking(rfd, False)
+        while time.monotonic() < deadline and proc.poll() is None:
+            try:
+                chunk = os.read(rfd, 32)
+            except BlockingIOError:
+                chunk = None
+            if chunk:
+                number += chunk
+                if b"\n" in number:
+                    break
+            elif chunk == b"":
+                break
+            time.sleep(0.05)
+    finally:
+        os.close(rfd)
+    number = number.strip()
+    if not number.isdigit():
+        _stop(proc)
+        raise RuntimeError("Xvfb did not start")
+    return proc, f":{number.decode()}"
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    """Terminate a helper process (Xvfb), killing it if it does not stop in time."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=3)
+
+
+def _signal_all(pids: Iterable[int], sig: int) -> None:
+    """Send `sig` to each process, ignoring the ones that are already gone."""
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+
+
+def _stop_app(main: subprocess.Popen, sid: int, appdir_prefix: str) -> None:
+    """Stop every process of the test: its session, plus AppDir programs that left it."""
+    targets = set(session_pids(sid)) | set(appdir_pids(appdir_prefix))
+    _signal_all(targets, signal.SIGTERM)
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        main.poll()
+        alive = set(session_pids(sid)) | set(appdir_pids(appdir_prefix))
+        if not alive:
+            break
+        time.sleep(0.1)
+    _signal_all(set(session_pids(sid)) | set(appdir_pids(appdir_prefix)), signal.SIGKILL)
+    try:
+        main.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def smoke_env(base: Dict[str, str], appdir: Path, display: str, home: Path,
+              appimage: Optional[Path], as_root: bool) -> Dict[str, str]:
+    """Build the environment the app runs with: private display, HOME and XDG dirs."""
+    env = dict(base)
+    # The user's desktop session must stay out of it: no Wayland, no session bus, no
+    # running instance to hand over to, no settings written to the real home.
+    for name in ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE",
+                 "SESSION_MANAGER", "XAUTHORITY", "PYDEB2AI_KEEP_ENV"):
+        env.pop(name, None)
+    # Values an earlier AppRun saved would make the app's own AppRun think it runs
+    # inside another AppImage.
+    for name in [n for n in env if n.startswith("PYDEB2AI_HOST_")]:
+        env.pop(name)
+    env.update({
+        "DISPLAY": display,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local/share"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_STATE_HOME": str(home / ".local/state"),
+        "XDG_RUNTIME_DIR": str(home / "runtime"),
+        # What the AppImage runtime sets; AppRun and some apps read them.
+        "APPDIR": str(appdir),
+        "ARGV0": appimage.name if appimage else "AppRun",
+    })
+    if appimage:
+        env["APPIMAGE"] = str(appimage)
+    if as_root:
+        # Chromium-based views (QtWebEngine) refuse to start as root with their sandbox.
+        flags = env.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+        if "--no-sandbox" not in flags:
+            env["QTWEBENGINE_CHROMIUM_FLAGS"] = (flags + " --no-sandbox").strip()
+    return env
+
+
+def run_smoke_test(
+    appdir: Path,
+    work_dir: Path,
+    seconds: int = DEFAULT_SECONDS,
+    appimage: Optional[Path] = None,
+    classify: Optional[Callable[[Set[str], str], Tuple[Dict[str, str], Dict[str, str]]]] = None,
+    xvfb: Optional[str] = None,
+) -> SmokeResult:
+    """Start `appdir/AppRun` under Xvfb for `seconds` and collect what went wrong.
+
+    `classify(paths, appdir_prefix)` splits host libraries into unexpected and expected
+    ones (see `classify_host_libs`); without it every host library counts as expected.
+    The app's output goes to `<work_dir>/smoke-test-output.log`.
+    """
+    result = SmokeResult(timeout=seconds, as_root=(os.geteuid() == 0))
+    apprun = appdir / "AppRun"
+    if not os.access(apprun, os.X_OK):
+        result.skipped = "the AppDir has no executable AppRun"
+        return result
+    xvfb = xvfb or find_xvfb()
+    if not xvfb:
+        result.skipped = "Xvfb is not installed (Debian package xvfb)"
+        return result
+
+    appdir = appdir.resolve()
+    appdir_prefix = str(appdir) + "/"
+    output_file = work_dir / "smoke-test-output.log"
+    result.output_file = output_file
+    home = Path(tempfile.mkdtemp(prefix="pydeb2ai-smoke-"))
+    for sub in (".config", ".local/share", ".cache", ".local/state", "runtime"):
+        (home / sub).mkdir(parents=True, exist_ok=True)
+    (home / "runtime").chmod(0o700)
+
+    try:
+        xproc, display = _start_xvfb(xvfb)
+    except (OSError, RuntimeError) as exc:
+        shutil.rmtree(home, ignore_errors=True)
+        result.skipped = f"Xvfb could not start ({exc})"
+        return result
+
+    env = smoke_env(dict(os.environ), appdir, display, home, appimage, result.as_root)
+    cmd = [str(apprun)]
+    # A private session bus: the app neither finds a running copy of itself on the
+    # desktop's bus nor leaves D-Bus services running after the test.
+    dbus_run = shutil.which("dbus-run-session")
+    if dbus_run:
+        cmd = [dbus_run, "--"] + cmd
+    log.info("Smoke test: starting %s on a private Xvfb display for %d s%s",
+             apprun, seconds, "" if dbus_run else " (no dbus-run-session: no session bus)")
+    log.debug("Smoke test command: %s (DISPLAY=%s HOME=%s)", " ".join(cmd), display, home)
+
+    host_paths: Set[str] = set()
+    start = time.monotonic()
+    try:
+        with open(output_file, "wb") as out:
+            main = subprocess.Popen(
+                cmd, env=env, cwd=str(home), stdin=subprocess.DEVNULL,
+                stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+            sid = main.pid
+            try:
+                while True:
+                    # The app's processes are found by session (everything the test
+                    # started) and by executable (programs that left the session).
+                    pids = set(session_pids(sid)) | set(appdir_pids(appdir_prefix))
+                    app_alive = False
+                    for pid in pids:
+                        # An app process runs a program from the AppDir or, like a
+                        # script under the host's python3 in a native recipe, has
+                        # libraries from the AppDir mapped. Host helpers (dbus-daemon,
+                        # at-spi) have neither and are left out.
+                        mapped = mapped_libraries(pid)
+                        if (_exe_of(pid).startswith(appdir_prefix)
+                                or any(p.startswith(appdir_prefix) for p in mapped)):
+                            app_alive = True
+                            host_paths |= {p for p in mapped if not p.startswith(appdir_prefix)}
+                            # A host program (python3) is the host's job, and so are its needs.
+                            exe = _exe_of(pid)
+                            if exe and not exe.startswith(appdir_prefix):
+                                host_paths.add(exe)
+                    elapsed = time.monotonic() - start
+                    if main.poll() is not None and not app_alive:
+                        break
+                    if elapsed >= seconds:
+                        result.still_running = app_alive or main.poll() is None
+                        break
+                    time.sleep(0.5)
+                result.seconds = time.monotonic() - start
+                if main.poll() is not None:
+                    result.exit_code = main.returncode
+                    # dbus-run-session reports a signal death of the app as 128 + signal.
+                    if dbus_run and 128 < result.exit_code <= 128 + 64:
+                        result.exit_code = -(result.exit_code - 128)
+            finally:
+                _stop_app(main, sid, appdir_prefix)
+    finally:
+        _stop(xproc)
+        shutil.rmtree(home, ignore_errors=True)
+
+    try:
+        text = output_file.read_text(errors="replace")
+    except OSError:
+        text = ""
+    result.fatal_lines, result.soft_lines = scan_output(text)
+    if classify is not None:
+        result.host_libs, result.expected_host_libs = classify(host_paths, appdir_prefix)
+    tail = text.splitlines()[-40:]
+    if tail:
+        log.debug("Smoke test output (last %d lines of %s):\n%s", len(tail), output_file, "\n".join(tail))
+    return result
+
+
+def log_smoke_result(result: SmokeResult) -> None:
+    """Log the smoke test: INFO when all went well, WARNING for each kind of problem."""
+    if result.skipped:
+        log.info("Smoke test skipped: %s", result.skipped)
+        return
+    where = f" (app output: {result.output_file})" if result.output_file else ""
+    if result.still_running:
+        log.info("Smoke test: the app was still running after %d s%s", result.timeout, where)
+    elif result.exit_code is not None and result.exit_code < 0:
+        log.warning("Smoke test: the app was killed by signal %d after %.1f s%s",
+                    -result.exit_code, result.seconds, where)
+    elif result.exit_code:
+        log.warning("Smoke test: the app quit after %.1f s with exit code %d%s",
+                    result.seconds, result.exit_code, where)
+    else:
+        log.info("Smoke test: the app quit by itself (exit code 0) after %.1f s; fine for a "
+                 "command-line tool, a GUI app normally keeps running%s", result.seconds, where)
+    if not result.still_running and result.exit_code and result.as_root:
+        log.info("Smoke test ran as root: some apps (VLC, HexChat) refuse to start as root, "
+                 "so this quit may not be a bundle problem")
+    for line in result.fatal_lines:
+        log.warning("Smoke test: loader error in the app's output: %s", line)
+    for line in result.soft_lines:
+        log.info("Smoke test: the app printed: %s", line)
+    # Files in the host's plain library dirs are libraries the bundle lacks; files in
+    # subdirectories are plugins and modules the bundled code found in the host's module
+    # dirs (GIO modules, gvfs), which is how they are meant to be found.
+    libs = {n: p for n, p in result.host_libs.items() if _LIB_DIR_RE.match(os.path.dirname(p))}
+    plugins = {n: p for n, p in result.host_libs.items() if n not in libs}
+    if plugins:
+        items = [f"{name} ({path})" for name, path in sorted(plugins.items())]
+        log.info("Smoke test: host plugins/modules loaded into the app: %s", ", ".join(items))
+    if libs:
+        items = [f"{name} ({path})" for name, path in sorted(libs.items())]
+        log.warning("Smoke test: loaded from the host but neither bundled nor left to the host by "
+                    "the exclude lists (probably dlopen(); hosts without them lose the feature or "
+                    "fail): %s", ", ".join(items))
+    if result.expected_host_libs:
+        log.debug("Smoke test: host libraries loaded as expected: %s",
+                  ", ".join(sorted(result.expected_host_libs)))

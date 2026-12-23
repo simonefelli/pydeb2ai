@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.54`  
+**Version:** `1.0.55`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.54.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.55.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -66,6 +66,7 @@ The launcher script `./pydeb2ai` is executable (`0755`) and automatically adds `
 | `glib-compile-schemas` | `libglib2.0-bin` | Compiles bundled GSettings XML schemas |
 | `update-mime-database` | `shared-mime-info` | Compiles bundled MIME databases |
 | `gdk-pixbuf-query-loaders` | `libgdk-pixbuf2.0-bin` | Generates `loaders.cache` for native (non-`bundle_libc`) builds |
+| `Xvfb`, `dbus-run-session` | `xvfb`, `dbus-bin` | The smoke test after each build (v1.0.55): a private X display and session bus for the app. Without `Xvfb` the test is skipped with an INFO line |
 | `gcc`, `strip` | `build-essential` | Only needed for legacy `union: true` recipes |
 | `appimagetool` | *(auto-downloaded)* | Automatically cached to `~/.cache/pydeb2ai/appimagetool-<arch>.AppImage` if not on `PATH` |
 
@@ -89,6 +90,8 @@ pydeb2ai [OPTIONS] RECIPE
 | `--no-log` | — | Disable writing a debug log file to disk. |
 | `--dry-run` | — | Validate the recipe, fetch APT indexes, and resolve the full dependency tree without downloading `.deb`s or building the AppImage. |
 | `--no-host-check` | — | Skip the host check (v1.0.48): bundle and prune exactly as the exclude lists and the recipe say, as before. Same as `host_check: false`. |
+| `--no-smoke-test` | — | Do not start the finished app after the build (v1.0.55, see [Smoke Test After Each Build](#smoke-test-after-each-build-v1055)). Same as `smoke_test: false`. |
+| `--smoke-test-seconds N` | — | How long the smoke test lets the app run (default `10`; `0` skips the test). |
 | `--allow-unknown-keys` | — | Disable strict YAML key validation (useful for experimental or third-party recipes). |
 | `--draft PKG` | — | Query Debian APT indexes for `PKG`, inspect its dependency tree, and emit a starter YAML recipe (to stdout or `-o`). |
 | `--dist SUITE` | — | Target Debian suite for `--draft` (e.g. `trixie`, `forky`; defaults to host suite). |
@@ -96,7 +99,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.54` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.55` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -161,6 +164,7 @@ Since v1.0.44, under `bundle_libc`, `--draft` adds `loader_in_bin: true` when th
 | `bundle_libc` | bool | `false` | Bundle target `libc6` / `ld-linux` and generate a loader-aware `AppRun`. |
 | `wrap_bins` | list | `[]` | Helper ELF binaries (bare name like `mpv`/`ffmpeg` or AppDir-relative path) to auto-wrap with a bundled `ld-linux --library-path` POSIX `/bin/sh` shim under `bundle_libc: true` (ignored with a warning otherwise). A symlink inside the AppDir wraps its target (`melt` -> `melt-7`, since v1.0.35). An entry with glob characters wraps every ELF program it matches (`usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/*/*` for GIMP's plug-ins, v1.0.36); the `<name>.bin` backups have no execute bit, since only ld-linux runs them. Non-ELF scripts (such as custom arg-filtering wrappers) are skipped. Programs in the bin dirs are wrapped anyway (`auto_wrap_bins`), so this is for helpers elsewhere (`usr/libexec/...`). Accepts `- item` lines or `[mpv, ffmpeg]`. |
 | `restore_host_env` | bool | `true` | Give host programs the app opens the host's environment back (v1.0.52, see [Host Programs Get the Host's Environment](#host-programs-get-the-hosts-environment-v1052)). Set `false` to let them inherit AppRun's variables, as before. |
+| `smoke_test` | bool | `true` | Start the finished app for a few seconds after packaging and report an early quit, loader errors and libraries it loaded from the host that the bundle lacks (v1.0.55, see [Smoke Test After Each Build](#smoke-test-after-each-build-v1055)). Set `false` for apps that cannot start without hardware or arguments, or pass `--no-smoke-test`. |
 | `host_check` | bool | `true` | Compare what the bundle needs with what the building host has (v1.0.48, see [Host Check](#host-check-v1048)): packages `data/excludedeblist` leaves to the host are bundled when the host's version is older than a bundled package asks for (or missing), and libraries `data/excludelist` would delete are kept when the host's copy lacks symbols or symbol versions bundled files use. Each decision is logged with its reason. Set `false` (or pass `--no-host-check`) to build exactly as before. |
 | `auto_wrap_bins` | bool | `true` | Under `bundle_libc: true`, wrap every dynamically linked program in `usr/bin`, `usr/sbin`, `usr/games`, `bin` and `sbin`, except the `.desktop` `Exec=` program (AppRun starts it), symlinks, scripts and static executables (v1.0.35). Since v1.0.47 also every such program outside those dirs that another bundled file names (KDE's `kioworker`, glib's `gio-launch-desktop`, `dconf-service`). Set `false` to wrap only `wrap_bins:`. |
 | `loader_in_bin` | bool | `false` | Under `bundle_libc: true`, put a copy of the bundled `ld-linux` in `usr/bin` and start the app and every shim through it (v1.0.43). Programs run as `ld-linux prog`, so their own executable (`/proc/self/exe`, Qt's `applicationDirPath()`) is the loader; with the copy in `usr/bin`, apps that find their files from their executable's directory (`<dir>/../share`, `<dir>/../lib/...`: Krita, Blender) find them in `usr/` as in a normal install. Off by default, so existing recipes start as before; since v1.0.44 `--draft` adds it for apps that look up their own executable. Apps that re-run `/proc/self/exe` with their own options (Audacity's plugin host) still need a recipe fix, now in `usr/bin`. |
@@ -248,6 +252,7 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
    * Strips blacklisted system libraries (`data/excludelist`), honoring `bundle_libc`, `include_libs` and the host check, and removes `usr/include`, `usr/lib/cmake`, `usr/lib/pkgconfig`, and `*.la`.
 10. **Icon Finalization & `post_script:`:** Strips icon extensions in `.desktop`, ensures `.DirIcon` PNG (highest-res PNG or 256×256 SVG conversion), runs `post_script:`, and normalizes permissions (`chmod -R a+rX`). It also clears setuid/setgid bits: AppImages are mounted `nosuid`, so the bits never apply, and appimagetool warns about each such file (e.g. PAM's `usr/sbin/unix_chkpwd`, pulled in through polkit).
 11. **Type 2 Packaging:** Scans ELF binaries for highest `GLIBC_2.x` symbol, invokes cached `appimagetool`, and moves the final `.AppImage` (and any `.zsync`) to the resolved output target.
+12. **Smoke Test (v1.0.55):** starts the AppDir's `AppRun` under `Xvfb` for 10 seconds and logs what went wrong (see [Smoke Test After Each Build](#smoke-test-after-each-build-v1055)). It runs after packaging, so nothing the app writes can end up in the AppImage, and it never fails the build.
 
 ---
 
@@ -338,6 +343,22 @@ Since v1.0.52 (the idea comes from Anylinux-AppImages' `anylinux.so`, done here 
 * Only AppImages with a generated AppRun get this; minimal native recipes that use the upstream AppRun binary do not.
 
 Turn it off with `restore_host_env: false` in the recipe, or with `PYDEB2AI_KEEP_ENV=1` when starting the AppImage.
+
+### Smoke Test After Each Build (v1.0.55)
+After packaging, the build starts the new app once and watches it for 10 seconds (an idea from [Anylinux-AppImages](https://github.com/pkgforge-dev/Anylinux-AppImages)' `--test`). It runs `<app>.AppDir/AppRun`, which holds the same files as the AppImage, so FUSE is not needed. The app gets:
+* a private `Xvfb` display (nothing appears on the desktop) and no Wayland display;
+* its own D-Bus session bus through `dbus-run-session`, so it cannot hand its start-up to a copy already running on the desktop;
+* a throw-away `HOME` and XDG dirs, deleted afterwards, so it writes no settings into the user's home.
+
+Then every process it started is stopped, including helpers that left its session. The log says:
+* `Smoke test: the app was still running after 10 s`: it started. An app that quit by itself with exit code 0 is an INFO line (normal for a command-line tool).
+* `WARNING Smoke test: the app quit after 0.5 s with exit code 127` or `... was killed by signal 11`: it did not start. The app's whole output is in `<app>/smoke-test-output.log`, and its last 40 lines are in the debug log.
+* `WARNING Smoke test: loader error in the app's output: ... error while loading shared libraries: ...` (also `symbol lookup error`, `undefined symbol`, `version 'X' not found`): a program or plug-in could not load, even if the main window stayed up.
+* `Smoke test: the app printed: ...` (INFO): softer signs such as a module that did not load or a Python traceback.
+* `WARNING Smoke test: loaded from the host but neither bundled nor left to the host by the exclude lists`: the app's processes loaded these libraries from the building machine, usually through `dlopen()`, which the build's `DT_NEEDED` reports cannot see. They work here and fail, or the feature is missing, on hosts without them. Add the package to `packages:`, or to `exclude:` if the host should provide it. The list leaves out what is the host's job anyway: graphics drivers and everything they load (Mesa's `libLLVM`), glibc's NSS modules, glibc itself without `bundle_libc`, the libraries of `data/excludelist` and of the packages `data/excludedeblist` or `exclude:` leave out, and what those need in turn. Under `bundle_libc`, the host's `libc.so.6` or `ld-linux` in an app process is always listed, because then a program started with the host's loader.
+* `Smoke test: host plugins/modules loaded into the app` (INFO): modules the bundled code found in the host's module dirs, such as the host's GIO modules (`gvfs`).
+
+The libraries come from `/proc/<pid>/maps` of every running app process, sampled twice a second. Anylinux uses `LD_DEBUG=libs`; the maps give the same answer without slowing the app or mixing the loader's output into the app's. The test is skipped, with an INFO line, when `Xvfb` is missing (`sudo apt install xvfb`), for `--arch` builds for another architecture, with `--no-smoke-test`, `--smoke-test-seconds 0` or `smoke_test: false`. Some apps refuse to run as root (VLC, HexChat); a build as root says so next to a failed start. The timing summary shows the test as its own phase (`smoke test 13.3s`).
 
 ### Pinned Tool Downloads (v1.0.52)
 `appimagetool` (1.9.1), the `uruntime` builder and runtime header (v0.8.5) and the upstream `AppRun` binary are downloaded from fixed releases and checked against a SHA256 written in `src/pydeb2ai/tools.py`, on download and every time the cached copy in `~/.cache/pydeb2ai` is used. A damaged cached copy is downloaded again; a download with the wrong SHA256 stops the build. Before, they came from the moving "continuous"/"latest" releases and the first cached copy was used forever without a check. An `appimagetool` (or `uruntime-appimage-dwarfs-<arch>`) on `PATH` or in the working directory is still used as is, unchecked: that is how to use a newer release. `appimagetool` itself still downloads the AppImage runtime from AppImage's "continuous" release.
@@ -645,5 +666,6 @@ All tests use Python's built-in `unittest` module and verify:
 * `--draft` leaving the host's `zoneinfo` paths out of `binpatch_files:`, and the plain-draft darktable recipe (v1.0.54, `tests/test_drafter.py`, `tests/test_recipe.py`)
 * Every module, class and function under `src/pydeb2ai/` has a docstring, so the commented source stays documented (v1.0.51, `tests/test_v1051.py`)
 * The exclude lists have no duplicate or malformed entries and none of the package names that no longer exist in trixie, forky or resolute; the GLES dispatchers are host-only; `bundle_libc` keeps every glibc library; split source families (exact pins, siblings of packages the check bundled) and the upstream-version comparison (v1.0.53, `tests/test_v1053.py`)
+* The smoke test after each build: loader errors and softer lines in the app's output, host libraries split by soname into expected ones (drivers and what they need, NSS, the exclude lists) and gaps, plug-in dirs as INFO, the private environment, the `smoke_test:` key, `--no-smoke-test` and the skip reasons, and real runs under `Xvfb` (still running, early quit with a loader error, a signal, the throw-away `HOME`, a helper that left the session) and the VLC recipes bundling `libv4l-0t64` (v1.0.55, `tests/test_v1055.py`); the pipeline passes the packaged AppImage to it (`tests/test_pipeline.py`)
 * Host programs the app opens get the host's environment back: the AppRun save snippet in every generated mode, `host-run`, the `xdg-open` and `gio-launch-desktop` helpers run against a small AppDir, `PYDEB2AI_KEEP_ENV`, a second AppRun keeping the first saved values, the `restore_host_env:` key; pinned tool downloads with SHA256 checks of cached and downloaded files (v1.0.52, `tests/test_v1052.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

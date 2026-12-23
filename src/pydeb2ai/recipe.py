@@ -58,6 +58,7 @@ VALID_TOP_KEYS = {
     "auto_wrap_bins",
     "host_check",
     "restore_host_env",
+    "smoke_test",
     "ingredients",
     "env",
     "script",
@@ -547,6 +548,8 @@ class Recipe:
     host_check: bool = True
     # Give host programs the app opens (xdg-open, GLib launches) the host's environment (v1.0.52).
     restore_host_env: bool = True
+    # Start the finished app under Xvfb for a few seconds and report problems (v1.0.55).
+    smoke_test: bool = True
     ingredients: Ingredients = field(default_factory=Ingredients)
     env: Dict[str, str] = field(default_factory=dict)
     script: List[str] = field(default_factory=list)
@@ -673,12 +676,13 @@ def load_recipe_text(
         output=str(data.get("output") or "").strip(),
         runtime=runtime,
         wrap_bins=_as_list(data.get("wrap_bins")),
-        # These two default to on, so only an explicit 'false' turns them off.
+        # These default to on, so only an explicit 'false' turns them off.
         auto_wrap_bins=_parse_bool(data.get("auto_wrap_bins")) if "auto_wrap_bins" in data else True,
         host_check=_parse_bool(data.get("host_check")) if "host_check" in data else True,
         restore_host_env=(
             _parse_bool(data.get("restore_host_env")) if "restore_host_env" in data else True
         ),
+        smoke_test=_parse_bool(data.get("smoke_test")) if "smoke_test" in data else True,
         ingredients=ingredients,
         env=env,
         script=_as_script_lines(data.get("script")),

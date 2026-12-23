@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from pydeb2ai.cli import main
+from pydeb2ai.smoketest import SmokeResult
 
 # Minimal valid PNG header (IHDR 48x48) so icon helpers treat the file as an image.
 _PNG_48 = (
@@ -129,7 +130,14 @@ class TestBuildPipeline(unittest.TestCase):
             calls.append(kwargs)
             return [kwargs["out_dir"] / "Demo-fake.AppImage"]
 
+        def fake_smoke(appdir, work_dir, **kwargs):
+            # v1.0.55: the smoke test runs after packaging; here it only records its call.
+            self.smoke_calls.append(dict(kwargs, appdir=appdir, work_dir=work_dir))
+            return SmokeResult(still_running=True)
+
+        self.smoke_calls = []
         with mock.patch("pydeb2ai.cli.build_type2_appimage", side_effect=fake_package), \
+             mock.patch("pydeb2ai.cli.run_smoke_test", side_effect=fake_smoke), \
              mock.patch("pydeb2ai.cli._check_dependencies"), \
              mock.patch("sys.stdout"):
             rc = main(list(argv))
@@ -146,6 +154,12 @@ class TestBuildPipeline(unittest.TestCase):
         self.assertEqual(calls[0]["runtime"], "uruntime")
         self.assertTrue(calls[0]["bundle_libc"])
         self.assertEqual(calls[0]["appdir"], appdir)
+        # The smoke test starts that AppDir, naming the AppImage packaging produced.
+        self.assertEqual(len(self.smoke_calls), 1)
+        self.assertEqual(self.smoke_calls[0]["appdir"], appdir)
+        self.assertEqual(self.smoke_calls[0]["appimage"].name, "Demo-fake.AppImage")
+        self.assertEqual(self.smoke_calls[0]["seconds"], 10)
+        self.assertIn("smoke test", (self.tmp / "build.log").read_text())
 
         # AppRun: loader-aware, chdir_usr implied by binpatch_files, env + private dir,
         # and NO stale pulseaudio entry (flattened before AppRun generation).
@@ -232,6 +246,13 @@ class TestBuildPipeline(unittest.TestCase):
         self.assertIn('GST_REGISTRY_1_0="/tmp/custom.bin"', apprun)
         self.assertNotIn("/tmp/demo-gst-registry.bin", apprun)
         self.assertIn("GST_PLUGIN_SYSTEM_PATH_1_0=", apprun)
+
+    def test_no_smoke_test_skips_it(self):
+        """v1.0.55: --no-smoke-test (or smoke_test: false) builds without starting the app."""
+        rc, _calls = self._run("--log", "build.log", "--no-smoke-test", "Demo.yml")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.smoke_calls, [])
+        self.assertIn("Smoke test skipped: --no-smoke-test", (self.tmp / "build.log").read_text())
 
     def test_rebuild_starts_from_a_clean_appdir(self):
         rc, _ = self._run("--no-log", "Demo.yml")
