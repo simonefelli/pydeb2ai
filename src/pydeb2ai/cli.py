@@ -79,7 +79,7 @@ from .appdir import (
     run_recipe_script,
     strip_desktop_icon_extensions,
 )
-from .apprun import detect_private_lib_dirs, write_apprun
+from .apprun import apprun_is_generated, detect_private_lib_dirs, install_host_env_helpers, write_apprun
 from .apt import (
     AptIndex,
     AptResolver,
@@ -616,6 +616,7 @@ def run_build(args: argparse.Namespace) -> int:
             cache_dir=cache_dir,
             binpatch=recipe.binpatch,
             chdir_usr=chdir_usr,
+            restore_host_env=recipe.restore_host_env,
         )
         copy_desktop_files(appdir, recipe.lowerapp)
         configure_qt_conf(appdir)
@@ -660,6 +661,10 @@ def run_build(args: argparse.Namespace) -> int:
         # A copy of ld-linux in usr/bin, preferred by AppRun and every shim, so apps see
         # usr/bin as their own executable's directory (/proc/self/exe).
         install_loader_in_bin(appdir, bundle_libc=bundle_libc, enabled=recipe.loader_in_bin)
+        # Host programs the app opens (browser, file manager) get the host's environment
+        # back instead of AppRun's (v1.0.52, idea from Anylinux-AppImages' anylinux.so).
+        if recipe.restore_host_env and apprun_is_generated(appdir):
+            install_host_env_helpers(appdir)
 
         # Detect version before pruning/patching so .deb filename matching stays exact.
         version = detect_version(work_dir, recipe.lowerapp, active_debs)

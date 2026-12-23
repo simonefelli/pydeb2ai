@@ -353,7 +353,12 @@ class TestAppDir(unittest.TestCase):
                 Path(cmd[out_idx]).write_bytes(b"DWARFS_APPIMAGE")
                 return 0, "100% [====] done\n"
 
-            with mock.patch("pydeb2ai.packager._run_appimagetool", side_effect=fake_run):
+            # v1.0.52: the uruntime files are pinned downloads (tools.py); serve the fakes.
+            fakes = {"uruntime-v0.8.5-appimage-dwarfs-x86_64": fake_builder,
+                     "uruntime-v0.8.5-appimage-dwarfs-lite-x86_64": fake_lite}
+            with mock.patch("pydeb2ai.packager._run_appimagetool", side_effect=fake_run), \
+                    mock.patch("pydeb2ai.packager.shutil.which", return_value=None), \
+                    mock.patch("pydeb2ai.packager.fetch_pinned_tool", side_effect=lambda n, c: fakes[n]):
                 moved = build_type2_appimage(
                     appdir=appdir,
                     work_dir=work_dir,
