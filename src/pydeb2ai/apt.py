@@ -27,12 +27,14 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from urllib.request import Request, urlopen
 
 from .debver import version_sort_key
+from .lists import glibc_debs
 from .recipe import Recipe
 
 log = logging.getLogger("pydeb2ai.apt")
 
-# Core glibc packages unblocked automatically when `bundle_libc: true` is active.
-LIBC_DEBS = {"libc6", "libc-bin"}
+# Core glibc packages unblocked automatically when `bundle_libc: true` is active: the
+# `[glibc]` section of data/excludedeblist (v1.0.57, lists.py).
+LIBC_DEBS = set(glibc_debs())
 # Sent with every HTTP request; some mirrors and the GitHub API refuse requests without a User-
 # Agent.
 _USER_AGENT = "pydeb2ai/1.0"
@@ -66,7 +68,8 @@ def read_list_file(path: Path) -> List[str]:
     for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
         # Everything after '#' is a comment, whole-line or trailing.
         item = raw.split("#", 1)[0].strip()
-        if item:
+        # `[name]` lines start a section (v1.0.57, see lists.py); they are not entries.
+        if item and not (item.startswith("[") and item.endswith("]")):
             entries.append(item)
     return entries
 

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pydeb2ai.appdir import LIBC_LIB_PATTERNS
+from pydeb2ai.appdir import LIBC_LIBS
 from pydeb2ai.apt import AptIndex, AptResolver, parse_packages_text, read_list_file
 from pydeb2ai.hostcheck import HOST_ONLY_SONAMES, HostPackages, check_host_packages, upstream_version
 
@@ -97,9 +97,9 @@ class TestBundleLibcKeepsAllGlibc(unittest.TestCase):
     def test_every_listed_glibc_library_is_kept(self):
         for lib in ("libmvec.so.1", "libanl.so.1", "libBrokenLocale.so.1", "libthread_db.so.1",
                     "libc_malloc_debug.so.0", "libc.so.6", "ld-linux-x86-64.so.2"):
-            self.assertTrue(LIBC_LIB_PATTERNS.match(lib), lib)
+            self.assertIn(lib, LIBC_LIBS)
         for lib in ("libstdc++.so.6", "libgcc_s.so.1", "libz.so.1"):
-            self.assertFalse(LIBC_LIB_PATTERNS.match(lib), lib)
+            self.assertNotIn(lib, LIBC_LIBS)
 
 
 class TestSplitSourceFamily(unittest.TestCase):

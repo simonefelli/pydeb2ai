@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .debver import compare_versions
+from .lists import glibc_debs, host_only_debs, host_only_libs
 
 log = logging.getLogger(__name__)
 
@@ -41,21 +42,16 @@ log = logging.getLogger(__name__)
 # Architecture and Provides. Reading it needs no root and no dpkg binary.
 DPKG_STATUS = Path("/var/lib/dpkg/status")
 
-# Packages the host must provide even when too old: graphics drivers and their loaders.
-_HOST_ONLY_DEB_RE = re.compile(
-    r"^(?:libgl1(?:-.*)?|libegl1(?:-.*)?|libegl-.*|libgles.*|libglx.*|libgbm1|libdrm2|libdrm-.*|"
-    r"libglapi.*|libglvnd0|libopengl0|libwayland-egl1(?:-.*)?|mesa-.*|libvulkan1|libglu1-mesa)$"
-)
+# Packages the host must provide even when too old (drivers, glvnd): the `[graphics]`
+# section of data/excludedeblist (v1.0.57, lists.py; a pattern before).
+HOST_ONLY_DEBS = host_only_debs()
 # glibc packages: only bundled when the recipe asks for bundle_libc (then they are never
 # excluded at all), so the check never adds them by itself.
-_LIBC_DEBS = ("libc6", "libc6-dev", "libc-bin")
+_LIBC_DEBS = glibc_debs()
 
-# Libraries the host must provide even when too old (drivers, daemon clients).
-HOST_ONLY_SONAMES = frozenset({
-    "libGL.so.1", "libEGL.so.1", "libGLdispatch.so.0", "libGLX.so.0", "libOpenGL.so.0",
-    "libGLESv2.so.2", "libGLESv1_CM.so.1",
-    "libdrm.so.2", "libglapi.so.0", "libgbm.so.1", "libjack.so.0", "libpipewire-0.3.so.0",
-})
+# Libraries the host must provide even when too old (drivers, daemon clients): the
+# `[graphics]` and `[audio]` sections of data/excludelist.
+HOST_ONLY_SONAMES = host_only_libs()
 
 # One alternative of a Depends-style relation: package name, an optional ':arch' qualifier
 # (ignored) and an optional '(op version)' part. Group 1 = name, 2 = operator, 3 = version.
@@ -186,9 +182,9 @@ def read_dpkg_status(path: Path = DPKG_STATUS, deb_arch: str = "") -> Optional[H
 
 def _auto_keepable(pkg: str, bundle_libc: bool) -> bool:
     """Only shared-library packages are bundled by the check; never drivers or host glibc."""
-    if pkg in _LIBC_DEBS:
+    if pkg in _LIBC_DEBS or pkg.endswith("-dev"):
         return False  # under bundle_libc glibc is never excluded in the first place
-    if _HOST_ONLY_DEB_RE.match(pkg):
+    if pkg in HOST_ONLY_DEBS:
         return False
     # Debian names shared-library packages lib<soname>; zlib1g is the historical exception.
     # Other packages (dpkg, debconf, data packages) are never bundled by the check.

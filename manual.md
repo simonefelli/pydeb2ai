@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.56`  
+**Version:** `1.0.57`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.56.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.57.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -100,7 +100,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.56` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.57` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -417,7 +417,16 @@ You can override this in two ways:
 
 ### Editing the Lists
 
-Both files are plain text: one name per line, and `#` starts a comment, on its own line or after an entry. `data/excludedeblist` matches package names exactly, so a line naming a package by an old name (`libasound2` instead of `libasound2t64` after the t64 transition) blocks nothing: check new names against the current suites. v1.0.53 reviewed both lists against trixie, forky and resolute:
+Both files are plain text: one name per line, `#` starts a comment (on its own line or after an entry), and a `[name]` line starts a section (v1.0.57). Every entry sits in a section; most sections only group entries, but a few carry a rule the code reads from the file, so a category is edited in one place:
+
+| File | Section | Rule |
+| :--- | :--- | :--- |
+| `data/excludedeblist` | `[glibc]` | Bundled under `bundle_libc: true`; never bundled by the host check. |
+| `data/excludedeblist` | `[graphics]` | Always the host's: the host check never bundles them, it only warns. |
+| `data/excludelist` | `[glibc]` | Kept under `bundle_libc: true` (all of glibc); skipped by the host check. |
+| `data/excludelist` | `[graphics]`, `[audio]` | Always the host's (drivers, glvnd, JACK, PipeWire): the host check never keeps them. |
+
+Adding a name to one of these sections is all it takes to apply the rule to it. A list without sections still works: entries before the first `[name]` line are read as before, and the rules fall back to built-in defaults. The comments were trimmed in v1.0.57 to what explains an entry today; pkg2appimage's history (old distribution bug reports, commented-out entries) is gone. `data/excludedeblist` matches package names exactly, so a line naming a package by an old name (`libasound2` instead of `libasound2t64` after the t64 transition) blocks nothing: check new names against the current suites. v1.0.53 reviewed both lists against trixie, forky and resolute:
 
 * **Removed** names no current suite has (`gksu`, `kde-runtime`, `libpango1.0-0`, the old Mesa names, `mime-support`), `libcidn.so.1` (gone from glibc) and the second `libgpg-error.so.0` line.
 * **Renamed** `libgcc1` -> `libgcc-s1`, `libasound2` -> `libasound2t64`, `mime-support` -> `media-types` (their libraries were already pruned; now the packages are not downloaded either).
@@ -665,6 +674,7 @@ All tests use Python's built-in `unittest` module and verify:
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * `--draft` leaving the host's `zoneinfo` paths out of `binpatch_files:`, and the plain-draft darktable recipe (v1.0.54, `tests/test_drafter.py`, `tests/test_recipe.py`)
+* Exclude-list sections: parsing (headers, comments, entries before a header), `read_list_file` skipping headers, built-in defaults for a missing section, every shipped entry in exactly one section, the rule sections matching the defaults, and the glibc/host-only sets the code uses (v1.0.57, `tests/test_v1057.py`)
 * Parallel downloads: resolving only queues the `.deb`s, all of them are downloaded with at most `--jobs` running at once and in resolution order for the build, cached files are skipped, a SHA256 mismatch or a persistent network error stops the queue and leaves no partial file, network errors are retried, `--dry-run` downloads nothing, the indexes read in parallel give the same result as one by one, an unreachable source still stops the build, and the `--jobs` option (v1.0.56, `tests/test_v1056.py`)
 * Every module, class and function under `src/pydeb2ai/` has a docstring, so the commented source stays documented (v1.0.51, `tests/test_v1051.py`)
 * The exclude lists have no duplicate or malformed entries and none of the package names that no longer exist in trixie, forky or resolute; the GLES dispatchers are host-only; `bundle_libc` keeps every glibc library; split source families (exact pins, siblings of packages the check bundled) and the upstream-version comparison (v1.0.53, `tests/test_v1053.py`)
