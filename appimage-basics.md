@@ -38,7 +38,7 @@ Sharing saves disk space and lets a security fix in one library reach every prog
 
 An **AppImage** answers all three by carrying, inside a single file, the program together with the libraries and data it needs that the target system might not have. You download the file, mark it executable and run it. Nothing is installed, nothing on the system changes, and deleting the file removes the program.
 
-Other answers exist. Flatpak and Snap also bundle dependencies, but they install shared "runtimes" and need a service on the system. Containers (Docker) carry a whole operating system userland. AppImage is the simplest of them: one file, no installation, no root privileges.
+Other answers exist. Flatpak and Snap also bundle dependencies, but they need their own tool installed on the system (`flatpak`, `snapd`) and share common "runtimes" between apps. Containers (Docker) carry a whole operating system userland. AppImage is the simplest of them: one file, no installation, no root privileges.
 
 > **In pydeb2ai:** the program and its libraries come from Debian or Ubuntu `.deb` packages. A **recipe** (a YAML file) names the app's package and the distribution release to take it from; `pydeb2ai` resolves the dependencies the way `apt` would, downloads the `.deb` files, unpacks them into a folder and turns that folder into an AppImage.
 
@@ -63,14 +63,14 @@ An AppImage file is two things glued together:
 When you run `./MyApp.AppImage`:
 
 1. Linux starts the runtime.
-2. The runtime opens its own file, skips past itself to where the filesystem image begins (this position is called the **offset**), and **mounts** the image: it makes the compressed folder appear as an ordinary, read-only folder somewhere such as `/tmp/.mount_MyAppXXXXXX`. Chapters 3 and 4 explain how.
+2. The runtime opens its own file, skips past itself to where the filesystem image begins (this position is called the **offset**), and **mounts** the image: it makes the compressed folder appear as an ordinary, read-only folder somewhere under `/tmp` (with the current runtime, a name like `/tmp/.mount_MyAppXXXXXX`). Chapters 3 and 4 explain how.
 3. The runtime runs the program called `AppRun` at the top of that folder, passing along your command-line arguments.
 4. `AppRun` sets things up and starts the real application.
 5. When the application exits, the runtime unmounts the folder and exits too.
 
 This is why AppImages are described as **self-mounting disk images**: the file is a disk image that contains the program that mounts it.
 
-The current format is called **Type 2**. (Type 1 used an ISO 9660 CD-ROM image; it is no longer used.) A Type 2 AppImage marks itself with the bytes `AI` followed by the number 2 at a fixed place in the runtime's header, so tools can recognise one without running it.
+The current format is called **Type 2**. (Type 1 used an ISO 9660 CD-ROM image; it is no longer used.) The [AppImage specification](https://github.com/AppImage/AppImageSpec/blob/master/draft.md) requires a Type 2 AppImage to be a valid ELF program (chapter 6) with a filesystem appended to it, and to carry the bytes `0x41 0x49 0x02` (the letters `AI` followed by the number 2) at offset 8 of the file, a spare spot in the ELF header, so tools can recognise one without running it.
 
 Useful runtime options, available in every Type 2 AppImage:
 
@@ -81,7 +81,7 @@ Useful runtime options, available in every Type 2 AppImage:
 | `./MyApp.AppImage --appimage-mount` | Mounts the image, prints where, and waits; you can browse the folder until you press Ctrl+C. |
 | `./MyApp.AppImage --appimage-offset` | Prints where the filesystem image begins. |
 
-While the app runs, the runtime also sets a few environment variables (settings passed to programs, chapter 7): `APPIMAGE` is the full path of the `.AppImage` file and `APPDIR` is the folder where it is mounted.
+While the app runs, the runtime also sets a few environment variables (settings passed to programs, chapter 7): `APPIMAGE` is the full path of the `.AppImage` file, `APPDIR` is the folder where it is mounted, `OWD` is the folder you were in when you started it, and `ARGV0` is the name you started it by.
 
 > **In pydeb2ai:** the default backend, `appimagetool`, writes the runtime and a SquashFS image. The optional `--runtime uruntime` (or `--dwarfs`) backend uses a different runtime with a DwarFS image (chapter 3). Both runtimes are downloaded from fixed releases and checked against a SHA256 checksum.
 
@@ -126,11 +126,11 @@ So the kernel never has to understand SquashFS itself; the runtime does all the 
 
 There are two generations of the FUSE user-space library: `libfuse2` (old) and `libfuse3` (current). Older AppImage runtimes were linked to `libfuse2`, and since distributions stopped installing it by default, many people met the error "AppImages require FUSE to run" and were told to install `libfuse2`.
 
-The current runtime (`AppImage/type2-runtime`, which `pydeb2ai` uses) carries its own copy of the FUSE code and only needs the `fusermount3` or `fusermount` helper from the system, which every desktop distribution has. **`libfuse2` is not required.**
+The current runtime ([`AppImage/type2-runtime`](https://github.com/AppImage/type2-runtime), which `pydeb2ai` uses) is statically linked: it carries its own copy of the FUSE 3 code and only needs the `fusermount3` or `fusermount` helper from the system, which desktop distributions install. Its README states that **`libfuse2` is no longer required**.
 
 ### When FUSE is not available
 
-Some environments have no FUSE at all: many Docker containers, some locked-down company machines, some Windows Subsystem for Linux setups. There, run the AppImage with `--appimage-extract-and-run` or set `APPIMAGE_EXTRACT_AND_RUN=1`. The runtime then unpacks the image into a temporary folder, runs the app, and deletes the folder when it ends. Start-up is slower, but nothing else changes. The `uruntime` backend does this fallback automatically.
+Some environments have no FUSE at all: Docker containers (unless started with extra privileges, which the AppImage documentation advises against) and some locked-down company machines. There, run the AppImage with `--appimage-extract-and-run` or set `APPIMAGE_EXTRACT_AND_RUN=1`. The runtime then unpacks the image into a temporary folder, runs the app, and deletes the folder when it ends. Start-up is slower, but nothing else changes. The `uruntime` backend does this fallback automatically.
 
 ---
 
@@ -143,7 +143,7 @@ MyApp.AppDir/
 ├── AppRun                 # the program the runtime starts (often a shell script)
 ├── myapp.desktop          # the launcher description (name, icon, command, categories)
 ├── myapp.png              # the icon named in the .desktop file
-├── .DirIcon               # a copy of (or link to) the icon, for file managers
+├── .DirIcon               # the icon again (required; ideally a 256x256 PNG), for file managers
 └── usr/
     ├── bin/               # programs:       usr/bin/myapp
     ├── lib/               # libraries:      usr/lib/x86_64-linux-gnu/libfoo.so.1
@@ -155,7 +155,7 @@ The four files at the top are what makes a folder an AppDir:
 
 * **`AppRun`** is the entry point. In the simplest case it is a link to the app's program. In practice it is almost always a small **shell script** (a text file of commands run by `/bin/sh`) that works out where the AppDir is, sets environment variables so the app finds its bundled files instead of the system's, and then starts the app. Most of what follows in this guide ends up as lines in `AppRun`.
 * **The `.desktop` file** is the standard Linux description of a launcher: `Name=`, `Exec=` (the command), `Icon=`, `Categories=`, and so on. The AppImage tools read it to name the file and to pick the program to start. Desktop integration tools copy it into your menu (chapter 16).
-* **The icon** and **`.DirIcon`** give the AppImage its picture in menus and file managers.
+* **The icon** and **`.DirIcon`** give the AppImage its picture in menus and file managers. The specification requires `AppRun` and `.DirIcon`; it asks for exactly one `.desktop` file, and recommends putting icons under `usr/share/icons/hicolor/` as installed apps do.
 
 > **In pydeb2ai:** each `.deb` is unpacked into `<app>.AppDir`, unwanted files are pruned, `AppRun` is generated as a POSIX `/bin/sh` script (no Python needed at run time), the `.desktop` file is normalised and checked with `desktop-file-validate`, and `appimagetool` packs the folder.
 
@@ -224,12 +224,14 @@ For each needed name, the loader searches, in order:
 1. the folders in the file's `DT_RPATH` (old style, rarely used now, and ignored when the file also has a `DT_RUNPATH`);
 2. the folders in the environment variable **`LD_LIBRARY_PATH`**;
 3. the folders in the file's `DT_RUNPATH`;
-4. the system cache built by `ldconfig` from `/etc/ld.so.conf` (the system's library folders);
-5. the defaults `/lib` and `/usr/lib` and their multiarch folders such as `/usr/lib/x86_64-linux-gnu`.
+4. the system cache `/etc/ld.so.cache`, built by `ldconfig` from the folders listed in `/etc/ld.so.conf` (on Debian and Ubuntu these include the "multiarch" folders such as `/usr/lib/x86_64-linux-gnu`);
+5. the defaults `/lib` and `/usr/lib`.
 
 An **environment variable** is a named setting (`NAME=value`) that each program receives from the program that started it and passes on to the programs it starts. `PATH` (where to look for commands) is the best-known one. Environment variables are the main tool an `AppRun` script has: setting `LD_LIBRARY_PATH="$APPDIR/usr/lib/x86_64-linux-gnu"` before starting the app makes the loader find the bundled libraries before the system's.
 
-`ldd myapp` shows which file the loader would choose for each needed library. (It works by running the loader, so only use it on files you trust.)
+`ldd myapp` shows which file the loader would choose for each needed library. (It may run code from the file, so only use it on files you trust.)
+
+The [`ld.so` manual page](https://man7.org/linux/man-pages/man8/ld.so.8.html) describes this search order in full; run `man ld.so` on your own system.
 
 ### Libraries loaded later: `dlopen()`
 
@@ -276,7 +278,7 @@ The loader and `libc.so.6` share private internal details that change between re
 
 ### Symbol versions
 
-glibc goes to great lengths to stay backward compatible. When a function's behaviour has to change, glibc keeps the old one and adds a new one with a **version tag**. A program built against glibc 2.43 records which tagged versions it used, such as `memcpy@GLIBC_2.14` or `foo@GLIBC_2.42`. When it runs, the loader checks that the host's glibc provides every tag. If it does not:
+glibc goes to great lengths to stay backward compatible. Every function carries a **version tag** naming the glibc release that introduced it, or that last changed how it behaves; when behaviour has to change, glibc keeps the old version alongside the new one, so old programs keep working. A program records the tagged version of each function it uses, such as `memcpy@GLIBC_2.14`. A program built on a system with glibc 2.43 does not automatically need 2.43: it needs the newest tag among the functions it actually uses, which can be much older. When it runs, the loader checks that the host's glibc provides every tag. If it does not:
 
 ```
 myapp: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.42' not found (required by myapp)
@@ -326,7 +328,7 @@ exec "$HERE/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2" \
      --library-path "$LIB_PATH" --argv0 "$0" "$HERE/usr/bin/melt.bin" "$@"
 ```
 
-The app still runs "melt", and does not notice that the loader trick happens again. The `--argv0 "$0"` option makes the helper see its own usual name.
+The app still runs "melt", and does not notice that the loader trick happens again. The `--argv0 "$0"` option (glibc 2.33 and later) makes the helper see its own usual name.
 
 > **In pydeb2ai:** `wrap_bins:` names helpers to wrap. Since v1.0.35 every dynamically linked program in the AppDir's `bin` folders is wrapped automatically (`auto_wrap_bins:`), and since v1.0.47 also helpers elsewhere whose names appear in bundled files. Special shims exist for `python3`, `QtWebEngineProcess`, GStreamer's `gst-plugin-scanner` and glycin's `bwrap`.
 
@@ -366,7 +368,7 @@ There are three ways around it, from cleanest to crudest:
 | :--- | :--- | :--- |
 | **GSettings schemas** | Descriptions of the app's settings, compiled into `gschemas.compiled`. A missing schema makes GLib abort with "Settings schema 'org.example.app' is not installed". | Compile the bundled schemas; set `GSETTINGS_SCHEMA_DIR`. |
 | **gdk-pixbuf loaders** | Plug-ins that read image formats (PNG, SVG, JPEG). The list of them is a cache file with absolute paths. | Generate the cache at build time, rewrite it with the real paths at start-up; set `GDK_PIXBUF_MODULE_FILE`. |
-| **glycin loaders** | Newer GNOME image loaders, run as separate sandboxed programs through `bwrap`. | Under `bundle_libc`, a `bwrap` shim runs them through the bundled loader. |
+| **glycin loaders** | Newer GNOME image loaders, run as separate programs sandboxed with `bwrap` (bubblewrap). | Under `bundle_libc`, a `bwrap` shim runs them through the bundled loader. |
 | **GObject Introspection typelibs** | Files describing a library's functions so that Python or JavaScript (gjs) code can call it (`Gtk-3.0.typelib`). | Set `GI_TYPELIB_PATH`. |
 | **GIO modules** | Plug-ins for network files, settings back-ends, proxies. | Bundled ones next to the app; host ones are skipped when they would not fit. |
 | **MIME database, icon themes** | Which program opens which file type; the icons GTK draws. | `update-mime-database` at build time; `XDG_DATA_DIRS` includes the AppDir. |
@@ -382,14 +384,14 @@ GTK also follows the **desktop theme** from the host's settings, so a bundled GT
 
 **Qt** is the toolkit behind KDE apps, Krita, Kdenlive, OBS Studio, Shotcut and many others. Qt relies heavily on **plug-ins**:
 
-* **Platform plug-ins** connect Qt to the display system: `xcb` for X11, `wayland` for Wayland. Without a working one, a Qt app stops with "could not find or load the Qt platform plugin". Qt only uses platform plug-ins built for its own exact version, so the bundle must carry its own.
+* **Platform plug-ins** connect Qt to the display system: `xcb` for X11, `wayland` for Wayland. Without a working one, a Qt app stops with a message like "Could not find the Qt platform plugin" or "no Qt platform plugin could be initialized". Qt refuses plug-ins built for a newer Qt than itself, and platform plug-ins, which use Qt's private internals, in practice need the same Qt version, so the bundle must carry its own. Setting `QT_DEBUG_PLUGINS=1` makes Qt explain which plug-ins it tried and why each failed.
 * **Image formats, SQL drivers, the platform theme** (which makes a Qt app follow the KDE or GNOME look), **input-method plug-ins** and more are plug-ins too.
 * **QML** is Qt's language for modern user interfaces; QML modules are folders of files and plug-ins the app imports by name.
 * **Qt WebEngine** (an embedded Chromium web browser) runs each web page in a separate helper program, `QtWebEngineProcess`, which needs its own resources and translations.
 
 Qt finds all of these from paths built into `libQt6Core`, which point to the host's `/usr`. Two mechanisms override them:
 
-* **`qt.conf`**: a small settings file Qt reads from the folder of the running executable. It lists where plug-ins, QML modules, translations and helper programs are.
+* **[`qt.conf`](https://doc.qt.io/qt-6/qt-conf.html)**: a small settings file Qt reads from the folder of the running executable. It lists where plug-ins, QML modules, translations and helper programs are.
 * **Environment variables**: `QT_PLUGIN_PATH`, `QML_IMPORT_PATH`, `QTWEBENGINEPROCESS_PATH`, `QTWEBENGINE_LOCALES_PATH`.
 
 KDE Frameworks add their own helpers (`kioworker` to open remote files, `kioexec` and others) that they look for in fixed folders.
@@ -409,7 +411,7 @@ Python appears in AppImages in three shapes:
 Things to know about Python inside a bundle:
 
 * Python finds its standard library from **`PYTHONHOME`** (or relative to its own executable) and additional modules from **`PYTHONPATH`**. Both must point into the AppDir.
-* Many Python modules are not pure Python: **extension modules** (`.so` files in `site-packages`, such as numpy's or lxml's) are ELF shared libraries, built for one Python version and one glibc, with their own `DT_NEEDED` lists. They follow every rule in chapters 6-10.
+* Many Python modules are not pure Python: **extension modules** (`.so` files, such as numpy's or lxml's) are ELF shared libraries, usually built for one Python version, linked against the glibc of the system that built them, and with their own `DT_NEEDED` lists. They follow every rule in chapters 6-10.
 * Python programs often start more Pythons (`multiprocessing`, `subprocess.run([sys.executable, ...])`), using **`sys.executable`**, which must be the bundled interpreter, not the loader or the host's `/usr/bin/python3`.
 * A host **virtual environment** ("venv": a private Python setup created with `python3 -m venv`) that is active in the user's terminal puts its own `python3` first in `PATH`; the app must not pick it up.
 * Python writes `.pyc` cache files next to the modules; inside a read-only image it cannot, so writing them is switched off.
@@ -422,7 +424,7 @@ Things to know about Python inside a bundle:
 
 Many media libraries follow the same pattern as GTK and Qt: a core library that loads plug-ins from a built-in path, with an environment variable to override it.
 
-* **GStreamer** (audio and video playback in GTK apps) loads plug-ins from `gstreamer-1.0/` folders, and checks them with a helper program, `gst-plugin-scanner`, whose results it caches in a registry file in your home folder. A bundled GStreamer must use only its own plug-ins (`GST_PLUGIN_SYSTEM_PATH_1_0`), its own scanner (`GST_PLUGIN_SCANNER_1_0`, wrapped under `bundle_libc`) and a separate registry (`GST_REGISTRY_1_0`), or it will mix with the host's.
+* **GStreamer** (audio and video playback in GTK apps) loads plug-ins from `gstreamer-1.0/` folders, and checks them with a helper program, `gst-plugin-scanner`, whose results it caches in a registry file in your home folder (`~/.cache/gstreamer-1.0/`). A bundled GStreamer must use only its own plug-ins (`GST_PLUGIN_SYSTEM_PATH_1_0`), its own scanner (`GST_PLUGIN_SCANNER_1_0`, wrapped under `bundle_libc`) and a separate registry (`GST_REGISTRY_1_0`), or it will mix with the host's.
 * **MLT** (the video engine of Kdenlive and Shotcut), **frei0r** and **LADSPA** (video and audio effects) use `MLT_REPOSITORY`, `FREI0R_PATH`, `LADSPA_PATH`.
 * **GEGL** and **babl** (GIMP's image engine) use `GEGL_PATH` and `BABL_PATH`.
 
@@ -436,13 +438,13 @@ An AppImage is a single file, so by itself it does not appear in the application
 
 Two details decide whether this works well:
 
-* **`StartupWMClass=`** in the `.desktop` file must match the **`WM_CLASS`** (on Wayland, the app ID) that the app's window announces. Docks and task bars use that match to show the right icon and to group the window with its launcher. Because integration tools rename the `.desktop` file, matching by file name is not enough.
+* **`StartupWMClass=`** in the `.desktop` file must match the **`WM_CLASS`** that the app's window announces under X11 (under Wayland, desktops compare the window's app ID with the `.desktop` file's name and with `StartupWMClass=`). Docks and task bars use that match to show the right icon and to group the window with its launcher. Because integration tools rename the `.desktop` file, matching by file name is not enough.
 * **The icon** should be named in `Icon=` without a path or extension, and be available in a sharp size (an SVG or a large PNG).
 
 Other points worth knowing:
 
 * **Settings stay in your home folder.** An AppImage writes its settings to the same places an installed app would (`~/.config`, `~/.local/share`). Running a newer AppImage of an app you also have installed may upgrade those settings.
-* **Updates** are not automatic: you download a new file. AppImages can carry update information for tools like AppImageUpdate, which then download only the changed parts (using a `.zsync` file).
+* **Updates** are not automatic: you download a new file. The specification lets an AppImage carry update information, so tools like AppImageUpdate can download only the changed parts (using a `.zsync` file published next to it).
 * **Trust**: an AppImage runs with your permissions, like any program you download. Only run AppImages from sources you trust, or ones you built yourself.
 
 > **In pydeb2ai:** the smoke test reads the `WM_CLASS` of the window the app opens and warns when it does not match `StartupWMClass=`, giving the `startup_wm_class:` recipe line that fixes it. Each AppImage also carries a manifest of every bundled package and version, and `pydeb2ai --outdated` tells you which AppImages to rebuild when the distribution publishes updates (security fixes included). The packages themselves are verified from the distribution's signing key down to each `.deb`.
@@ -484,6 +486,11 @@ Other points worth knowing:
 
 ### Further reading
 
-* [AppImage documentation](https://docs.appimage.org/) — the official reference for the format and for packaging.
+* [AppImage documentation](https://docs.appimage.org/) — the official reference for the format and for packaging, including [the runtime's environment variables](https://docs.appimage.org/packaging-guide/environment-variables.html) and [running AppImages](https://docs.appimage.org/user-guide/run-appimages.html).
+* [AppImage specification](https://github.com/AppImage/AppImageSpec/blob/master/draft.md) and the [FUSE page](https://github.com/AppImage/AppImageKit/wiki/FUSE) of the AppImageKit wiki.
+* [`ld.so(8)`](https://man7.org/linux/man-pages/man8/ld.so.8.html) — the dynamic loader: search order, `--library-path`, `--argv0`.
+* [How the GNU C Library handles backward compatibility](https://developers.redhat.com/blog/2019/08/01/how-the-gnu-c-library-handles-backward-compatibility) — symbol versions explained.
+* Qt: [Using `qt.conf`](https://doc.qt.io/qt-6/qt-conf.html) and [Deploying plugins](https://doc.qt.io/qt-6/deployment-plugins.html).
+* [GStreamer environment variables](https://gstreamer.freedesktop.org/documentation/gstreamer/running.html).
 * [`AppImage/type2-runtime`](https://github.com/AppImage/type2-runtime) — the runtime `pydeb2ai` uses by default.
 * [`manual.md`](manual.md) — every `pydeb2ai` recipe key, command-line option and build step mentioned above, in detail.
