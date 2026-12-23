@@ -18,18 +18,14 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from .apprun import LOADER_BIN_DIR, bundled_lib_path, detect_private_lib_dirs, render_ld_shim, sh_find_loader
 from .apt import download_file, read_list_file
 from .debver import version_sort_key
+from .lists import glibc_libs
 
 log = logging.getLogger("pydeb2ai.appdir")
 
 # glibc runtime libraries kept (not pruned by `excludelist`) under `bundle_libc: true`:
-# every library libc6 ships (v1.0.53 adds libmvec, libanl, libBrokenLocale, libthread_db
-# and libc_malloc_debug), because parts of two glibc releases must not be mixed.
-LIBC_LIB_PATTERNS = re.compile(
-    r"^(ld-linux.*|libc\.so\..*|libm\.so\..*|libdl\.so\..*|libpthread\.so\..*"
-    r"|librt\.so\..*|libresolv\.so\..*|libnss_.*\.so\..*|libutil\.so\..*"
-    r"|libmvec\.so\..*|libanl\.so\..*|libBrokenLocale\.so\..*|libthread_db\.so\..*"
-    r"|libc_malloc_debug\.so\..*)$"
-)
+# the `[glibc]` section of data/excludelist (v1.0.57, lists.py), every library libc6
+# ships, because parts of two glibc releases must not be mixed.
+LIBC_LIBS = glibc_libs()
 
 # Desktop Entry keys whose value is a ';'-separated list; the spec requires the trailing ';'
 # that some packages omit.
@@ -1494,7 +1490,7 @@ def delete_blacklisted(
         log.warning("excludelist not found at %s (no libraries pruned)", excludelist_path)
     for lib in read_list_file(excludelist_path):
         # Under bundle_libc glibc is part of the bundle, never pruned.
-        if bundle_libc and LIBC_LIB_PATTERNS.match(lib):
+        if bundle_libc and lib in LIBC_LIBS:
             continue
         if lib in keep:
             # Log each kept library once, even if a list names it twice.

@@ -57,7 +57,7 @@ from .appdir import (
     configure_qt_conf,
     copy_desktop_files,
     copy_hicolor_icons,
-    LIBC_LIB_PATTERNS,
+    LIBC_LIBS,
     delete_blacklisted,
     ensure_diricon,
     extract_deb,
@@ -705,9 +705,9 @@ def run_build(args: argparse.Namespace) -> int:
 
         host_keep: Dict[str, str] = {}
         host_libs = HostLibraries()
-        # glibc is the host's without bundle_libc; with it, the libraries delete_blacklisted
-        # always keeps are skipped and the rest (libmvec, libanl, ...) are checked too.
-        glibc_lib = LIBC_LIB_PATTERNS.match if bundle_libc else _GLIBC_SONAME_RE.match
+        # glibc follows bundle_libc, never the host check: with it, the excludelist [glibc]
+        # section is kept by delete_blacklisted; without it, every glibc soname is the host's.
+        glibc_lib = LIBC_LIBS.__contains__ if bundle_libc else _GLIBC_SONAME_RE.match
         if host_check:
             host_keep, needless_libs = library_keep_list(
                 appdir,

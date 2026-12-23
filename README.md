@@ -97,6 +97,7 @@ pydeb2ai/
 │   ├── debver.py            # Debian Policy §5.6.12 version comparator
 │   ├── apt.py               # In-memory Packages indexer & dependency resolver
 │   ├── hostcheck.py         # Host check: bundle what the building host has too old
+│   ├── lists.py             # [section] rules of the exclude lists (glibc, host-only)
 │   ├── drafter.py           # Automatic starter YAML recipe drafter (--draft)
 │   ├── apprun.py            # POSIX /bin/sh AppRun generators & private lib detection
 │   ├── appdir.py            # .deb extraction, desktop/icon/cache/shim/blacklist helpers
@@ -105,8 +106,8 @@ pydeb2ai/
 │   ├── smoketest.py         # Post-build smoke test: start the app under Xvfb, report problems
 │   └── tools.py             # Pinned, SHA256-checked downloads of appimagetool/uruntime/AppRun
 ├── data/
-│   ├── excludedeblist       # Base Debian packages excluded by default
-│   └── excludelist          # Base shared libraries excluded by default
+│   ├── excludedeblist       # Base Debian packages excluded by default ([sections], # comments)
+│   └── excludelist          # Base shared libraries excluded by default ([sections], # comments)
 ├── tests/                   # Automated unittest suite (incl. offline end-to-end build test)
 ├── verified_yml/            # 81 recipes: 29 Trixie-on-Trixie, 28 native Forky-on-Forky, 11 Forky-on-Trixie, 2 Ubuntu Stonking-on-Trixie, 11 Ubuntu Resolute-on-Trixie
 ├── examples/

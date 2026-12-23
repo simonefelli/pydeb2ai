@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.0.56, 2026-12-23)
+## Current State (v1.0.57, 2026-12-23)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 81 verified recipes, 283 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 81 verified recipes, 290 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing, dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -23,7 +23,8 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 81 verified recipes, 283 `unitte
 * **`smoketest.py`:** the post-build smoke test (v1.0.55): starts `AppRun` on a private Xvfb display with a throw-away `HOME` and its own session bus, then reports an early quit, loader errors in the output and libraries the app's processes mapped from the host (`/proc/<pid>/maps`) that neither the bundle nor the exclude lists account for.
 * **`packager.py`:** version detection, the `.glibcX.Y` label, `appimagetool` (SquashFS) or `uruntime` (DwarFS) packaging with a live progress bar, output placement.
 * **`tools.py`:** pinned releases and SHA256s of `appimagetool` (1.9.1), `uruntime` (v0.8.5) and the upstream `AppRun`, checked on download and on every cached use (v1.0.52).
-* **`data/excludedeblist`, `data/excludelist`:** packages and libraries left to the host (`#` comments allowed), reviewed against trixie, forky and resolute in v1.0.53. The categories the code needs (glibc, graphics drivers, `--draft`'s Mesa and GnuPG sets) are still hard-coded in `apt.py`, `hostcheck.py`, `appdir.py` and `drafter.py`.
+* **`lists.py`:** reads the `[section]` headers of the exclude lists (v1.0.57) and gives the code its glibc and host-only sets, with built-in defaults for a list without sections.
+* **`data/excludedeblist`, `data/excludelist`:** packages and libraries left to the host, grouped in `[sections]` with `#` comments; reviewed against trixie, forky and resolute in v1.0.53. The `[glibc]`, `[graphics]` and `[audio]` sections carry the rules `apt.py`, `appdir.py` and `hostcheck.py` apply. `--draft`'s own Mesa and GnuPG tuples remain only as a fallback (the list filters them out).
 
 ### Build pipeline (`cli.run_build()`)
 1. **APT:** recipe validation; GitHub releases, `ingredients.script`, `ingredients.debs`; exclude lists; index local `.deb`s and APT sources (in parallel); resolve; package half of the host check; then download the queued `.deb`s in parallel and SHA256-check each (v1.0.56). `--dry-run` stops here.
@@ -47,7 +48,6 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 81 verified recipes, 283 `unitte
 * Not rechecked since v1.0.46/v1.0.50 on a real trixie host (on hold by the user's choice): the trixie QGIS, Pdfbooklet, Weasis and Zoom recipes. Pdfbooklet, Weasis and Zoom need the user's local `.deb` files.
 
 ### Not started
-* Optional `[section]` headers in the exclude lists so the code reads those categories from the files (set D of the 2026-12-23 exclude-list review, chosen for a later release).
 * From the Anylinux-AppImages study (2026-12-23): a `StartupWMClass=` check; a build-report line for binaries hard-coding `/usr/share/locale`. (The smoke test was done in v1.0.55.)
 
 ---
@@ -692,3 +692,14 @@ Parallel downloads (item 4 of the v1.0.45 improvement study: the user's first Kd
 * **Measured in the sandbox** (APT phase of `resolute_on_trixy/Kdenlive-resolute.yml`, 640 `.deb`s, 307 MiB, empty cache, through the sandbox proxy): `--jobs 1` 295 s (indexes 10.6 s, debs 285 s), `--jobs 6` 57 s (5.7 s, 51 s), `--jobs 12` 30 s (4.8 s, 25 s).
 * **Dia recipes (user's request):** `trixy_on_trixy/Dia.yml` (native, Dia 0.98+git20250126, `dia-shapes` added) and `forky_on_trixy/Dia-forky.yml` (`bundle_libc`, Dia 0.98+git20261122, `binpatch_files` for `usr/bin/dia` and the plug-ins, `python3` for the Python plug-ins), both from `--draft dia` with `dia-shapes` and the Mesa excludes added. Built in a `debian:trixie` container (excludedeblist packages, `xvfb`, `dbus`, normal user): trixie 136 `.deb`s (51 MiB) downloaded in 3.4 s, forky 164 (68.5 MiB) in 4.9 s, the forky host check bundled Pango, cairo and Fontconfig back in the same batch; both `Warnings: none`, smoke test still running after 10 s, and screenshots show the main window. The trixie container lacks `librsvg2-common`, so the host's pixbuf cache (used by native AppRuns) had no SVG loader there (a GTK warning about `bullet-symbolic.svg`); a trixie desktop has it.
 * **Docs & Tests:** `README.md`, `manual.md` (`--jobs`, build lifecycle, test list), this file. Added 14 tests (283 total): `tests/test_v1056.py` (queue then download, concurrency limit, order, `--jobs 1`, mismatch and persistent errors stopping the queue with no partial file, retries, cache, `--dry-run`, `Size:`, parallel indexes equal to sequential, unreachable source, `--jobs` option) and the Dia recipes in `tests/test_recipe.py`; `tests/test_v1047.py` and `tests/test_apt.py` call `download_pending()` / `read_index_dir()`.
+
+---
+
+## v1.0.57 (2026-12-23)
+Exclude lists in `[sections]`, read by the code; legacy comments removed (set D of the exclude-list review, the user's request).
+* **Format:** still plain text with `#` comments (the user requires comments, so JSON was out; TOML would need Python 3.11). A `[name]` line starts a section. `read_list_file()` skips headers, so every existing reader sees the same entries; the entries themselves are unchanged (checked: the same sets before and after).
+* **Sections with rules:** new `lists.py`. `excludedeblist [glibc]` replaces `apt.LIBC_DEBS`' literal and `hostcheck._LIBC_DEBS`; `excludedeblist [graphics]` replaces the `_HOST_ONLY_DEB_RE` pattern (it only ever mattered for listed packages); `excludelist [glibc]` replaces the `LIBC_LIB_PATTERNS` regex (now the set `LIBC_LIBS`); `excludelist [graphics]` + `[audio]` replace the literal `HOST_ONLY_SONAMES`. The host check also never bundles a `-dev` package (`libc6-dev` used to be in the glibc tuple). Built-in defaults cover a list without the section.
+* **Grouping:** excludedeblist `[system]`, `[gnupg]`, `[glibc]`, `[development]`, `[graphics]`, `[desktop]`, `[gstreamer]`, `[libraries]`; excludelist `[glibc]`, `[graphics]`, `[audio]`, `[display]`, `[fonts]`, `[base]`.
+* **Comments:** pkg2appimage's history removed (Fedora 23/25, Antergos, openSUSE Leap 42, KDE neon and Chrome OS reports, the abi-laboratory link, the libselinux mock recipe, about 40 commented-out entries); each section and each unusual entry keeps one current reason, and a closing line names what is bundled on purpose. excludelist went from 269 to 89 lines, excludedeblist from 111 to 107.
+* **Checked:** dry runs of the verified recipes give the same package lists as v1.0.56; a `debian:trixie` build gives the same host-check decisions.
+* **Docs & Tests:** `README.md` (layout), `manual.md` (Editing the Lists: format and rule sections, test list). Added 7 tests (290 total) in `tests/test_v1057.py`; `tests/test_v1053.py` uses `LIBC_LIBS`.
