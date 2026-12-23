@@ -28,6 +28,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from urllib.request import Request, urlopen
 
 from .debver import version_sort_key
+from .release import ReleaseInfo, ReleaseVerificationError, expected_index_sums, fetch_release
 from .lists import glibc_debs
 from .recipe import Recipe
 
@@ -400,13 +401,19 @@ def parse_source_line(line: str) -> Optional[Tuple[str, str, List[str]]]:
     return base_url, dist_name, components
 
 
-def read_index_dir(idx_dir: str, base_url: str) -> Tuple[Optional[List[PackageEntry]], str]:
+def read_index_dir(
+    idx_dir: str, base_url: str, expected: Optional[Dict[str, str]] = None
+) -> Tuple[Optional[List[PackageEntry]], str]:
     """Download and parse `Packages.xz` -> `Packages.gz` -> `Packages` from `idx_dir`.
 
     Tries `.xz` first because modern Debian/Ubuntu repos publish `.xz` and it is
     substantially smaller than `.gz` (avoiding extra 404 round-trips on security/updates).
     Returns (entries, "") or (None, reason). It touches no shared state, so several
     index directories can be read at the same time (v1.0.56).
+
+    `expected` (v1.0.65) maps file URLs to the SHA256 the signed InRelease lists: such a
+    file must match, or ReleaseVerificationError stops the build; files the list does not
+    name are skipped when it names another one of the directory.
     """
     candidates = [
         (f"{idx_dir}/Packages.xz", "xz"),
@@ -416,10 +423,19 @@ def read_index_dir(idx_dir: str, base_url: str) -> Tuple[Optional[List[PackageEn
     errors: List[str] = []
     # The first index that downloads and decompresses wins; failures are collected so an
     # unreachable source can say why.
+    signed = {url for url, _fmt in candidates if expected and url in expected}
     for url, fmt in candidates:
+        if signed and url not in signed:
+            continue
         raw = _http_get_bytes(url, errors=errors)
         if raw is None:
             continue
+        if url in signed:
+            got = hashlib.sha256(raw).hexdigest()
+            if got != expected[url]:
+                raise ReleaseVerificationError(
+                    f"{url}: SHA256 {got} differs from the signed InRelease ({expected[url]}); "
+                    "the mirror or the connection returned another file. The build stops here.")
         try:
             if fmt == "gz":
                 text = gzip.decompress(raw).decode("utf-8", errors="replace")
@@ -435,6 +451,17 @@ def read_index_dir(idx_dir: str, base_url: str) -> Tuple[Optional[List[PackageEn
         log.debug("Indexed %d entries from %s", len(entries), url)
         return entries, ""
     return None, (errors[-1] if errors else "no Packages index")
+
+
+def _log_release_results(plan, releases) -> None:
+    """One INFO line for the verified source lines, one per line that could not be verified."""
+    good = [line for (line, *_rest), rel in zip(plan, releases) if rel is not None and rel.verified]
+    if good:
+        log.info("Signed indexes: InRelease signature OK for %d of %d source line(s); their "
+                 "Packages files are checked against it", len(good), len(plan))
+    for (line, *_rest), rel in zip(plan, releases):
+        if rel is not None and not rel.verified:
+            log.info("Signed indexes: not verified, %s: %s", rel.reason, line.strip())
 
 
 def _run_parallel(func, items: Sequence, jobs: int) -> List:
@@ -471,6 +498,8 @@ class AptIndex:
         self.by_provides: Dict[str, List[PackageEntry]] = {}
         # (idx_dir, reason) of every index directory where no Packages file could be read.
         self.missing_indexes: List[Tuple[str, str]] = []
+        # The InRelease check of every source line read (v1.0.65).
+        self.releases: List[ReleaseInfo] = []
 
     def add_entry(self, entry: PackageEntry) -> None:
         """Register `entry` under its real package name and any virtual names it provides."""
@@ -504,7 +533,8 @@ class AptIndex:
         return len(entries)
 
     def update_from_sources(
-        self, sources: Sequence[str], deb_arch: str, jobs: int = DEFAULT_DOWNLOAD_JOBS
+        self, sources: Sequence[str], deb_arch: str, jobs: int = DEFAULT_DOWNLOAD_JOBS,
+        verify: Optional[bool] = None,
     ) -> int:
         """Download and index all remote APT source lines for `deb_arch`.
 
@@ -517,7 +547,13 @@ class AptIndex:
 
         The index directories of all lines are downloaded `jobs` at a time (v1.0.56), then
         added in source-line order, so the result is the same as reading them one by one.
+
+        Since v1.0.65 each line's InRelease is checked first (`release.py`): a verified
+        line's Packages files must match the signed SHA256 list. `verify=None` follows
+        `PYDEB2AI_NO_VERIFY_RELEASE`; False skips the check.
         """
+        if verify is None:
+            verify = os.environ.get("PYDEB2AI_NO_VERIFY_RELEASE", "").lower() not in ("1", "true", "yes")
         # (source line, its index directories, base URL) of every usable line.
         plan: List[Tuple[str, List[str], str]] = []
         for line in sources:
@@ -536,16 +572,27 @@ class AptIndex:
                 ]
                 for comp in components:
                     log.info("Caching %s %s %s ...", base_url, dist_name, comp)
-            plan.append((line, idx_dirs, base_url))
+            plan.append((line, idx_dirs, base_url, dist_name))
 
-        # Download every index directory first, several at a time; results keep plan order.
-        todo = [(idx_dir, base_url) for _line, idx_dirs, base_url in plan for idx_dir in idx_dirs]
+        # The signed InRelease of every line first (v1.0.65), several at a time.
+        releases: List[Optional[ReleaseInfo]] = [None] * len(plan)
+        if verify and plan:
+            releases = _run_parallel(
+                lambda job: fetch_release(job[0], job[2], job[3], _http_get_bytes), plan, jobs)
+            self.releases.extend(r for r in releases if r is not None)
+            _log_release_results(plan, releases)
+
+        # Download every index directory, several at a time; results keep plan order.
+        todo = []
+        for (_line, idx_dirs, base_url, _dist), rel in zip(plan, releases):
+            sums = expected_index_sums(rel, idx_dirs) if rel is not None and rel.verified else None
+            todo.extend((idx_dir, base_url, sums) if sums else (idx_dir, base_url) for idx_dir in idx_dirs)
         results = _run_parallel(lambda job: read_index_dir(*job), todo, jobs)
 
         total = 0
         failed: List[Tuple[str, List[Tuple[str, str]]]] = []
         pos = 0
-        for line, idx_dirs, _base_url in plan:
+        for line, idx_dirs, _base_url, _dist in plan:
             missing: List[Tuple[str, str]] = []
             # Index every component; missing_indexes grows with each one that has no Packages
             # file.

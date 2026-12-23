@@ -21,6 +21,7 @@ Everything here only reads; nothing is ever changed on the display. Any protocol
 raises `X11Error`, which the smoke test turns into an INFO line.
 """
 import os
+import re
 import socket
 import struct
 import zlib
@@ -250,7 +251,7 @@ class X11Connection:
                 raw_title, _ = self.get_property(wid, _ATOM_WM_NAME)
             _icon, icon_left = self.get_property(wid, net_icon, max_bytes=4)
             out.append(WindowInfo(wid, width, height, wm_class,
-                                  raw_title.decode("utf-8", "replace"), bool(_icon or icon_left)))
+                                  _clean_title(raw_title), bool(_icon or icon_left)))
         return out
 
     def screenshot_png(self, path: Path) -> None:
@@ -260,6 +261,16 @@ class X11Connection:
         if bpp != 32 or len(pixels) < width * height * 4:
             raise X11Error(f"unsupported screen format ({bpp} bits per pixel)")
         write_png_bgrx(path, pixels, width, height)
+
+
+# ISO 2022 escape sequences of a COMPOUND_TEXT WM_NAME (GTK 2 apps without _NET_WM_NAME):
+# ESC % G ... ESC % @ wraps UTF-8, ESC ( B / ESC - A switch character sets.
+_ISO2022_ESC_RE = re.compile(rb"\x1b(?:%[G@/][0-9A-Za-z]?|[$]?[()*+,\-./][@-~])")
+
+
+def _clean_title(raw: bytes) -> str:
+    """Window title as text, without the COMPOUND_TEXT escape sequences."""
+    return _ISO2022_ESC_RE.sub(b"", raw).decode("utf-8", "replace")
 
 
 def write_png_bgrx(path: Path, pixels: bytes, width: int, height: int) -> None:

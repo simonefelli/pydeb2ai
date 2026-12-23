@@ -4,6 +4,9 @@
 # trixie suite is added as a fallback: pydeb2ai takes the highest version, so every
 # package forky has comes from forky and only the missing ones come from trixie.
 app: xsane
+# Window class the smoke test saw (v1.0.65): docks match the window to the
+# launcher by it after AppImage integration renames the .desktop file.
+startup_wm_class: Xsane
 prune_docs: true
 binpatch_files:
   - usr/bin/xsane

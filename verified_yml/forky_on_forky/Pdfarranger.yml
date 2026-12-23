@@ -1,6 +1,9 @@
 # Native Debian forky recipe (build and run on forky): no bundled libc.
 # Ported from forky_on_trixy/Pdfarranger.yml with pydeb2ai v1.0.49 --draft.
 app: pdfarranger
+# Window class the smoke test saw (v1.0.65): docks match the window to the
+# launcher by it after AppImage integration renames the .desktop file.
+startup_wm_class: Pdfarranger
 prune_docs: true
 
 ingredients:
@@ -16,10 +19,6 @@ ingredients:
     - python3-img2pdf
     - poppler-data
     - librsvg2-common
-  include_debs:
-    - python3
-    - python3-minimal
-    - libpython3-stdlib
   exclude:
     - mesa-libgallium
     - libegl-mesa0

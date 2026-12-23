@@ -24,10 +24,6 @@ ingredients:
     - python3
     - libqt5svg5
     - qt5-image-formats-plugins
-  include_debs:
-    - python3
-    - python3-minimal
-    - libpython3-stdlib
   exclude:
     - mesa-libgallium
     - libegl-mesa0

@@ -2,6 +2,9 @@
 # Ported from trixy_on_trixy/Vlc.yml.
 # forky's VLC 3.0.24-6 is a Qt6 build (trixie's is Qt5): Qt6 plugin path and plugins.
 app: vlc
+# Window class the smoke test saw (v1.0.65): docks match the window to the
+# launcher by it after AppImage integration renames the .desktop file.
+startup_wm_class: vlc
 prune_docs: true
 
 # v1.0.61: no Qt6 plugin/QML/QtWebEngine paths; the build writes qt.conf and sets them (v1.0.59).

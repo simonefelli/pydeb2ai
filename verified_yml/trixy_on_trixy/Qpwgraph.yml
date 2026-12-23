@@ -1,6 +1,9 @@
 # Native Debian trixie recipe (build and run on trixie): no bundled libc.
 # Ported from forky_on_trixy/Qpwgraph.yml with pydeb2ai v1.0.49 --draft.
 app: qpwgraph
+# Window class the smoke test saw (v1.0.65): docks match the window to the
+# launcher by it after AppImage integration renames the .desktop file.
+startup_wm_class: qpwgraph
 prune_docs: true
 
 # v1.0.61: no Qt6 plugin/QML/QtWebEngine paths; the build writes qt.conf and sets them (v1.0.59).

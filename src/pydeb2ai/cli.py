@@ -88,6 +88,7 @@ from .appdir import (
     run_recipe_script,
     strip_desktop_icon_extensions,
 )
+from .lint import run_lint
 from .manifest import build_manifest, check_outdated, log_outdated, write_manifest
 from .apprun import apprun_is_generated, detect_private_lib_dirs, install_host_env_helpers, write_apprun
 from .apt import (
@@ -117,6 +118,7 @@ from .hostcheck import (
 from .packager import _human_size, build_type2_appimage, detect_version, resolve_output_target
 from .recipe import RecipeError, load_recipe_file
 from .smoketest import (
+    window_match,
     DEFAULT_SECONDS as SMOKE_SECONDS,
     classify_host_libs,
     left_to_host_check,
@@ -318,7 +320,9 @@ def build_parser() -> argparse.ArgumentParser:
         prog=__app_name__,
         description="Convert Debian packages and YAML recipes into portable Type 2 AppImages.",
     )
-    p.add_argument("recipe", nargs="?", help="Path to a local YAML recipe file")
+    p.add_argument("recipe", nargs="*",
+                   help="YAML recipe file(s) or directories of recipes; several are built one "
+                        "after the other with a summary table at the end (v1.0.65)")
     p.add_argument(
         "--bundle-libc",
         action="store_true",
@@ -359,6 +363,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--outdated", nargs="+", metavar="PATH", default=None,
                    help="List bundled packages that have newer versions in the sources recorded in "
                         "these AppImages, AppDirs, manifest files or directories of AppImages")
+    p.add_argument("--lint", nargs="+", metavar="RECIPE", default=None,
+                   help="Check recipes (files or directories) for wrong, unneeded or outdated lines; "
+                        "builds nothing")
+    p.add_argument("--no-verify-release", action="store_true",
+                   help="Do not check the APT sources' signed InRelease files (same as "
+                        "PYDEB2AI_NO_VERIFY_RELEASE=1)")
     p.add_argument("--allow-unknown-keys", action="store_true", help="Disable strict YAML key validation")
     p.add_argument("--draft", metavar="PKG", default=None, help="Draft a starter YAML recipe for Debian package PKG by querying APT indexes")
     p.add_argument("--dist", default=None, help="Target Debian/Ubuntu suite for --draft (e.g. trixie, forky, stonking; defaults to host suite)")
@@ -383,8 +393,13 @@ def _smoke_test_skip_reason(args: argparse.Namespace, recipe_wants: bool, system
     return ""
 
 
+# What the last run_build() produced, for the summary of several builds (v1.0.65).
+_build_info: Dict[str, object] = {}
+
+
 def run_build(args: argparse.Namespace) -> int:
     """Execute the full recipe-to-AppImage build pipeline and return an exit code."""
+    _build_info.clear()
     start_dir = Path.cwd().resolve()
     recipe_path = Path(args.recipe)
     if not recipe_path.is_file():
@@ -873,9 +888,13 @@ def run_build(args: argparse.Namespace) -> int:
                 left_to_host=left_to_host_check(appdir, excluded_libs, set(excluded_debs), package_names),
             )
             log_smoke_result(smoke)
+            _build_info["smoke"] = smoke
             if not smoke.skipped:
                 test_label = _format_duration(time.monotonic() - t_test_start)
         total_sec = time.monotonic() - build_start
+        _build_info["outputs"] = [p for p in (outputs or []) if not p.name.endswith(".zsync")]
+        _build_info["warnings"] = len(_warnings.messages)
+        _build_info["logfile"] = logfile
 
         log.info("============================================================")
         log.info("%s (v%s) finished successfully (exit code: 0)", __app_name__, __version__)
@@ -897,6 +916,8 @@ def run_build(args: argparse.Namespace) -> int:
 
     except Exception as exc:
         elapsed = time.monotonic() - build_start
+        _build_info["error"] = str(exc)
+        _build_info["logfile"] = logfile
         log.error("%s (v%s) FAILED after %s: %s", __app_name__, __version__, _format_duration(elapsed), exc)
         log.debug("Traceback:", exc_info=True)
         # The error itself was just logged; recap only what came before it.
@@ -999,11 +1020,131 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     if args.jobs < 1:
         parser.error("--jobs must be 1 or more")
+    if args.no_verify_release:
+        # Every APT index read (build, --draft, --outdated) follows this variable.
+        os.environ["PYDEB2AI_NO_VERIFY_RELEASE"] = "1"
     if args.outdated:
         return run_outdated(args)
+    if args.lint:
+        _setup_logging(logfile=None, verbose=args.verbose)
+        recipes = expand_recipe_args(args.lint)
+        if not recipes:
+            print("ERROR: no recipe files (*.yml, *.yaml) in: " + " ".join(args.lint), file=sys.stderr)
+            return 1
+        return run_lint(recipes, _repo_root() / "data", Path.cwd())
     if args.draft:
         return run_draft(args)
     if not args.recipe:
         parser.print_help()
         return 1
-    return run_build(args)
+    recipes = expand_recipe_args(args.recipe)
+    if len(recipes) == 1:
+        args.recipe = str(recipes[0])
+        return run_build(args)
+    if not recipes:
+        print("ERROR: no recipe files (*.yml, *.yaml) in: " + " ".join(args.recipe), file=sys.stderr)
+        return 1
+    if args.log_file:
+        parser.error("--log names one file; with several recipes each build writes its own default log")
+    if args.output and not (args.output.endswith("/") or Path(args.output).is_dir()):
+        parser.error("with several recipes, -o/--output must be a directory (end it with /)")
+    return run_batch(args, recipes)
+
+
+def expand_recipe_args(items: Sequence[str]) -> List[Path]:
+    """Recipe files from the command line: files as given, directories' *.yml/*.yaml sorted."""
+    out: List[Path] = []
+    for item in items:
+        path = Path(item)
+        if path.is_dir():
+            found = sorted(p for p in path.iterdir()
+                           if p.is_file() and p.suffix.lower() in (".yml", ".yaml"))
+            out.extend(found)
+        else:
+            out.append(path)
+    # The same file twice is built once.
+    seen = set()
+    unique = []
+    for p in out:
+        key = p.resolve() if p.exists() else p
+        if key not in seen:
+            seen.add(key)
+            unique.append(p)
+    return unique
+
+
+def _smoke_summary(smoke) -> str:
+    """Short smoke-test result for the summary table."""
+    if smoke is None:
+        return "-"
+    if smoke.skipped:
+        return "skipped"
+    if smoke.still_running:
+        state = "running"
+    elif smoke.exit_code is not None and smoke.exit_code < 0:
+        state = f"killed (signal {-smoke.exit_code})"
+    else:
+        state = f"quit ({smoke.exit_code})"
+    if smoke.fatal_lines:
+        state += ", loader errors"
+    if smoke.window_checked:
+        if not smoke.windows:
+            state += ", no window"
+        else:
+            status, _suggest = window_match(smoke.windows.values(), smoke.desktop_id, smoke.startup_wm_class)
+            state += {"wmclass": ", window matches", "name": ", window matches by name",
+                      "none": ", window does not match", "nowindow": ", window"}[status]
+    return state
+
+
+def _short_duration(seconds: float) -> str:
+    """Compact duration for the summary table: `28.3s`, `1m12s`, `1h02m`."""
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    minutes, sec = divmod(int(round(seconds)), 60)
+    if minutes < 60:
+        return f"{minutes}m{sec:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m"
+
+
+def run_batch(args: argparse.Namespace, recipes: Sequence[Path]) -> int:
+    """Build several recipes one after the other, then print a summary table (v1.0.65).
+
+    Each build is a normal build with its own debug log; a failed build does not stop
+    the others. The exit code is 1 when any build failed.
+    """
+    rows: List[Tuple[str, str, str, str, str, str]] = []
+    t0 = time.monotonic()
+    failed = 0
+    for n, recipe in enumerate(recipes, 1):
+        print(f"\n#### [{n}/{len(recipes)}] {recipe}", flush=True)
+        sub = argparse.Namespace(**vars(args))
+        sub.recipe = str(recipe)
+        t_one = time.monotonic()
+        try:
+            rc = run_build(sub)
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:  # run_build catches build errors; this is a last resort
+            rc = 1
+            _build_info["error"] = str(exc)
+        took = _short_duration(time.monotonic() - t_one)
+        outputs = _build_info.get("outputs") or []
+        size = _human_size(sum(p.stat().st_size for p in outputs if p.is_file())) if outputs else "-"
+        if rc != 0:
+            failed += 1
+            error = str(_build_info.get("error") or "see its log")
+            rows.append((recipe.name, "FAILED", took, "-", "-", " ".join(error.split())[:60]))
+        else:
+            rows.append((recipe.name, "ok", took, size, str(_build_info.get("warnings", 0)),
+                         _smoke_summary(_build_info.get("smoke"))))
+    # The summary goes to the console only (each build has its own log).
+    widths = [max(len(r[i]) for r in rows + [("Recipe", "Result", "Time", "Size", "Warnings", "Smoke test")])
+              for i in range(6)]
+    header = ("Recipe", "Result", "Time", "Size", "Warnings", "Smoke test")
+    print(f"\n==== Summary of {len(recipes)} builds ({_short_duration(time.monotonic() - t0)}, "
+          f"{len(recipes) - failed} ok, {failed} failed) ====")
+    for row in [header] + rows:
+        print("  " + "  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip())
+    return 1 if failed else 0

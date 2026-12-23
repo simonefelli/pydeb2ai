@@ -1639,7 +1639,8 @@ def drop_python_sitecustomize_links(appdir: Path) -> List[str]:
     """
     removed: List[str] = []
     lib = appdir / "usr/lib"
-    for link in sorted(lib.glob("python3*/sitecustomize.py")):
+    # Each python3* dir is checked directly: Python 3.9's glob skips dangling links.
+    for link in sorted(d / "sitecustomize.py" for d in lib.glob("python3*") if d.is_dir()):
         # Only absolute links (into the host's /etc); a real file shipped by the package stays.
         if link.is_symlink() and os.readlink(link).startswith("/"):
             link.unlink()

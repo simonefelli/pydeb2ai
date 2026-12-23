@@ -19,8 +19,10 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
   * Tracks active `.deb`s in a deduplicated set so stale cached `.deb`s never leak into fresh AppDirs.
   * Stops with a clear error when a PPA or `sources:` line can't be read, instead of quietly taking an older package from the main archive.
   * Checks every downloaded or cached `.deb` against the `SHA256:` in the APT index; a bad cached file is downloaded again, a bad download stops the build.
+  * Checks each source's signed `InRelease` with the host's `sqv` or `gpgv` and APT keys, and every `Packages` file against it (v1.0.65), so the whole chain from the archive key to each `.deb` is verified; a bad signature or a changed index stops the build.
   * Downloads the `.deb`s and the APT indexes 6 at a time (v1.0.56, `-j`/`--jobs N`): the first Kdenlive build's downloads went from about 5 minutes to under 1.
   * Shares checked `.deb`s between recipes (v1.0.64, `~/.cache/pydeb2ai/debs`, hard links): a second GTK or Qt app downloads only what the first one did not have.
+* **Several recipes in one run, and `--lint` (v1.0.65):** `pydeb2ai verified_yml/trixy_on_trixy/` builds every recipe of the directory and ends with a table (result, time, size, warnings, smoke test and window match per recipe). `pydeb2ai --lint RECIPE...` finds recipe lines that are wrong, do nothing (an `include_debs:` entry nothing excludes) or are no longer needed (an `env:` value the build sets by itself), without building.
 * **Bundle manifest and `--outdated` (v1.0.64):** every AppImage carries `usr/share/pydeb2ai/manifest.json` (recipe, sources, every bundled package with version and SHA256). `pydeb2ai --outdated out/` reads it back from each AppImage, compares it with the sources' current indexes and lists which AppImages to rebuild for updates, and with which packages.
 * **Opt-in `glibc` bundling (`--bundle-libc` / `bundle_libc: true`) & `wrap_bins:`:** Generates a loader-aware POSIX `/bin/sh` `AppRun` using `ld-linux --library-path` plus automated `glycin` `bwrap`, `python3` `--argv0`, `QtWebEngineProcess`, GStreamer `gst-plugin-scanner`, and declarative `wrap_bins:` helper-ELF shims, which also take glob patterns for apps with many plug-in programs such as GIMP (enabling Debian Forky/Ubuntu apps to run on Debian Trixie). Every other program in the AppDir's bin dirs that the app may run by name is wrapped automatically, and so is every helper elsewhere that a bundled file names (KDE's `kioworker`, glib's `gio-launch-desktop`). With `loader_in_bin: true` the app starts through a copy of the loader in `usr/bin`, so apps that find their files from their own executable's path (Krita, Blender) work without hand fixes; `--draft` adds the key itself when the app's binaries look up their executable. A bundled GStreamer is pinned to its own plugins, and bundled MLT/frei0r/LADSPA plugins to the AppDir, automatically.
 * **Host check (v1.0.48):** the build runs on the machine the AppImage is for, so it compares what the bundle needs with what that host has: library packages the exclude lists leave to the host are bundled when the host's version is older than a bundled package's `Depends` ask for (or missing), and excluded libraries are kept when the host's copy lacks symbols or symbol versions (`GLIBCXX_3.4.34`) bundled files use. Every decision is logged with its reason, so cross-release recipes no longer need hand-written `include_debs:`/`include_libs:` lists for libstdc++, Pango, Fontconfig, HarfBuzz, Wayland or libgpg-error. `host_check: false` or `--no-host-check` turns it off.
@@ -101,7 +103,8 @@ pydeb2ai/
 │   ├── cli.py               # CLI flags, logging, build orchestration
 │   ├── recipe.py            # Zero-dependency YAML parser & schema validator
 │   ├── debver.py            # Debian Policy §5.6.12 version comparator
-│   ├── apt.py               # In-memory Packages indexer & dependency resolver
+│   ├── apt.py               # In-memory Packages indexer, dependency resolver, shared .deb cache
+│   ├── release.py           # Signed InRelease check (sqv/gpgv) and Packages SHA256 list
 │   ├── hostcheck.py         # Host check: bundle what the building host has too old
 │   ├── lists.py             # [section] rules of the exclude lists (glibc, host-only)
 │   ├── drafter.py           # Automatic starter YAML recipe drafter (--draft)
@@ -110,7 +113,10 @@ pydeb2ai/
 │   ├── report.py            # Read-only build reports (ELF reader, host libs, helpers, Python)
 │   ├── packager.py          # Version/glibc scan, output routing & appimagetool packaging
 │   ├── smoketest.py         # Post-build smoke test: start the app under Xvfb, report problems
-│   └── tools.py             # Pinned, SHA256-checked downloads of appimagetool/uruntime/AppRun
+│   ├── x11.py               # Tiny read-only X11 client: windows, WM_CLASS, screenshot (smoke test)
+│   ├── manifest.py          # Bundle manifest in each AppImage and --outdated
+│   ├── lint.py              # --lint: recipe lines that are wrong, no-ops or outdated
+│   └── tools.py             # Pinned, SHA256-checked downloads of appimagetool/runtime/uruntime/AppRun
 ├── data/
 │   ├── excludedeblist       # Base Debian packages excluded by default ([sections], # comments)
 │   └── excludelist          # Base shared libraries excluded by default ([sections], # comments)

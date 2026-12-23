@@ -17,6 +17,7 @@ rebuild after Debian/Ubuntu (security) updates. Packages that left the sources, 
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -31,6 +32,14 @@ log = logging.getLogger(__name__)
 
 MANIFEST_REL = "usr/share/pydeb2ai/manifest.json"
 FORMAT = 1
+# user:password@ in a URL (a private repository's credentials): never written into the
+# AppImage, which is meant to be passed around.
+_URL_CREDENTIALS_RE = re.compile(r"((?:https?|ftp)://)[^/\s@]+@")
+
+
+def redact(text: str) -> str:
+    """`text` with the credentials of every URL replaced by `***`."""
+    return _URL_CREDENTIALS_RE.sub(r"\1***@", text)
 
 
 def build_manifest(
@@ -68,7 +77,7 @@ def build_manifest(
             "version": entry.version,
             "source": entry.source or entry.name,
             "sha256": entry.sha256,
-            "origin": entry.filename if remote else "local",
+            "origin": redact(entry.filename) if remote else "local",
         }
         if name in pins:
             item["pinned"] = pins[name]
@@ -82,12 +91,12 @@ def build_manifest(
         "app": app,
         "app_version": app_version,
         "recipe": str(recipe_path) if recipe_path else "",
-        "recipe_text": recipe_text,
+        "recipe_text": redact(recipe_text),
         "arch": arch,
         "deb_arch": deb_arch,
         "dist": dist,
         "bundle_libc": bundle_libc,
-        "sources": list(sources),
+        "sources": [redact(line) for line in sources],
         "packages": packages,
         "other_debs": other,
     }
