@@ -322,6 +322,7 @@ def helpers_named_in_binaries(appdir: Path, helpers: Sequence[str]) -> List[str]
     if not names:
         return []
     pattern = re.compile(b"|".join(re.escape(n.encode()) for n in names))
+    pattern16 = re.compile(b"|".join(re.escape(n.encode("utf-16-le")) for n in names))
     helper_set = set(helpers)
     seen: Set[str] = set()
     for path, _info in iter_elf_files(appdir):
@@ -332,6 +333,9 @@ def helpers_named_in_binaries(appdir: Path, helpers: Sequence[str]) -> List[str]
         except OSError:
             continue
         seen.update(m.group().decode() for m in pattern.finditer(data))
+        # Qt code names them with QStringLiteral, stored as UTF-16 (v1.0.60: Purpose's
+        # purposeprocess was missed).
+        seen.update(m.group().decode("utf-16-le") for m in pattern16.finditer(data))
         # Stop early once every helper has been found.
         if len(seen) == len(names):
             break
@@ -604,6 +608,30 @@ def log_outside_links(links: Sequence[Tuple[str, str]], limit: int = 12) -> None
 # `binpatch_files:` to every bundled library, in the spirit of sharun's variable table.
 _COMPILED_USR_RE = re.compile(rb"/usr/(lib|libexec|share)/([A-Za-z0-9_.+-]+)(?:/([A-Za-z0-9_.+-]+))?")
 _TRIPLET_RE = re.compile(r"^[a-z0-9_]+-linux-gnu[a-z0-9_]*$")
+_USR16 = "/usr/".encode("utf-16-le")
+# `usr/lib/<triplet>/libexec` and the KDE Frameworks files that name it (see
+# `compiled_usr_paths`).
+_KF_LIBEXEC_KEY_RE = re.compile(r"^usr/lib/[a-z0-9_]+-linux-gnu[a-z0-9_]*/libexec$")
+_KF_FILE_RE = re.compile(r"^(libKF[56][A-Za-z0-9]*\.so[.0-9]*|kded[56](\.bin)?)$")
+
+
+def utf16_usr_strings(data: bytes) -> List[bytes]:
+    """The `/usr/...` strings stored as UTF-16LE in `data`, as ASCII bytes.
+
+    Qt and KDE code write paths with QStringLiteral, which the compiler stores as
+    UTF-16 (`/\\0u\\0s\\0r\\0`), so a plain byte search never sees them (v1.0.60: KF6
+    Purpose's `/usr/lib/<triplet>/libexec/kf6`).
+    """
+    out: List[bytes] = []
+    start = data.find(_USR16)
+    while start >= 0:
+        end = start
+        # Read UTF-16LE code units while they are printable ASCII.
+        while end + 1 < len(data) and data[end + 1] == 0 and 0x21 <= data[end] < 0x7f:
+            end += 2
+        out.append(data[start:end:2])
+        start = data.find(_USR16, max(end, start + 2))
+    return out
 
 # Directories AppRun, the build or the host already handle: the bundled loader finds
 # libraries, AppRun sets GCONV_PATH, GDK_PIXBUF_MODULE_FILE, GI_TYPELIB_PATH, GStreamer,
@@ -667,10 +695,11 @@ def compiled_usr_paths(appdir: Path, covered: Iterable[str] = ()) -> Dict[str, L
             continue
         rel = path.relative_to(appdir).as_posix()
         keys: Set[str] = set()
-        for m in _COMPILED_USR_RE.finditer(data):
-            key = _compiled_usr_key(m)
-            if key:
-                keys.add(key)
+        for chunk in [data] + utf16_usr_strings(data):
+            for m in _COMPILED_USR_RE.finditer(chunk):
+                key = _compiled_usr_key(m)
+                if key:
+                    keys.add(key)
         for key in keys:
             if _handled_key(key) in _COMPILED_USR_HANDLED:
                 continue
@@ -684,6 +713,14 @@ def compiled_usr_paths(appdir: Path, covered: Iterable[str] = ()) -> Dict[str, L
             if any(key == c or key.startswith(c + "/") or c.startswith(key + "/") for c in covered_paths):
                 continue
             found.setdefault(key, []).append(rel)
+    # KDE Frameworks name their helper dir `/usr/lib/<triplet>/libexec/kf6` (v1.0.60
+    # checked each use in a trixie container without KDE): KIO finds kioworker next to
+    # the bundled libKF6KIOCore, kioexec is linked into the app's directory
+    # (`link_kf_kioexec`), and kconf_update, purposeprocess and KCrash's drkonqi are
+    # optional. So the line is left out when only KDE Frameworks files name the dir.
+    for key in [k for k in found if _KF_LIBEXEC_KEY_RE.match(k)]:
+        if all(_KF_FILE_RE.match(Path(f).name) for f in found[key]):
+            del found[key]
     return found
 
 
