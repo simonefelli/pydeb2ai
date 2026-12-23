@@ -269,6 +269,31 @@ _UTF32_RUN_RE = re.compile(rb"(?:[\x21-\x7e]\x00\x00\x00){8,}")
 # ld-linux, so such an app gets `loader_in_bin: true` in its draft.
 _SELF_EXE_RE = re.compile(rb"/proc/self/exe|applicationDirPath|applicationFilePath")
 
+# Programs an app runs from its own executable's directory (Qt's applicationDirPath() +
+# a bare name), never through PATH, mapped to the package that ships them. Shotcut
+# 26.01 builds `<dir>/ffmpeg` and `<dir>/ffprobe` this way (convert, reverse, screen
+# capture, subtitles, media details) but its Debian package does not depend on FFmpeg,
+# so on Debian the host's /usr/bin/ffmpeg answers and in an AppImage nothing does.
+# Matched only as whole NUL-terminated strings in files that look up their own
+# executable (_SELF_EXE_RE); a table, because a bare word in .rodata that happens to be
+# a package name ("file", "time", "black") is far more often something else.
+_SIBLING_PROGRAM_PACKAGES = {
+    "ffmpeg": "ffmpeg",
+    "ffprobe": "ffmpeg",
+    "mediainfo": "mediainfo",
+}
+_SIBLING_PROGRAM_RE = re.compile(
+    rb"(?<=\x00)(" + b"|".join(re.escape(n.encode()) for n in _SIBLING_PROGRAM_PACKAGES) + rb")(?=\x00)"
+)
+
+# Qt SQL drivers the app asks for by name (`QSqlDatabase::addDatabase("QSQLITE")`). The
+# drivers are plugins in their own packages that libqt6sql6 only recommends, so without
+# them Qt logs "QSqlDatabase: can not load requested driver 'QSQLITE', available
+# drivers:" and the feature is gone (Shotcut's thumbnail cache). Maps the driver name to
+# the package suffix: libqt6sql6-sqlite, libqt5sql5-psql, ...
+_QT_SQL_DRIVERS = {"QSQLITE": "sqlite", "QPSQL": "psql", "QMYSQL": "mysql", "QODBC": "odbc", "QIBASE": "ibase"}
+_QT_SQL_DRIVER_RE = re.compile(rb"\b(" + b"|".join(n.encode() for n in _QT_SQL_DRIVERS) + rb")\b")
+
 
 def _find_sonames(data: bytes) -> Set[str]:
     """Return library sonames named in `data`, as plain or UTF-32LE strings."""
@@ -361,6 +386,11 @@ class DebInspection:
     python_optional_imports: Dict[str, str] = field(default_factory=dict)
     # AppDir-relative ELF files that look up their own executable (see _SELF_EXE_RE).
     self_exe_files: List[str] = field(default_factory=list)
+    # Bare program names (see _SIBLING_PROGRAM_PACKAGES) that those files run from their
+    # own directory -> the first file naming each.
+    sibling_programs: Dict[str, str] = field(default_factory=dict)
+    # Qt SQL driver names (`QSQLITE`) in the app's ELF files -> the first file naming each.
+    qt_sql_drivers: Dict[str, str] = field(default_factory=dict)
 
     def merge(self, other: "DebInspection") -> None:
         """Add another package's findings (the app's sibling packages) to this one."""
@@ -377,6 +407,10 @@ class DebInspection:
                 self.python_optional_imports.setdefault(k, v)
         for k, v in other.usr_strings.items():
             self.usr_strings.setdefault(k, v)
+        for k, v in other.sibling_programs.items():
+            self.sibling_programs.setdefault(k, v)
+        for k, v in other.qt_sql_drivers.items():
+            self.qt_sql_drivers.setdefault(k, v)
 
 
 _QML_IMPORT_RE = re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)", re.M)
@@ -391,6 +425,8 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
     desktop_icons: List[str] = []
     found: Set[str] = set()
     self_exe_files: List[str] = []
+    sibling_programs: Dict[str, str] = {}
+    qt_sql_drivers: Dict[str, str] = {}
 
     candidates: List[Path] = []
     usr_bin = root_dir / "usr/bin"
@@ -446,8 +482,13 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             usr_strings[rel_cand] = hits
         if pattern is _HARDCODED_USR_RE:
             found.update(_find_sonames(data))
+            rel_elf = cand.relative_to(root_dir).as_posix()
             if _SELF_EXE_RE.search(data):
-                self_exe_files.append(cand.relative_to(root_dir).as_posix())
+                self_exe_files.append(rel_elf)
+                for m in _SIBLING_PROGRAM_RE.finditer(data):
+                    sibling_programs.setdefault(m.group(1).decode("ascii"), rel_elf)
+            for m in _QT_SQL_DRIVER_RE.finditer(data):
+                qt_sql_drivers.setdefault(m.group(1).decode("ascii"), rel_elf)
 
     apps_dir = root_dir / "usr/share/applications"
     if apps_dir.is_dir():
@@ -497,6 +538,8 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         python_imports=py_always,
         python_optional_imports=py_optional,
         self_exe_files=self_exe_files,
+        sibling_programs=sibling_programs,
+        qt_sql_drivers=qt_sql_drivers,
     )
 
 
@@ -873,6 +916,38 @@ def draft_recipe_from_index(
             packages.extend(qml_pkgs)
             notes.append("QML modules the app imports but does not depend on: " + ", ".join(qml_pkgs) + ".")
 
+    # Qt SQL drivers the app names (v1.0.62): SQLite is a file-based store the app uses
+    # by itself (Shotcut's thumbnail cache), so its driver is added; server drivers
+    # (PostgreSQL, MySQL, ODBC, InterBase) only matter when the user points the app at a
+    # server, so they are suggested as commented-out packages.
+    sql_suggested: List[str] = []
+    if inspection and inspection.qt_sql_drivers:
+        sql_lib = "libqt6sql6" if has_qt6 else "libqt5sql5"
+        if any(p == sql_lib or p == f"{sql_lib}t64" for p in deps):
+            for drv in sorted(inspection.qt_sql_drivers, key=lambda d: d != "QSQLITE"):
+                pkg = f"{sql_lib}-{_QT_SQL_DRIVERS[drv]}"
+                if pkg in deps or pkg in packages or not _in_index(pkg):
+                    continue
+                if drv == "QSQLITE":
+                    packages.append(pkg)
+                    log.info("Draft: added %s (Qt SQL driver %s named by %s)", pkg, drv, inspection.qt_sql_drivers[drv])
+                else:
+                    sql_suggested.append(pkg)
+                    log.info("Draft: suggested %s (Qt SQL driver %s named by %s)", pkg, drv, inspection.qt_sql_drivers[drv])
+
+    # Programs the app runs from its own directory (v1.0.62, Shotcut's ffmpeg/ffprobe).
+    sibling_pkgs: List[str] = []
+    if inspection and inspection.sibling_programs:
+        for prog in sorted(inspection.sibling_programs):
+            pkg = _SIBLING_PROGRAM_PACKAGES[prog]
+            if pkg in deps or pkg in packages or pkg in sibling_pkgs or not _in_index(pkg):
+                continue
+            sibling_pkgs.append(pkg)
+            log.info("Draft: added %s (%s runs `%s` from its own directory)", pkg, inspection.sibling_programs[prog], prog)
+    if sibling_pkgs:
+        packages.extend(sibling_pkgs)
+        notes.append("Programs the app runs from its own directory added: " + ", ".join(sibling_pkgs) + ".")
+
     # Recommends built from the app's own source package carry parts of the app itself
     # (OBS's obs-plugins: PipeWire screen capture, ALSA and JACK), so they are added.
     app_src = entry.source or entry.name
@@ -1041,6 +1116,11 @@ def draft_recipe_from_index(
     if py_optional_pkgs:
         lines.append("    # Python modules the app's scripts import optionally; uncomment the ones you want:")
         for pkg in py_optional_pkgs:
+            lines.append(f"    # - {pkg}")
+    sql_suggested = [p for p in sql_suggested if p not in packages and p not in skipped_recommends]
+    if sql_suggested:
+        lines.append("    # Qt SQL drivers for database servers the app can use; uncomment the ones you want:")
+        for pkg in sql_suggested:
             lines.append(f"    # - {pkg}")
 
     if include_debs:
