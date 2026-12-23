@@ -1,4 +1,5 @@
 """v1.1.1: Links2 (an XPM-only icon) and a shorter, clearer packaging-tool failure."""
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +50,34 @@ class ToolFailureTest(unittest.TestCase):
         with self.assertRaises(RuntimeError) as err:
             _raise_tool_failure("appimagetool", 3, "")
         self.assertEqual(str(err.exception), "appimagetool failed with exit code 3")
+
+
+class OpenSSLDirTest(unittest.TestCase):
+    def test_links_added_when_libcrypto_is_bundled(self):
+        from pydeb2ai.appdir import link_openssl_dir
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            lib = appdir / "usr/lib/x86_64-linux-gnu"
+            lib.mkdir(parents=True)
+            (lib / "libcrypto.so.3").write_bytes(b"\x7fELF")
+            # An entry the openssl package already put there stays as it is.
+            (appdir / "usr/lib/ssl").mkdir()
+            (appdir / "usr/lib/ssl/openssl.cnf").write_text("own", encoding="utf-8")
+            made = link_openssl_dir(appdir)
+            self.assertEqual(made, ["usr/lib/ssl/certs", "usr/lib/ssl/cert.pem", "usr/lib/ssl/private"])
+            ssl = appdir / "usr/lib/ssl"
+            self.assertEqual(os.readlink(ssl / "certs"), "/etc/ssl/certs")
+            self.assertEqual(os.readlink(ssl / "cert.pem"), "/etc/ssl/certs/ca-certificates.crt")
+            self.assertEqual((ssl / "openssl.cnf").read_text(encoding="utf-8"), "own")
+            self.assertEqual(link_openssl_dir(appdir), [])
+
+    def test_nothing_without_libcrypto(self):
+        from pydeb2ai.appdir import link_openssl_dir
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            (appdir / "usr/lib/x86_64-linux-gnu").mkdir(parents=True)
+            self.assertEqual(link_openssl_dir(appdir), [])
+            self.assertFalse((appdir / "usr/lib/ssl").exists())
 
 
 class Links2RecipeTest(unittest.TestCase):

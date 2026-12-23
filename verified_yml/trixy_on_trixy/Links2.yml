@@ -1,5 +1,5 @@
 # Links 2 (graphics mode through xlinks2, text mode with `AppRun -dump URL` or in a terminal).
-# From a plain `--draft links2`; v1.1.1 made its XPM-only icon work. The window class is
+# From a plain `--draft links2`; v1.1.1 made its XPM-only icon and HTTPS certificates work. The window class is
 # the one the smoke test saw.
 app: links2
 binpatch: true

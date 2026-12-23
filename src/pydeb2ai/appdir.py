@@ -1620,6 +1620,46 @@ def link_kf_kioexec(appdir: Path) -> List[str]:
     return linked
 
 
+# What Debian's `openssl` package puts in /usr/lib/ssl (OpenSSL's OPENSSLDIR): links into
+# the host's /etc/ssl, so the system's CA store and configuration are used.
+_OPENSSL_DIR_LINKS = (
+    ("certs", "/etc/ssl/certs"),
+    ("cert.pem", "/etc/ssl/certs/ca-certificates.crt"),
+    ("openssl.cnf", "/etc/ssl/openssl.cnf"),
+    ("private", "/etc/ssl/private"),
+)
+
+
+def link_openssl_dir(appdir: Path) -> List[str]:
+    """Give a bundled OpenSSL the host's CA store; return the links made (v1.1.1).
+
+    libcrypto finds certificates in its compiled-in OPENSSLDIR, `/usr/lib/ssl`, which
+    after `binpatch` is `././lib/ssl`, so `usr/lib/ssl` inside the AppDir. Debian's
+    `openssl` package fills that directory with links to `/etc/ssl`, but `libssl3t64`
+    alone does not depend on it: the Links2 AppImage had no `usr/lib/ssl` and asked
+    "doesn't have a valid certificate" for every HTTPS site. Missing links are added
+    whenever a libcrypto is bundled; entries that exist are left alone.
+    """
+    usr_lib = appdir / "usr/lib"
+    if not usr_lib.is_dir():
+        return []
+    if not any(p.name.startswith("libcrypto.so.") for p in usr_lib.rglob("libcrypto.so.*")):
+        return []
+    ssl_dir = usr_lib / "ssl"
+    ssl_dir.mkdir(exist_ok=True)
+    made: List[str] = []
+    for name, target in _OPENSSL_DIR_LINKS:
+        link = ssl_dir / name
+        if link.exists() or link.is_symlink():
+            continue
+        link.symlink_to(target)
+        made.append(f"usr/lib/ssl/{name}")
+    if made:
+        log.info("OpenSSL: linked %s to the host's /etc/ssl (CA certificates and openssl.cnf)",
+                 ", ".join(Path(m).name for m in made))
+    return made
+
+
 # A /usr path in a binary: /usr/<well-known dir>, optionally one more path component, and no
 # further name characters (so random bytes like '/usrX' are not listed).
 _USR_STRING_RE = re.compile(
