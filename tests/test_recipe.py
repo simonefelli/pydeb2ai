@@ -409,7 +409,8 @@ class TestVerifiedKdenliveResolute(unittest.TestCase):
         # auto_wrap_bins wraps melt-7, kdenlive_render, ffprobe, ... (v1.0.35).
         self.assertEqual(recipe.wrap_bins, [])
         self.assertTrue(recipe.auto_wrap_bins and recipe.loader_in_bin)
-        self.assertEqual(recipe.env["QML_IMPORT_PATH"], "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml")
+        # v1.0.61: QT_PLUGIN_PATH/QML_IMPORT_PATH come from the build (qt6_env_defaults).
+        self.assertNotIn("QML_IMPORT_PATH", recipe.env)
         self.assertEqual(recipe.env["QT_QPA_PLATFORMTHEME"], "kde")
         # AppRun sets these itself for bundled MLT/frei0r/LADSPA (media_env_defaults).
         for key in ("MLT_REPOSITORY", "MLT_DATA", "FREI0R_PATH", "LADSPA_PATH"):

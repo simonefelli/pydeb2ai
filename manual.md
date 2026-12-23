@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.60`  
+**Version:** `1.0.61`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.60.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.61.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -100,7 +100,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.60` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.61` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -144,7 +144,8 @@ Since v1.0.41, for apps that use Python, `--draft` also reads the app's own `.py
 Since v1.0.44, under `bundle_libc`, `--draft` adds `loader_in_bin: true` when the app looks up its own executable: an ELF file of the app or its sibling packages reads `/proc/self/exe` (Blender, GIMP, OBS's `libobs`, Inkscape's `libinkscape_base`) or imports Qt's `QCoreApplication::applicationDirPath()`/`applicationFilePath()` (Krita, Kdenlive). The draft names the files in a comment above the key and in the log (`Draft: loader_in_bin (own executable looked up by usr/bin/krita, ...)`). The loader copy costs about 250 KB and the sandbox showed no harm where it was not needed: the verified GIMP, Kdenlive, OBS Studio and Inkscape recipes built with the key start and work as before (GIMP plug-ins and exports, Kdenlive's QML welcome screen, OBS's modules, Inkscape's Python extensions). Audacity's files have neither, so its draft does not get the key.
 
 ### Runtime Environment Variables (When Running the Built AppImage)
-* `APPIMAGE_DEBUG_LOG=/tmp/app.log` — Supported by `bundle_libc` `AppRun` scripts; logs `HERE`, `LOADER`, `LIB_PATH`, `TARGET_BIN`, `SCRIPT_INTERP`, arguments, and full stdout/stderr to the specified file.
+* `APPIMAGE_DEBUG_LOG=/tmp/app.log` — Supported by `bundle_libc` `AppRun` scripts; logs `HERE`, `LOADER`, `LIB_PATH`, `TARGET_BIN`, `SCRIPT_INTERP`, arguments, and full stdout/stderr to the specified file. Since v1.0.61 the log also lists the whole environment the app starts with (sorted, after AppRun's changes), like sharun's `SHARUN_PRINTENV`; it can contain tokens from your session, so check it before sharing.
+* `PYDEB2AI_KEEP_LD_PRELOAD=1` — (v1.0.61, `bundle_libc` only) keep the host's `LD_PRELOAD`. By default AppRun drops it (sharun does the same): the preloaded host libraries (gtk3-nocsd, gamemode, MangoHud, a Steam overlay) were built for the host's glibc and toolkit, but the bundled loader would resolve all their dependencies through the bundle. Host programs the app opens get the host's value back like the rest of the environment. A recipe that needs a preload sets `LD_PRELOAD` in `env:`, which still applies.
 * `PYDEB2AI_KEEP_ENV=1` — Host programs the app opens (browser, file manager, terminal through `xdg-open` or a GLib launch) keep the AppImage's environment instead of getting the host's back (v1.0.52, see [Host Programs Get the Host's Environment](#host-programs-get-the-hosts-environment-v1052)). For comparing behaviour; normally not needed.
 * `NO_GLIBC_VERSION=1` — When set at **build time**, omits the `.glibc2.xx` suffix from the generated `VERSION` string.
 
@@ -374,8 +375,8 @@ The libraries come from `/proc/<pid>/maps` of every running app process, sampled
 * **Named helpers outside the bin dirs (v1.0.47, `auto_wrap_bins:`):** a program under `usr/lib` or `usr/libexec` whose name appears in another bundled file is usually started by its full path, bypassing AppRun and `PATH`. These are now wrapped too and logged as `Auto-wrapped N helper program(s) named by bundled binaries`. Kdenlive v1.0.45 still warned about six (`kioworker`, `kioexec`, `gio-launch-desktop`, `dconf-service`, libv4l's `ov511-decomp`/`ov518-decomp`); started without the wrapper, `kioworker` failed with "libKF6KIOCore.so.6: cannot open shared object file". Programs found only by scanning a directory, such as GIMP's plug-ins, are named nowhere and still need `wrap_bins:`. `gdk-pixbuf-query-loaders` (run at build time) and `gst-ptp-helper` are left alone.
 * **KDE helpers (v1.0.60):** KDE Frameworks look for their helper programs in the compiled-in `/usr/lib/<triplet>/libexec/kf6`, the host's. Checked one by one in a trixie container without KDE (resolute Kate, trixie and forky Okular): KIO finds `kioworker` next to the bundled `libKF6KIOCore` first, so remote files (`kate http://...`) open with the bundled worker; Okular's Share menu runs its Purpose plugins inside the app; KCrash's `drkonqi` crash dialog and `kconf_update` are optional. Only `kioexec` (opening a remote file in an app that takes local files only) was the host's: KIO looks for it in the app's own directory first, so when `kioexec` is bundled the build links it into `usr/bin` and next to the bundled loader (the directories that get a Qt6 `qt.conf`), logged as `KIO: linked ...`. `kioexec` and `kioworker` are wrapped as named helpers under `bundle_libc`.
 * **Bundled MLT, frei0r and LADSPA (v1.0.35):** When the AppDir has `usr/lib/<triplet>/mlt-7`, AppRun sets `MLT_REPOSITORY`, `MLT_DATA`, `MLT_PROFILES_PATH` and `MLT_PRESETS_PATH`; with bundled frei0r or LADSPA plugins (`usr/lib/frei0r-1`, `usr/lib/ladspa`), `FREI0R_PATH` and `LADSPA_PATH`. All modes; a recipe's `env:` value wins.
-* **Qt6 `qt.conf` (v1.0.59, idea from sharun's `lib4bin`):** Qt reads `qt.conf` from its executable's directory, and without one uses the install paths compiled into libQt6Core, all in the host's `/usr`. Under `bundle_libc` Qt's executable is the bundled `ld-linux` (`/proc/self/exe` follows the `lib64` symlink to `usr/lib/<triplet>/`), so when `libQt6Core.so.6` is bundled the build writes the same paths into `qt.conf` in `usr/bin` (native AppDirs, `loader_in_bin`) and next to every bundled loader. Each key points into the AppDir when the bundle has that directory and otherwise keeps the host path: `LibraryExecutables` and `Data` find a bundled `QtWebEngineProcess` and its resources, `Translations` points into the bundle only when it has Qt's own `qtbase_*.qm` catalogues. `Plugins` and `QmlImports` keep the host's directories as a fallback (input-method plugins such as fcitx5's); the bundled ones come first through `QT_PLUGIN_PATH` and `QML_IMPORT_PATH`, which AppRun now sets whenever `usr/lib/<triplet>/qt6/plugins` or `qt6/qml` is bundled, plus `QTWEBENGINE_LOCALES_PATH` for bundled QtWebEngine locales. Qt 6 prefers a plugin built for its exact version whatever the search order, and skips platform plugins built for another minor version. A recipe's `env:` values win, so recipes that set these by hand build as before; checked in trixie Docker with resolute Kate, forky GhostWriter (WebEngine preview) and native Qpwgraph without their Qt `env:` lines.
-* **Plugin and data directories (v1.0.59, from sharun's table of variables):** libraries that find their modules through a variable, and otherwise through a compiled-in `/usr` path (the host's), get it whenever the AppDir has the directory: `GEGL_PATH` (`usr/lib/<triplet>/gegl-0.*`), `BABL_PATH` (`babl-0.*`), `TCL_LIBRARY`/`TK_LIBRARY` (`usr/share/tcltk/tcl*`, `tk*`), `LIBDECOR_PLUGIN_DIR`, `IMLIB2_LOADER_PATH`/`IMLIB2_FILTER_PATH`, `FOLKS_BACKEND_PATH`, and `MAGIC` (the bundled `magic.mgc`, only with a bundled libmagic). All modes; a recipe's `env:` value wins. The GIMP recipe no longer sets `GEGL_PATH`/`BABL_PATH`.
+* **Qt6 `qt.conf` (v1.0.59, idea from sharun's `lib4bin`):** Qt reads `qt.conf` from its executable's directory, and without one uses the install paths compiled into libQt6Core, all in the host's `/usr`. Under `bundle_libc` Qt's executable is the bundled `ld-linux` (`/proc/self/exe` follows the `lib64` symlink to `usr/lib/<triplet>/`), so when `libQt6Core.so.6` is bundled the build writes the same paths into `qt.conf` in `usr/bin` (native AppDirs, `loader_in_bin`) and next to every bundled loader, and since v1.0.61 next to every program that links Qt6: a native AppDir starts those directly (`usr/lib/qt6/libexec/QtWebEngineProcess`, Sigil's `usr/lib/<triplet>/sigil/sigil`), and the native trixie GhostWriter's WebEngine process found no resources without it. Each key points into the AppDir when the bundle has that directory and otherwise keeps the host path: `LibraryExecutables` and `Data` find a bundled `QtWebEngineProcess` and its resources, `Translations` points into the bundle only when it has Qt's own `qtbase_*.qm` catalogues. `Plugins` and `QmlImports` keep the host's directories as a fallback (input-method plugins such as fcitx5's); the bundled ones come first through `QT_PLUGIN_PATH` and `QML_IMPORT_PATH`, which AppRun now sets whenever `usr/lib/<triplet>/qt6/plugins` or `qt6/qml` is bundled, plus `QTWEBENGINE_LOCALES_PATH` for bundled QtWebEngine locales. Qt 6 prefers a plugin built for its exact version whatever the search order, and skips platform plugins built for another minor version. A recipe's `env:` values win, so recipes that set these by hand build as before; checked in trixie Docker with resolute Kate, forky GhostWriter (WebEngine preview) and native Qpwgraph without their Qt `env:` lines.
+* **Plugin and data directories (v1.0.59, from sharun's table of variables):** libraries that find their modules through a variable, and otherwise through a compiled-in `/usr` path (the host's), get it whenever the AppDir has the directory: `GEGL_PATH` (`usr/lib/<triplet>/gegl-0.*`), `BABL_PATH` (`babl-0.*`), `TCL_LIBRARY`/`TK_LIBRARY` (`usr/share/tcltk/tcl*`, `tk*`), `LIBDECOR_PLUGIN_DIR`, `IMLIB2_LOADER_PATH`/`IMLIB2_FILTER_PATH`, `FOLKS_BACKEND_PATH`, `MAGIC` (the bundled `magic.mgc`, only with a bundled libmagic), and since v1.0.61 `pandoc_datadir` (`usr/share/pandoc`: Debian's pandoc reads its templates and data files from the compiled-in `/usr/share/pandoc`, so without it GhostWriter's Pandoc preview failed with "Could not find data file" on hosts without `pandoc-data`). All modes; a recipe's `env:` value wins. The GIMP recipe no longer sets `GEGL_PATH`/`BABL_PATH`.
 * **`glycin` `bwrap` Shim (`bundle_libc: true`):** When `usr/libexec/glycin-loaders/` is present (modern GTK 3/4 / `gdk-pixbuf`), installs a `/bin/sh` shim at `usr/bin/bwrap` that launches the bundled glycin loader directly through the bundled `ld-linux`.
 * **Bundled GStreamer (`bundle_libc: true`):** When `usr/lib/<triplet>/gstreamer-1.0/` holds plugins, AppRun sets `GST_PLUGIN_SYSTEM_PATH_1_0` (bundled plugins only), `GST_PLUGIN_SCANNER_1_0` (bundled scanner) and `GST_REGISTRY_1_0` (`/tmp/<app>-gst-registry.bin`, so the host's `~/.cache/gstreamer-1.0` registry is never touched). `gst-plugin-scanner` is wrapped like a `wrap_bins:` entry, because GStreamer starts it as a separate program that would otherwise load the host's older libgstreamer (`undefined symbol: gst_state_get_name` with Ubuntu 26.04's GStreamer 1.28 on trixie's 1.26). Any `GST_*` value set in the recipe's `env:` wins.
 * **`python3` `--argv0` Shim (`bundle_libc: true`):** Renames the bundled `usr/bin/python3.<minor>` to `usr/bin/python3.bin` and wraps `usr/bin/python3` with `$LOADER --library-path "$LIB_PATH" --argv0 "$HERE/usr/bin/python3"` so `sys.executable` and `multiprocessing.spawn` work inside the AppImage.
@@ -477,13 +478,10 @@ script:
 ```
 
 ### B. Debian Forky Qt6 + QtWebEngine App (`GhostWriter.yml`)
-No `script:` block required. `pydeb2ai` wraps `QtWebEngineProcess`, and since v1.0.59 its Qt6 `qt.conf` and AppRun defaults find the plugins, the WebEngine process, its resources and locales, so `env:` only sets Perl's path (`forky_on_trixy/GhostWriter.yml`; the other GhostWriter recipes still carry the older `QT_PLUGIN_PATH`/`QTWEBENGINE_*` lines, which keep working):
+No `script:` block required. `pydeb2ai` wraps `QtWebEngineProcess`, and since v1.0.59 its Qt6 `qt.conf` and AppRun defaults find the plugins, the WebEngine process, its resources and locales, so it needs no `env:` (since v1.0.61; the recipes also leave out the Perl `libtext-multimarkdown-perl`, which fails on GhostWriter's `--smart`):
 ```yaml
 app: ghostwriter
 bundle_libc: true
-
-env:
-  PERLLIB: "$HERE/usr/share/perl5:$HERE/usr/lib/perl5:${PERLLIB:-}"
 
 ingredients:
   dist: forky
@@ -492,7 +490,6 @@ ingredients:
     - qt6-svg-plugins
     - elementary-xfce-icon-theme
     - pandoc
-    - libtext-multimarkdown-perl
     - cmark
     - libre2-11
   exclude:
@@ -675,6 +672,7 @@ All tests use Python's built-in `unittest` module and verify:
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * `--draft` leaving the host's `zoneinfo` paths out of `binpatch_files:`, and the plain-draft darktable recipe (v1.0.54, `tests/test_drafter.py`, `tests/test_recipe.py`)
 * The Qt6 `qt.conf` in `usr/bin` and next to the real loader (not the `lib64` symlink), its keys pointing into the bundle only for bundled directories, the Qt6 and plugin/data-dir AppRun defaults (`MAGIC` only with a bundled libmagic), the Qt5 `qt.conf` unchanged, and the compiled-in `/usr` path report with its `env:` coverage and host split (v1.0.59, `tests/test_v1059.py`)
+* `bundle_libc` AppRun dropping the host's `LD_PRELOAD` unless `PYDEB2AI_KEEP_LD_PRELOAD=1` (a recipe's `LD_PRELOAD` still applies, the host's value is saved for host programs), the debug log listing the sorted environment, and no verified recipe repeating the Qt6 paths the build sets while Qt5 and Zoom's own Qt paths stay (v1.0.61, `tests/test_v1061.py`)
 * The bundled `kioexec` linked into `usr/bin` and the loader directory, never over an existing file; UTF-16 strings in the compiled-in path report and the named-helper search; the KDE Frameworks `libexec` line left out (v1.0.60, `tests/test_v1060.py`)
 * The smoke test counts the libraries that host plugins and modules need (fcitx5's and ibus's GTK input-method modules) as expected, while the modules stay on their INFO line and host glibc under `bundle_libc` stays a problem (v1.0.58, `tests/test_v1058.py`)
 * Exclude-list sections: parsing (headers, comments, entries before a header), `read_list_file` skipping headers, built-in defaults for a missing section, every shipped entry in exactly one section, the rule sections matching the defaults, and the glibc/host-only sets the code uses (v1.0.57, `tests/test_v1057.py`)

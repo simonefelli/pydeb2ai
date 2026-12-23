@@ -628,6 +628,23 @@ def _sh_chdir_usr(var_ref: str = "$HERE") -> str:
     )
 
 
+# v1.0.61 (idea from sharun, which drops it unless SHARUN_ALLOW_LD_PRELOAD=1): under
+# bundle_libc the host's LD_PRELOAD libraries (gtk3-nocsd, gamemode, MangoHud, a Steam
+# overlay, ...) would be loaded into the app by the BUNDLED loader. They were built
+# for the host's glibc and its GTK/Qt, but resolve every dependency through the
+# bundle's search path, so a host library can crash or refuse to load in the app. The
+# variable is dropped after the host's value was saved, so host programs the app opens
+# get it back (`host-run`, xdg-open). `PYDEB2AI_KEEP_LD_PRELOAD=1` keeps it; a recipe
+# that needs a preload sets LD_PRELOAD in `env:` (exported after this).
+_SH_DROP_HOST_LD_PRELOAD = (
+    '# The host\'s LD_PRELOAD libraries were built for the host\'s glibc, not the bundled one;\n'
+    '# PYDEB2AI_KEEP_LD_PRELOAD=1 keeps them.\n'
+    'if [ -n "${LD_PRELOAD:-}" ] && [ "${PYDEB2AI_KEEP_LD_PRELOAD:-}" != "1" ]; then\n'
+    '  unset LD_PRELOAD\n'
+    'fi\n'
+)
+
+
 def render_libc_apprun(
     env: Optional[Dict[str, str]] = None,
     extra_lib_dirs: Optional[Sequence[str]] = None,
@@ -663,6 +680,8 @@ def render_libc_apprun(
         'HERE="$(dirname "$(readlink -f "$0")")"\n'
         'export APPDIR="$HERE"\n'
         + save_env +
+        '\n'
+        + _SH_DROP_HOST_LD_PRELOAD +
         '\n'
         '# Locate bundled dynamic linker (x86_64, aarch64, i386, etc.)\n'
         + _SH_FIND_LOADER +
@@ -761,6 +780,10 @@ def render_libc_apprun(
         '    echo "SCRIPT_INTERP=$SCRIPT_INTERP $SCRIPT_ARGS"\n'
         '    echo "BIN_ARGS=$BIN_ARGS"\n'
         '    echo "ARGS=$*"\n'
+        # v1.0.61 (sharun's SHARUN_PRINTENV): the whole environment the app starts with,
+        # sorted, after AppRun's changes; the log is a local file the user asked for.
+        '    echo "--- environment ---"\n'
+        '    env | LC_ALL=C sort\n'
         '    echo "=========================================================="\n'
         '  } >> "$APPIMAGE_DEBUG_LOG" 2>&1\n'
         '  if [ -n "$SCRIPT_INTERP_ELF" ]; then\n'
