@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.52`  
+**Version:** `1.0.53`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.52.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.53.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -96,7 +96,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.52` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.53` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -256,7 +256,7 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
 When packaging an app from Debian Testing (`forky`, glibc 2.43) to run on Debian Stable (`trixie`, glibc 2.41), standard AppImages fail with `GLIBC_2.42 not found`.
 
 Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
-* Unblocks `libc6` and `libc-bin` from `excludedeblist`, and keeps `ld-linux*`, `libc.so.*`, `libm.so.*`, `libdl.so.*`, `libpthread.so.*`, `librt.so.*`, `libresolv.so.*`, `libnss_*.so.*`, and `libutil.so.*` during library pruning.
+* Unblocks `libc6` and `libc-bin` from `excludedeblist`, and keeps every glibc library during library pruning: `ld-linux*`, `libc.so.*`, `libm.so.*`, `libdl.so.*`, `libpthread.so.*`, `librt.so.*`, `libresolv.so.*`, `libnss_*.so.*`, `libutil.so.*`, and since v1.0.53 also `libmvec.so.*`, `libanl.so.*`, `libBrokenLocale.so.*`, `libthread_db.so.*` and `libc_malloc_debug.so.*` (parts of two glibc releases must not be mixed).
 * Generates a loader-aware POSIX `/bin/sh` `AppRun` that locates the bundled `ld-linux*.so.*` and executes the target binary via:
   ```sh
   exec "$LOADER" --library-path "$LIB_PATH" "$TARGET_BIN" $BIN_ARGS "$@"
@@ -311,7 +311,8 @@ pydeb2ai builds on the machine the AppImage will run on, so it no longer has to 
 
 1. **Packages (APT phase).** For every resolved package, each `Pre-Depends`/`Depends` relation on a package left to the host by `data/excludedeblist` is compared with the host's installed version from `/var/lib/dpkg/status` (or anything installed that `Provides` it). Debian's shlibs and symbols files raise these minimum versions exactly when a package uses newer symbols, so a too-old host package means missing symbols. A library package (`lib*`, `zlib1g`) the host has too old, or not at all, is resolved and bundled, with its own dependencies:
    `Host check: bundling libgpg-error0 (libgpgme45 needs libgpg-error0 (>= 1.50), host has 1.47-3build2.1)`.
-   * `=` pins and upper bounds (`<<`, `<=`) are skipped: they tie packages of one source together (`libcairo-gobject2` needs `libcairo2 (= 1.18.4-1)`), not to a minimum ABI.
+   * Split source families (v1.0.53): the libraries of one source package share private ABI and are released together. When a bundled package pins an excluded one exactly (`libpangoxft-1.0-0` needs `libpango-1.0-0 (= 1.57.0-1)`) and the host's copy is another upstream release (or missing), the pinned package is bundled too. Once the check has bundled a package, the excluded packages of the same source that bundled packages depend on follow it on the same condition (`libpangoft2-1.0-0` after `libpango-1.0-0`). Another Debian revision of the same upstream version is accepted (`libcairo2` 1.18.4-1 on the host, 1.18.4-3 bundled). Packages that were never excluded do not start a family: a bundled `libxcb-render0` does not pull in `libxcb1`.
+   * Other `=` pins and upper bounds (`<<`, `<=`) are skipped: they tie packages of one source together, not to a minimum ABI.
    * Graphics drivers (Mesa, `libgl1`, `libegl1`, `libgbm1`, `libdrm2`, ...) and, without `bundle_libc`, `libc6` are never bundled: installed but too old ones are a WARNING (`update the host, or use bundle_libc: true`), missing ones (a headless host's Mesa) go on the INFO line below.
    * Non-library packages (`fontconfig-config`, `dpkg`, `dictionaries-common`) are listed on one INFO line and left alone, as are library packages the recipe's `exclude:` names.
    * The recipe's own `exclude:` and `pretend:` entries are never overridden.
@@ -391,6 +392,15 @@ You can override this in two ways:
 
 * **`excludedeblist` keeps builds fast and dependency trees lean.** Skipping a base `.deb` during APT resolution prevents downloading it *and* stops its entire transitive dependency chain from being pulled into the AppDir.
 * **`excludelist` acts as the final safety net.** Even with `excludedeblist`, a host-sensitive `.so` can still land in the AppDir — for example, inside a multi-library `.deb` the app genuinely needs, inside a third-party/proprietary `.deb` (such as `zoom_amd64.deb`), or via a package whose Debian name changed across releases (e.g. `t64` transitions) while its `.so` SONAME stayed the same. `excludelist` strips those by filename right before `appimagetool` runs.
+
+### Editing the Lists
+
+Both files are plain text: one name per line, and `#` starts a comment, on its own line or after an entry. `data/excludedeblist` matches package names exactly, so a line naming a package by an old name (`libasound2` instead of `libasound2t64` after the t64 transition) blocks nothing: check new names against the current suites. v1.0.53 reviewed both lists against trixie, forky and resolute:
+
+* **Removed** names no current suite has (`gksu`, `kde-runtime`, `libpango1.0-0`, the old Mesa names, `mime-support`), `libcidn.so.1` (gone from glibc) and the second `libgpg-error.so.0` line.
+* **Renamed** `libgcc1` -> `libgcc-s1`, `libasound2` -> `libasound2t64`, `mime-support` -> `media-types` (their libraries were already pruned; now the packages are not downloaded either).
+* **Added** what `--draft` used to write into every recipe's `exclude:`: the GPU driver stack (`mesa-libgallium`, `libegl-mesa0`, `libglx-mesa0`, the glvnd libraries `libegl1`, `libglx0`, `libgles2`, `libopengl0`, `libglvnd0`, `mesa-vulkan-drivers`), the GnuPG tools, `procps`, plus `libpam-systemd` and `libc-bin`; and the libraries `libGLESv2.so.2`, `libGLESv1_CM.so.1` (glvnd dispatchers, host-only like `libGLX.so.0`) and `libc_malloc_debug.so.0`. `--draft` no longer repeats excludes the list already makes; the old recipe lines stay harmless.
+* **Bundled on purpose** (not listed): GTK 3/2, ATK, gdk-pixbuf, CUPS. pkg2appimage listed them under pre-t64 names that stopped matching, and every verified GTK recipe bundles them.
 
 ### Pairing `include_debs:` and `include_libs:`
 
@@ -631,5 +641,6 @@ All tests use Python's built-in `unittest` module and verify:
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * Every module, class and function under `src/pydeb2ai/` has a docstring, so the commented source stays documented (v1.0.51, `tests/test_v1051.py`)
+* The exclude lists have no duplicate or malformed entries and none of the package names that no longer exist in trixie, forky or resolute; the GLES dispatchers are host-only; `bundle_libc` keeps every glibc library; split source families (exact pins, siblings of packages the check bundled) and the upstream-version comparison (v1.0.53, `tests/test_v1053.py`)
 * Host programs the app opens get the host's environment back: the AppRun save snippet in every generated mode, `host-run`, the `xdg-open` and `gio-launch-desktop` helpers run against a small AppDir, `PYDEB2AI_KEEP_ENV`, a second AppRun keeping the first saved values, the `restore_host_env:` key; pinned tool downloads with SHA256 checks of cached and downloaded files (v1.0.52, `tests/test_v1052.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

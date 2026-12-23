@@ -44,7 +44,7 @@ DPKG_STATUS = Path("/var/lib/dpkg/status")
 # Packages the host must provide even when too old: graphics drivers and their loaders.
 _HOST_ONLY_DEB_RE = re.compile(
     r"^(?:libgl1(?:-.*)?|libegl1(?:-.*)?|libegl-.*|libgles.*|libglx.*|libgbm1|libdrm2|libdrm-.*|"
-    r"libglapi.*|libwayland-egl1(?:-.*)?|mesa-.*|libvulkan1|libglu1-mesa)$"
+    r"libglapi.*|libglvnd0|libopengl0|libwayland-egl1(?:-.*)?|mesa-.*|libvulkan1|libglu1-mesa)$"
 )
 # glibc packages: only bundled when the recipe asks for bundle_libc (then they are never
 # excluded at all), so the check never adds them by itself.
@@ -53,6 +53,7 @@ _LIBC_DEBS = ("libc6", "libc6-dev", "libc-bin")
 # Libraries the host must provide even when too old (drivers, daemon clients).
 HOST_ONLY_SONAMES = frozenset({
     "libGL.so.1", "libEGL.so.1", "libGLdispatch.so.0", "libGLX.so.0", "libOpenGL.so.0",
+    "libGLESv2.so.2", "libGLESv1_CM.so.1",
     "libdrm.so.2", "libglapi.so.0", "libgbm.so.1", "libjack.so.0", "libpipewire-0.3.so.0",
 })
 
@@ -194,6 +195,44 @@ def _auto_keepable(pkg: str, bundle_libc: bool) -> bool:
     return pkg.startswith("lib") or pkg == "zlib1g"
 
 
+def upstream_version(version: str) -> str:
+    """`1:1.18.4-3ubuntu1` -> `1.18.4`: the Debian version without epoch and revision."""
+    v = version.split(":", 1)[1] if ":" in version else version
+    return v.rsplit("-", 1)[0] if "-" in v else v
+
+
+def _split_family(
+    host_side: Sequence["Relation"], resolver, host: "HostPackages",
+    list_excluded: Set[str], bundle_libc: bool, kept_sources: Dict[str, str],
+) -> Optional[Tuple[str, str]]:
+    """An excluded package that must follow its bundled siblings, as (package, why), or None.
+
+    Only packages `data/excludedeblist` excludes and the check may bundle count, and only
+    when the host has none or another upstream release than the index. Two cases:
+    an exact pin (`libpangoxft-1.0-0` -> `libpango-1.0-0 (= 1.57.0-1)`), and a package
+    from the same source as one the check already bundled (`libpangocairo-1.0-0` once
+    `libpango-1.0-0` is bundled). Packages that were never excluded do not start a
+    family: bundled libxcb-render0 does not pull in libxcb1, libatomic1 not libstdc++6.
+    """
+    index = getattr(resolver, "index", None)
+    for n, o, v in host_side:
+        if n not in list_excluded or not _auto_keepable(n, bundle_libc):
+            continue
+        have = host.versions.get(n)
+        if o == "=":
+            if have is None or upstream_version(have) != upstream_version(v):
+                return n, f"an exact pin (= {v})"
+            continue
+        if index is None or not kept_sources:
+            continue
+        cand, _virtual = index.select_best(n)
+        if cand is None or not cand.source or cand.source not in kept_sources:
+            continue
+        if have is None or upstream_version(have) != upstream_version(cand.version):
+            return n, f"{kept_sources[cand.source]} from the same source is bundled"
+    return None
+
+
 @dataclass
 class PackageCheck:
     """What the APT-phase check found."""
@@ -229,6 +268,8 @@ def check_host_packages(
     # Packages whose relations were already examined. Keeping a package pulls in its own
     # dependencies, so the loop below repeats until a pass bundles nothing new.
     checked: Set[str] = set()
+    pins_seen: Set[Tuple[str, str]] = set()  # pins counted once across passes
+    kept_sources: Dict[str, str] = {}  # source package -> first package of it the check bundled
     while True:
         wanted: Dict[str, str] = {}
         for name, entry in list(resolver.entries.items()):
@@ -244,10 +285,25 @@ def check_host_packages(
                 host_side = [(n, o, v) for n, o, v in group if n in resolver.excluded]
                 if not host_side:
                     continue  # unresolved, already reported by the resolver
-                # Exact pins and upper bounds tie packages of one source together (e.g.
-                # libcairo2 = version); they say nothing about a minimum ABI, so they are
-                # skipped.
+                # One source package's libraries share private ABI and are released
+                # together (libpangoxft-1.0-0 -> libpango-1.0-0 (= 1.57.0-1)). When an exact
+                # pin, or a sibling the check already bundled, would split such a family
+                # across two upstream releases, bundle the excluded member too (v1.0.53).
+                # Another Debian revision of the same upstream version is accepted (cairo
+                # 1.18.4-1 on the host, 1.18.4-3 bundled).
+                family = _split_family(host_side, resolver, host, list_excluded, bundle_libc,
+                                       kept_sources)
+                if family is not None:
+                    n, why = family
+                    wanted.setdefault(n, f"{name} needs {n}, {host.describe(n)}; {why}")
+                    continue
+                # Otherwise exact pins and upper bounds tie packages of one source together
+                # (e.g. libcairo2 = version); they say nothing about a minimum ABI, so they
+                # are skipped.
                 if all(o in ("=", "<<", "<=") for _n, o, _v in host_side):
+                    if (name, str(host_side)) in pins_seen:
+                        continue  # already counted in an earlier pass
+                    pins_seen.add((name, str(host_side)))
                     result.pins_skipped += 1
                     log.debug("Host check: skipping %s's pin %s", name,
                               " | ".join(f"{n} ({o} {v})" for n, o, v in host_side))
@@ -270,14 +326,19 @@ def check_host_packages(
                     result.host_too_old.setdefault(n, reason)
                 else:
                     result.non_library.setdefault(n, reason)
+        wanted = {pkg: reason for pkg, reason in wanted.items() if pkg not in result.kept}
         if not wanted:
             break
         for pkg, reason in wanted.items():
-            if pkg in result.kept:
-                continue
             result.kept[pkg] = reason
             log.info("Host check: bundling %s (%s)", pkg, reason)
             resolver.keep_excluded(pkg)
+            entry = resolver.entries.get(pkg)
+            if entry is not None and entry.source:
+                kept_sources.setdefault(entry.source, pkg)
+        # A package bundled now can make a family split that packages checked earlier
+        # already depended on (gtk3 -> libpangocairo once libpango is bundled): check all again.
+        checked.clear()
 
     # include_debs entries the bundle would not need on this host.
     for pkg in include_debs:
