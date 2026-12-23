@@ -3,8 +3,7 @@
 app: qpwgraph
 prune_docs: true
 
-env:
-  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"
+# v1.0.61: no Qt6 plugin/QML/QtWebEngine paths; the build writes qt.conf and sets them (v1.0.59).
 
 ingredients:
   dist: forky

@@ -275,8 +275,19 @@ def qt6_conf_text(appdir: Path, conf_dir: Path, triplet: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _qt6_programs(appdir: Path) -> List[Path]:
+    """Dynamically linked programs (ELF with PT_INTERP) in the AppDir that link a Qt6 library."""
+    from .report import iter_elf_files  # report imports nothing from appdir; local keeps load order light
+    out: List[Path] = []
+    for path, info in iter_elf_files(appdir):
+        if info.has_interp and any(n.startswith("libQt6") and n.endswith(".so.6") for n in info.needed):
+            out.append(path)
+    return out
+
+
 def qt6_conf_dirs(appdir: Path) -> List[Path]:
-    """Directories that get a Qt6 `qt.conf`: usr/bin and the directory of every bundled loader.
+    """Directories that get a Qt6 `qt.conf`: usr/bin, every directory holding a Qt6
+    program, and the directory of every bundled loader.
 
     Under bundle_libc the running executable is the bundled ld-linux, so Qt reads
     `qt.conf` from the directory the kernel resolved it to (/proc/self/exe follows
@@ -284,6 +295,13 @@ def qt6_conf_dirs(appdir: Path) -> List[Path]:
     or in a native AppDir that directory is usr/bin.
     """
     dirs: List[Path] = [appdir / "usr/bin"]
+    # v1.0.61: and every directory holding a Qt6 program. A native AppDir starts each
+    # program directly, so Qt reads qt.conf from that program's own directory: Sigil
+    # runs usr/lib/<triplet>/sigil/sigil, and QtWebEngineProcess in usr/lib/qt6/libexec
+    # otherwise looked for its resources in the host's /usr/share/qt6.
+    for exe in _qt6_programs(appdir):
+        if exe.parent not in dirs:
+            dirs.append(exe.parent)
     for p in sorted(appdir.rglob("ld-linux*.so.[0-9]")):
         if len(p.relative_to(appdir).parts) > 4 or not (p.is_file() or p.is_symlink()):
             continue
@@ -309,7 +327,8 @@ def configure_qt_conf(appdir: Path) -> None:
     at the bundled `usr/lib/<triplet>/qt5` tree (unchanged since v1.0.0). Qt6 (v1.0.59,
     idea from sharun's lib4bin): the full set of paths (see `qt6_conf_text`) in usr/bin
     and next to every bundled loader, because under bundle_libc Qt sees the loader as
-    its executable. A bundled Qt6 wins over a Qt5 tree for usr/bin/qt.conf.
+    its executable, and (v1.0.61) next to every Qt6 program, which a native AppDir
+    starts directly. A bundled Qt6 wins over a Qt5 tree for usr/bin/qt.conf.
     """
     triplet = _qt6_triplet(appdir)
     if triplet is not None:

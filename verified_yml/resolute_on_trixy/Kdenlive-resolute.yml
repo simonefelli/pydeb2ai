@@ -17,11 +17,8 @@ prune_docs: true
 # (auto_wrap_bins), and AppRun sets MLT_*, FREI0R_PATH and LADSPA_PATH for the bundled
 # MLT, frei0r and LADSPA plugins, so the recipe no longer lists them.
 
+# v1.0.61: no Qt6 plugin/QML/QtWebEngine paths; the build writes qt.conf and sets them (v1.0.59).
 env:
-  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/plugins"
-  # Qt looks for QML modules next to /proc/self/exe (the bundled ld-linux) or in /usr;
-  # without this the splash and welcome screens fail ("plugin qtquickcontrols2plugin not found").
-  QML_IMPORT_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt6/qml"
   # KDE platform theme (plasma-integration): recolours Breeze icons for the colour scheme.
   # Without it the dark scheme Kdenlive picks on first run shows dark toolbar icons on a
   # dark background (New, Open, Save, Paste looked blank).
