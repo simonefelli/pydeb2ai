@@ -188,6 +188,17 @@ class TestSchemaCompilerMissing(unittest.TestCase):
             self.assertIn("libglib2.0-bin", cm.output[0])
 
 
+class TestVlcRecipesBundleLibv4l(unittest.TestCase):
+    """v1.0.55: the smoke test saw VLC load libv4l2 from the host; both VLC recipes bundle it."""
+
+    def test_vlc_recipes(self):
+        from pydeb2ai.recipe import load_recipe_file
+        root = Path(__file__).resolve().parent.parent / "verified_yml"
+        for suite in ("trixy_on_trixy", "forky_on_forky"):
+            r = load_recipe_file(root / suite / "Vlc.yml")
+            self.assertIn("libv4l-0t64", r.ingredients.packages, suite)
+
+
 def _host_arch() -> str:
     """The architecture name the CLI uses for this machine."""
     from pydeb2ai.cli import _detect_system_arch
