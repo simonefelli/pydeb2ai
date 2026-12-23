@@ -4,7 +4,7 @@
 
 > **Attribution & Origin:** `pydeb2ai` is derived from [`AppImageCommunity/pkg2appimage`](https://github.com/AppImageCommunity/pkg2appimage) (originally authored by Simon Peter and AppImageCommunity contributors). It is a ground-up Python rewrite maintaining backwards compatibility with existing `pkg2appimage` YAML recipes while replacing fragile shell/sed/awk pipelines with validated YAML parsing, an in-memory Debian APT resolver, and an automated `unittest` suite.
 
-For the full user guide, recipe reference, and troubleshooting walkthroughs, see **[`manual.md`](manual.md)** and the commented template in **[`examples/example.yml`](examples/example.yml)**.
+For the full user guide, recipe reference, and troubleshooting walkthroughs, see **[`manual.md`](manual.md)** and the commented template in **[`examples/example.yml`](examples/example.yml)**. New to AppImages? **[`appimage-basics.md`](appimage-basics.md)** explains the core concepts (self-mounting images, FUSE, ELF, the libc question, the loader trick and its shims, GTK, Qt and Python bundling) without assuming deep Linux knowledge.
 
 ---
 
@@ -125,6 +125,7 @@ pydeb2ai/
 ├── examples/
 │   └── example.yml          # Commented reference recipe template
 ├── manual.md                # Comprehensive user & recipe authoring manual
+├── appimage-basics.md       # Beginner guide to AppImage concepts (FUSE, ELF, glibc, GTK/Qt/Python)
 ├── ai_log.md                # Current architecture overview & release-by-release change log
 ├── LICENSE                  # MIT License
 └── README.md
