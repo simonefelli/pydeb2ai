@@ -25,6 +25,8 @@
 
 ## 1. Overview & How `pydeb2ai` Works
 
+> New to AppImages, shared libraries or glibc? Read [`appimage-basics.md`](appimage-basics.md) first: it explains the concepts this manual assumes.
+
 `pydeb2ai` converts Debian `.deb` packages—downloaded from APT repositories, fetched from GitHub releases, or supplied locally—into self-contained **Type 2 AppImages**.
 
 It replaces legacy shell-script pipelines with a modular Python 3 engine while keeping generated AppImages 100% independent of host Python (all generated `AppRun` scripts and runtime shims are pure POSIX `/bin/sh`).
