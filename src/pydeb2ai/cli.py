@@ -59,6 +59,7 @@ from .appdir import (
     copy_hicolor_icons,
     LIBC_LIBS,
     delete_blacklisted,
+    desktop_icon_report,
     ensure_diricon,
     extract_deb,
     flatten_aux_lib_dirs,
@@ -81,6 +82,7 @@ from .appdir import (
     qt6_env_defaults,
     relocate_webkitgtk,
     normalize_and_validate_desktop,
+    set_startup_wm_class,
     normalize_permissions,
     prune_doc_dirs,
     run_recipe_script,
@@ -687,6 +689,10 @@ def run_build(args: argparse.Namespace) -> int:
         # From here on the AppDir layout is final: build caches, then install the ld-linux shims
         # for every program that would otherwise start on the host's glibc.
         desktop = normalize_and_validate_desktop(appdir)
+        # Window and icon matching (v1.0.63): the recipe's StartupWMClass, which the smoke
+        # test suggests when the app's windows do not match the .desktop file.
+        if recipe.startup_wm_class:
+            set_startup_wm_class(desktop, recipe.startup_wm_class)
 
         compile_schemas_and_mime(appdir)
         generate_pixbuf_cache(appdir, bundle_libc=bundle_libc)
@@ -756,6 +762,8 @@ def run_build(args: argparse.Namespace) -> int:
 
         strip_desktop_icon_extensions(appdir)
         ensure_diricon(appdir, desktop)
+        for level, message in desktop_icon_report(appdir, desktop):
+            (log.warning if level == "warning" else log.info)("Desktop icon: %s", message)
 
         # `post_script:` runs immediately before packaging, after excludelist pruning.
         if recipe.post_script:

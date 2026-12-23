@@ -668,6 +668,7 @@ class TestAppDirV1026(unittest.TestCase):
                 return 0, "Success\n"
 
             with mock.patch("pydeb2ai.packager.ensure_appimagetool", return_value=Path("/bin/true")), \
+                 mock.patch("pydeb2ai.packager.ensure_runtime_file", return_value=Path("/bin/false")), \
                  mock.patch("pydeb2ai.packager._run_appimagetool", side_effect=fake_run):
                 moved = build_type2_appimage(
                     appdir=appdir, work_dir=work_dir, out_dir=tdp / "out", version="1.0",
@@ -844,6 +845,7 @@ class TestPackagerV1028(unittest.TestCase):
 
             out_file = tdp / "dist/Custom.AppImage"
             with mock.patch("pydeb2ai.packager.ensure_appimagetool", return_value=Path("/bin/true")), \
+                 mock.patch("pydeb2ai.packager.ensure_runtime_file", return_value=Path("/bin/false")), \
                  mock.patch("pydeb2ai.packager._run_appimagetool", side_effect=fake_run), \
                  mock.patch.dict("os.environ", {"NO_GLIBC_VERSION": "1"}):
                 moved = build_type2_appimage(
@@ -853,7 +855,7 @@ class TestPackagerV1028(unittest.TestCase):
                 )
             self.assertEqual(sorted(p.name for p in moved), ["Custom.AppImage", "Custom.AppImage.zsync"])
             self.assertEqual(out_file.read_bytes(), b"img")
-            self.assertEqual(seen["cmd"][1:3], ["-u", "zsync|https://example.invalid/latest.zsync"])
+            self.assertEqual(seen["cmd"][3:5], ["-u", "zsync|https://example.invalid/latest.zsync"])
             self.assertEqual(seen["env"]["VERSION"], "1.0")
 
     def test_tool_failure_logs_output_and_raises(self):
@@ -863,6 +865,7 @@ class TestPackagerV1028(unittest.TestCase):
             tdp = Path(td)
             appdir = self._appdir(tdp)
             with mock.patch("pydeb2ai.packager.ensure_appimagetool", return_value=Path("/bin/true")), \
+                 mock.patch("pydeb2ai.packager.ensure_runtime_file", return_value=Path("/bin/false")), \
                  mock.patch("pydeb2ai.packager._run_appimagetool", return_value=(2, "mksquashfs: disk full\n")), \
                  self.assertLogs("pydeb2ai.packager", level="ERROR") as cm:
                 with self.assertRaises(RuntimeError) as err:

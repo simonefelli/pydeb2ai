@@ -59,6 +59,7 @@ VALID_TOP_KEYS = {
     "host_check",
     "restore_host_env",
     "smoke_test",
+    "startup_wm_class",
     "ingredients",
     "env",
     "script",
@@ -550,6 +551,9 @@ class Recipe:
     restore_host_env: bool = True
     # Start the finished app under Xvfb for a few seconds and report problems (v1.0.55).
     smoke_test: bool = True
+    # StartupWMClass= written into the root .desktop file, so docks match the app's
+    # windows to it after integration renames the file (v1.0.63; the smoke test suggests it).
+    startup_wm_class: str = ""
     ingredients: Ingredients = field(default_factory=Ingredients)
     env: Dict[str, str] = field(default_factory=dict)
     script: List[str] = field(default_factory=list)
@@ -683,6 +687,7 @@ def load_recipe_text(
             _parse_bool(data.get("restore_host_env")) if "restore_host_env" in data else True
         ),
         smoke_test=_parse_bool(data.get("smoke_test")) if "smoke_test" in data else True,
+        startup_wm_class=str(data.get("startup_wm_class") or "").strip(),
         ingredients=ingredients,
         env=env,
         script=_as_script_lines(data.get("script")),

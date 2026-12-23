@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.0.62, 2026-12-23)
+## Current State (v1.0.63, 2026-12-23)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 82 verified recipes, 327 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 82 verified recipes, 344 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing, dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -20,9 +20,10 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 82 verified recipes, 327 `unitte
 * **`apprun.py`:** AppRun generators (bundle_libc loader-aware, legacy `union:`, native script, upstream binary), the bundled library search path and the shim template, private library dir detection, and the host-environment helpers (v1.0.52: AppRun saves the host's values, `usr/lib/pydeb2ai/host-run`, `gio-launch-desktop` and the `usr/bin/xdg-open` shim put them back for host programs). Since v1.0.61 the `bundle_libc` AppRun drops the host's `LD_PRELOAD` (`PYDEB2AI_KEEP_LD_PRELOAD=1` keeps it) and its `APPIMAGE_DEBUG_LOG` lists the environment.
 * **`report.py`:** read-only build reports: a small ELF reader (`PT_INTERP`, `DT_NEEDED`), libraries the host must provide, unwrapped helpers, Python modules the app imports but the bundle lacks, symlinks leaving the AppImage, bundled dirs that bundled files only know by their host `/usr` path (v1.0.59; UTF-16 strings too since v1.0.60), largest packages.
 * **`drafter.py`:** `--draft PKG`: target/host suite detection, toolkit heuristics, inspection of the app's own and same-source packages (hardcoded `/usr` paths, `dlopen()` names, helpers, QML and Python imports, `/proc/self/exe`, and since v1.0.62 Qt SQL driver names and programs run from the app's own directory), producing a recipe that is parsed by the real loader before it is written.
-* **`smoketest.py`:** the post-build smoke test (v1.0.55): starts `AppRun` on a private Xvfb display with a throw-away `HOME` and its own session bus, then reports an early quit, loader errors in the output, libraries left to the host that this machine lacks (v1.0.62) and libraries the app's processes mapped from the host (`/proc/<pid>/maps`) that neither the bundle nor the exclude lists account for.
+* **`smoketest.py`:** the post-build smoke test (v1.0.55): starts `AppRun` on a private Xvfb display with a throw-away `HOME` and its own session bus, then reports an early quit, loader errors in the output, libraries left to the host that this machine lacks (v1.0.62) and libraries the app's processes mapped from the host (`/proc/<pid>/maps`) that neither the bundle nor the exclude lists account for. Since v1.0.63 it also checks the windows on the display (none shown, `WM_CLASS` against `StartupWMClass=`/the desktop id) and saves a screenshot.
+* **`x11.py`:** (v1.0.63) a read-only X11 client over the display's Unix socket (set-up, `QueryTree`, `GetWindowAttributes`, `GetGeometry`, `InternAtom`, `GetProperty`, `GetImage`) and a `zlib` PNG writer, so the window check needs no `x11-utils`/`python3-xlib`.
 * **`packager.py`:** version detection, the `.glibcX.Y` label, `appimagetool` (SquashFS) or `uruntime` (DwarFS) packaging with a live progress bar, output placement.
-* **`tools.py`:** pinned releases and SHA256s of `appimagetool` (1.9.1), `uruntime` (v0.8.5) and the upstream `AppRun`, checked on download and on every cached use (v1.0.52).
+* **`tools.py`:** pinned releases and SHA256s of `appimagetool` (1.9.1), the AppImage type2 runtime (`20251108`, v1.0.63, passed as `--runtime-file`), `uruntime` (v0.8.5) and the upstream `AppRun`, checked on download and on every cached use (v1.0.52).
 * **`lists.py`:** reads the `[section]` headers of the exclude lists (v1.0.57) and gives the code its glibc and host-only sets, with built-in defaults for a list without sections.
 * **`data/excludedeblist`, `data/excludelist`:** packages and libraries left to the host, grouped in `[sections]` with `#` comments; reviewed against trixie, forky and resolute in v1.0.53. The `[glibc]`, `[graphics]` and `[audio]` sections carry the rules `apt.py`, `appdir.py` and `hostcheck.py` apply. `--draft`'s own Mesa and GnuPG tuples remain only as a fallback (the list filters them out).
 
@@ -40,7 +41,7 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 82 verified recipes, 327 `unitte
 ### Known caveats
 * `union: true` (legacy `libunionpreload.so`) does not intercept the `openat`-style calls of glibc 2.41 / GLib 2.84; prefer a direct AppRun with path relocation.
 * Host daemons and permissions (`ipp-usb`, SANE udev rules, `/dev/fuse`) stay the host's job; graphics drivers, JACK and PipeWire client libraries always come from the host.
-* APT index signatures (`InRelease`) are not verified; `.deb` files are checked against the index's SHA256 only. `appimagetool` still downloads the AppImage runtime from the moving "continuous" release.
+* APT index signatures (`InRelease`) are not verified; `.deb` files are checked against the index's SHA256 only.
 * KDE Frameworks helpers only looked up at the host path stay the host's (v1.0.60 check): `kconf_update`, `purposeprocess` (only for QML-packaged Purpose plugins; Okular's Share menu runs its plugins in-process), `kdesu`, KCrash's `drkonqi`.
 * Host programs that the app starts directly (KDE's KIO on Plasma, plain `fork`+`exec`) still inherit AppRun's environment; only `xdg-open` and GLib `.desktop` launches restore the host's (v1.0.52). Minimal native recipes using the upstream AppRun binary get no restore at all.
 * The host-library report guesses package names from sonames (`libjack.so.0` shows `libjack0`, Debian desktops usually have `libjack-jackd2-0`).
@@ -49,7 +50,7 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 82 verified recipes, 327 `unitte
 * Not rechecked since v1.0.46/v1.0.50 on a real trixie host (on hold by the user's choice): the trixie QGIS, Pdfbooklet, Weasis and Zoom recipes. Pdfbooklet, Weasis and Zoom need the user's local `.deb` files.
 
 ### Not started
-* From the Anylinux-AppImages study (2026-12-23): a `StartupWMClass=` check. (The smoke test was done in v1.0.55; the `/usr/share/locale` report became the v1.0.59 compiled-in path report.)
+* From the 2026-12-23 list after v1.0.62 (the user said yes to all): bundle manifest + `--outdated`, a shared `.deb` cache (v1.0.64); signed `InRelease` check, several recipes in one run, `--lint` (v1.0.65).
 
 ---
 
@@ -756,3 +757,12 @@ Shotcut from a plain `--draft` (the user's "ok start"), to test what changed sin
 * **Recipe:** `verified_yml/resolute_on_trixy/Shotcut-resolute.yml`, the v1.0.62 draft with header comments only.
 * **Checked in a `debian:trixie` container** (excludedeblist packages, `xvfb`, `dbus`, `libjack-jackd2-0`, normal user, `SDL_AUDIODRIVER=dummy` for playback without a sound server): the v1.0.62 draft built (252 MB, smoke test still running after 10 s); a test clip opened and played; Export wrote an MP4 through `melt-7`; Properties > Convert ran the bundled `ffmpeg` and wrote the file; `db.sqlite3` was created with no QSQLITE message. Without `libjack-jackd2-0` the new WARNING appears. Not checked: real audio, hardware encoding, Glaxnimate and Whisper (separate programs Shotcut looks for; not packaged or optional).
 * **Docs & Tests:** `README.md`, `manual.md` (draft, smoke test lines, Shotcut pattern, test list), this file. Added 10 tests (327 total) in `tests/test_v1062.py`; the recipe count test expects 82.
+
+## v1.0.63 (2026-12-23)
+First part of the list offered after v1.0.62 (the user: "ok add also window and icon matching in the list"): the smoke test's window check, window and icon matching, and the pinned AppImage runtime.
+* **Window check (`x11.py`, `smoketest.SmokeResult.windows`, `log_window_check`):** a small read-only X11 client (stdlib `socket`/`struct`) asks the test Xvfb twice a second for its viewable top-level windows, with size, title, `WM_CLASS` and `_NET_WM_ICON`. Xvfb runs without `-auth`, so a local client needs no cookie. A running app with no window is a WARNING; at the end the root window is read with `GetImage` and written as `<work_dir>/smoke-test-screenshot.png` (`zlib` PNG). If the display cannot be asked, one INFO line and the rest of the test goes on.
+* **Window and icon matching (`smoketest.window_match`, `read_desktop_keys`; recipe key `startup_wm_class:`, `appdir.set_startup_wm_class`):** docks match windows to launchers by `WM_CLASS` and `StartupWMClass=`, falling back to the `.desktop` file name, which AppImage integrators change. A match by `StartupWMClass=` is INFO, a match by file name only is INFO with the suggested `startup_wm_class:` line, no match is a WARNING with it. The suggestion is the class of the biggest window. The new key writes `StartupWMClass=` into `[Desktop Entry]` (replacing an old value, never in `[Desktop Action]` groups) right after desktop validation.
+* **Icon report (`appdir.desktop_icon_report`):** after `.DirIcon`: missing or absolute `Icon=` is a WARNING; no hicolor copy, or only bitmaps under 128 px without an SVG, is INFO.
+* **Pinned runtime (`tools.runtime_name`, `packager.ensure_runtime_file`):** `appimagetool` gets `--runtime-file` with type2-runtime `20251108` (SHA256-pinned, x86_64 and aarch64; the newest dated tag besides "continuous"). `PYDEB2AI_RUNTIME_FILE` picks another file.
+* **Checked in a `debian:trixie` container** (normal user, `xvfb`, `dbus`, the host libraries the builds list): Font Manager (trixie) showed its window after 1.0 s and matches `com.github.FontManager.FontManager.desktop` through its `StartupWMClass=font-manager`; qpwgraph (trixie) showed its window after 0.5 s with `WM_CLASS` `qpwgraph`, which matches neither its missing `StartupWMClass=` nor `org.rncbc.qpwgraph.desktop`, so it gets the WARNING with `startup_wm_class: qpwgraph`. The screenshots show the real windows. Both AppImages were packaged with the pinned runtime (downloaded and SHA256-checked once).
+* **Docs & Tests:** `README.md`, `manual.md` (new section, key table, pinned runtime, test list), `examples/example.yml`, this file. Added 17 tests (344 total) in `tests/test_v1063.py`; the packager tests mock the runtime download.

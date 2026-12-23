@@ -23,6 +23,21 @@ every process it started and reports:
     `/proc/<pid>/maps` of the running processes gives the same answer (every file each
     process has mapped) without slowing the app or mixing loader output into its own.
 
+Since v1.0.63 the test also asks the test display which windows the app opened (a small
+X11 client in `x11.py`, standard library only):
+
+  * a running app that never showed a window: WARNING (a GUI app that hangs before its
+    window, or one that needs more than `--smoke-test-seconds` to start);
+  * window and icon matching: docks and task bars match a window to its `.desktop` file
+    by the window's `WM_CLASS` and the file's `StartupWMClass=` (or, without that key, by
+    the file name). AppImage integrators (AppImageLauncher, appimaged) install the file
+    under a new name, so without a matching `StartupWMClass=` the window shows a generic
+    icon and is not grouped with its launcher. A window that matches no `StartupWMClass=`
+    is a WARNING with the `startup_wm_class:` recipe line that fixes it; a window that
+    matches only by file name is an INFO line with the same suggestion;
+  * a screenshot of the display at the end, `<work_dir>/smoke-test-screenshot.png`, to
+    see what the app showed (an error dialog, a half-drawn window).
+
 The app runs with a throw-away `HOME` and XDG dirs, its own D-Bus session bus when
 `dbus-run-session` exists, and no Wayland display, so it cannot touch the user's files or
 hand its start-up to an instance already running on the desktop. The test never changes
@@ -37,12 +52,14 @@ import signal
 import subprocess
 import tempfile
 import time
+from struct import error as struct_error
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from .hostcheck import HOST_ONLY_SONAMES
 from .report import _GLIBC_SONAME_RE, read_elf_info, soname_package
+from .x11 import WindowInfo, X11Connection, X11Error
 
 log = logging.getLogger(__name__)
 
@@ -100,6 +117,17 @@ class SmokeResult:
     expected_host_libs: Dict[str, str] = field(default_factory=dict)  # soname -> path
     output_file: Optional[Path] = None
     as_root: bool = False
+    # Window check (v1.0.63): every viewable top-level window seen while the app ran,
+    # keyed by (WM_CLASS, title); when the first one appeared; why the display could not
+    # be asked ("" when it could); the screenshot taken at the end.
+    windows: Dict[Tuple[Tuple[str, str], str], WindowInfo] = field(default_factory=dict)
+    first_window_after: Optional[float] = None
+    window_check_error: str = ""
+    window_checked: bool = False      # the display answered at least once
+    screenshot: Optional[Path] = None
+    # The root .desktop file's id (file name without .desktop) and StartupWMClass= value.
+    desktop_id: str = ""
+    startup_wm_class: str = ""
 
 
 def find_xvfb() -> Optional[str]:
@@ -320,6 +348,54 @@ def classify_host_libs(
     return pending, expected
 
 
+def read_desktop_keys(appdir: Path) -> Tuple[str, str]:
+    """Return (desktop id, StartupWMClass value) of the AppDir's root .desktop file.
+
+    The desktop id is the file name without `.desktop` (what Wayland compositors and,
+    without `StartupWMClass=`, X11 docks compare with the window). Only the
+    `[Desktop Entry]` group counts; ("", "") when there is no root .desktop file.
+    """
+    desktops = sorted(p for p in appdir.glob("*.desktop") if p.is_file())
+    if not desktops:
+        return "", ""
+    desktop = desktops[0]
+    wm_class = ""
+    in_entry = False
+    for line in desktop.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            in_entry = line == "[Desktop Entry]"
+        elif in_entry and line.startswith("StartupWMClass="):
+            wm_class = line.split("=", 1)[1].strip()
+    return desktop.name[:-len(".desktop")], wm_class
+
+
+def window_match(windows: Iterable[WindowInfo], desktop_id: str, startup_wm_class: str) -> Tuple[str, str]:
+    """Decide how docks will match the app's windows to its .desktop file.
+
+    Returns (status, suggested class):
+      * "wmclass": a window's WM_CLASS (instance or class) equals StartupWMClass=;
+      * "name": no StartupWMClass=, but a window's WM_CLASS equals the desktop id (this
+        breaks once an integrator renames the file);
+      * "none": nothing matches;
+      * "nowindow": no window had a WM_CLASS to compare.
+    Comparisons ignore case, as KDE's task manager and GNOME's lowercase fallback do. The
+    suggestion is the class of the biggest window (a splash screen is smaller than the
+    main window), "" when there is none.
+    """
+    classed = [w for w in windows if w.wm_class[0] or w.wm_class[1]]
+    if not classed:
+        return "nowindow", ""
+    main = max(classed, key=lambda w: w.width * w.height)
+    suggestion = main.wm_class[1] or main.wm_class[0]
+    names = {n.lower() for w in classed for n in w.wm_class if n}
+    if startup_wm_class:
+        return ("wmclass" if startup_wm_class.lower() in names else "none"), suggestion
+    if desktop_id and desktop_id.lower() in names:
+        return "name", suggestion
+    return "none", suggestion
+
+
 def _start_xvfb(xvfb: str) -> Tuple[subprocess.Popen, str]:
     """Start Xvfb on a free display number and return (process, ":N").
 
@@ -488,6 +564,28 @@ def run_smoke_test(
              apprun, seconds, "" if dbus_run else " (no dbus-run-session: no session bus)")
     log.debug("Smoke test command: %s (DISPLAY=%s HOME=%s)", " ".join(cmd), display, home)
 
+    result.desktop_id, result.startup_wm_class = read_desktop_keys(appdir)
+    xconn: Optional[X11Connection] = None
+
+    def look_at_windows() -> List[WindowInfo]:
+        """Ask the display for the app's windows; remember them (v1.0.63)."""
+        nonlocal xconn
+        if result.window_check_error:
+            return []
+        try:
+            if xconn is None:
+                xconn = X11Connection(display)
+            found = xconn.top_windows()
+            result.window_checked = True
+        except (X11Error, OSError, struct_error) as exc:
+            result.window_check_error = str(exc) or exc.__class__.__name__
+            return []
+        for win in found:
+            result.windows[(win.wm_class, win.title)] = win
+        if found and result.first_window_after is None:
+            result.first_window_after = time.monotonic() - start
+        return found
+
     host_paths: Set[str] = set()
     start = time.monotonic()
     try:
@@ -517,11 +615,20 @@ def run_smoke_test(
                             exe = _exe_of(pid)
                             if exe and not exe.startswith(appdir_prefix):
                                 host_paths.add(exe)
+                    visible = look_at_windows()
                     elapsed = time.monotonic() - start
                     if main.poll() is not None and not app_alive:
                         break
                     if elapsed >= seconds:
                         result.still_running = app_alive or main.poll() is None
+                        # What the display shows now, while the app still runs.
+                        if visible and xconn is not None:
+                            shot = work_dir / "smoke-test-screenshot.png"
+                            try:
+                                xconn.screenshot_png(shot)
+                                result.screenshot = shot
+                            except (X11Error, OSError) as exc:
+                                log.debug("Smoke test: no screenshot: %s", exc)
                         break
                     time.sleep(0.5)
                 result.seconds = time.monotonic() - start
@@ -531,6 +638,8 @@ def run_smoke_test(
                     if dbus_run and 128 < result.exit_code <= 128 + 64:
                         result.exit_code = -(result.exit_code - 128)
             finally:
+                if xconn is not None:
+                    xconn.close()
                 _stop_app(main, sid, appdir_prefix)
     finally:
         _stop(xproc)
@@ -571,6 +680,7 @@ def log_smoke_result(result: SmokeResult) -> None:
     if not result.still_running and result.exit_code and result.as_root:
         log.info("Smoke test ran as root: some apps (VLC, HexChat) refuse to start as root, "
                  "so this quit may not be a bundle problem")
+    log_window_check(result)
     for line in result.fatal_lines:
         log.warning("Smoke test: loader error in the app's output: %s", line)
     for line in result.soft_lines:
@@ -595,3 +705,41 @@ def log_smoke_result(result: SmokeResult) -> None:
     if result.expected_host_libs:
         log.debug("Smoke test: host libraries loaded as expected: %s",
                   ", ".join(sorted(result.expected_host_libs)))
+
+
+def log_window_check(result: SmokeResult) -> None:
+    """Log what the window check saw: windows, the .desktop match, the screenshot (v1.0.63)."""
+    if result.window_check_error:
+        log.info("Smoke test: could not ask the test display for windows (%s)", result.window_check_error)
+        return
+    if not result.window_checked:
+        return
+    wins = sorted(result.windows.values(), key=lambda w: -w.width * w.height)
+    if not wins:
+        if result.still_running:
+            log.warning("Smoke test: the app kept running for %d s but showed no window (it may "
+                        "hang before its window, or need longer: --smoke-test-seconds)", result.timeout)
+        return
+    described = ", ".join(
+        f"\"{w.title or '(no title)'}\" {w.width}x{w.height} WM_CLASS={w.wm_class[0] or '-'}/{w.wm_class[1] or '-'}"
+        f"{'' if w.has_icon else ' (no window icon)'}" for w in wins[:5])
+    log.info("Smoke test: window(s) shown after %.1f s: %s", result.first_window_after or 0.0, described)
+    status, suggestion = window_match(wins, result.desktop_id, result.startup_wm_class)
+    desktop = f"{result.desktop_id}.desktop" if result.desktop_id else "the .desktop file"
+    if status == "wmclass":
+        log.info("Smoke test: the window matches %s (StartupWMClass=%s), so docks show its icon "
+                 "and group it with its launcher", desktop, result.startup_wm_class)
+    elif status == "name":
+        log.info("Smoke test: the window matches %s only by file name; AppImage integrators rename "
+                 "the file, so add `startup_wm_class: %s` to the recipe to keep the icon and "
+                 "grouping after integration", desktop, suggestion)
+    elif status == "none":
+        icon_note = ("the window's own icon" if any(w.has_icon for w in wins)
+                     else "a generic icon (the window sets none)")
+        have = f"StartupWMClass={result.startup_wm_class}" if result.startup_wm_class else "no StartupWMClass="
+        log.warning("Smoke test: no window matches %s (%s, window WM_CLASS %s), so docks show %s "
+                    "and do not group it with its launcher; add `startup_wm_class: %s` to the recipe",
+                    desktop, have, ", ".join(sorted({"/".join(w.wm_class) for w in wins})), icon_note,
+                    suggestion)
+    if result.screenshot:
+        log.info("Smoke test: screenshot of the test display: %s", result.screenshot)
