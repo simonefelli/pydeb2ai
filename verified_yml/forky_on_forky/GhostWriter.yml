@@ -5,7 +5,6 @@ prune_docs: true
 
 # v1.0.61: no Qt6 plugin/QML/QtWebEngine paths; the build writes qt.conf and sets them (v1.0.59).
 env:
-  PERLLIB: "$HERE/usr/share/perl5:$HERE/usr/lib/perl5:${PERLLIB:-}"
   QT_QPA_PLATFORMTHEME: "kde"
   QTWEBENGINE_DISABLE_SANDBOX: "1"
 
@@ -22,9 +21,9 @@ ingredients:
     - plasma-integration
     - sonnet6-plugins
     - elementary-xfce-icon-theme
-    # Markdown processors ghostwriter can use besides its built-in cmark-gfm.
+    # Markdown processors ghostwriter can use besides its built-in cmark-gfm. v1.0.61: not the
+    # Perl libtext-multimarkdown-perl: GhostWriter passes it --smart, which it doesn't know.
     - pandoc
-    - libtext-multimarkdown-perl
     - cmark
   exclude:
     - mesa-libgallium

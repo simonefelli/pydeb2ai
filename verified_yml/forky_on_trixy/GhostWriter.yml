@@ -3,11 +3,9 @@
 app: ghostwriter
 bundle_libc: true
 
-env:
-  PERLLIB: "$HERE/usr/share/perl5:$HERE/usr/lib/perl5:${PERLLIB:-}"
-  # v1.0.59: no Qt plugin or QtWebEngine paths; the build writes a Qt6 qt.conf next to
-  # the bundled loader (QtWebEngineProcess, resources) and sets QT_PLUGIN_PATH and
-  # QTWEBENGINE_LOCALES_PATH itself.
+# v1.0.59: no Qt plugin or QtWebEngine paths; the build writes a Qt6 qt.conf next to
+# the bundled loader (QtWebEngineProcess, resources) and sets QT_PLUGIN_PATH and
+# QTWEBENGINE_LOCALES_PATH itself. v1.0.61: no Perl MultiMarkdown, so no PERLLIB either.
 
 ingredients:
   dist: forky
@@ -18,7 +16,6 @@ ingredients:
     - qt6-svg-plugins
     - elementary-xfce-icon-theme
     - pandoc
-    - libtext-multimarkdown-perl
     - cmark
     - libre2-11
   exclude:

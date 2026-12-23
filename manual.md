@@ -478,13 +478,10 @@ script:
 ```
 
 ### B. Debian Forky Qt6 + QtWebEngine App (`GhostWriter.yml`)
-No `script:` block required. `pydeb2ai` wraps `QtWebEngineProcess`, and since v1.0.59 its Qt6 `qt.conf` and AppRun defaults find the plugins, the WebEngine process, its resources and locales, so `env:` only sets Perl's path (since v1.0.61 every GhostWriter recipe looks like this):
+No `script:` block required. `pydeb2ai` wraps `QtWebEngineProcess`, and since v1.0.59 its Qt6 `qt.conf` and AppRun defaults find the plugins, the WebEngine process, its resources and locales, so it needs no `env:` (since v1.0.61; the recipes also leave out the Perl `libtext-multimarkdown-perl`, which fails on GhostWriter's `--smart`):
 ```yaml
 app: ghostwriter
 bundle_libc: true
-
-env:
-  PERLLIB: "$HERE/usr/share/perl5:$HERE/usr/lib/perl5:${PERLLIB:-}"
 
 ingredients:
   dist: forky
@@ -493,7 +490,6 @@ ingredients:
     - qt6-svg-plugins
     - elementary-xfce-icon-theme
     - pandoc
-    - libtext-multimarkdown-perl
     - cmark
     - libre2-11
   exclude:
