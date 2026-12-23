@@ -6,8 +6,8 @@ User-facing release notes. The detailed, release-by-release engineering log
 ## 1.1.0 (2026-12-23)
 
 The first tagged release of `pydeb2ai`. Versions 1.0.1 to 1.0.65 were
-development snapshots shared as ZIP files; 1.1.0 collects all of them, and
-there is no change in behaviour from 1.0.65.
+development snapshots shared as ZIP files; 1.1.0 collects all of them, plus
+two small fixes that the first run of the tests on GitHub found.
 
 ### What pydeb2ai does
 `pydeb2ai` turns Debian and Ubuntu packages, described by a short YAML
@@ -52,6 +52,12 @@ still reads `pkg2appimage` recipes.
 * GitHub runs the test suite on every pull request, on Python 3.9 and 3.13.
 * A test keeps the version number the same in the code, `manual.md`,
   `ai_log.md` and this file.
+* AppRun picks the bundled loader's real file before a symlink to it. Which
+  one it found first depended on the file system, so a `usr/bin` or `lib64`
+  link could win on one machine and not on another.
+* The smoke test no longer reports an early quit when the launcher starts a
+  daemon with `setsid` and exits at once: it looks again for half a second
+  before calling it a quit.
 
 ### Requirements
 * Debian 13 trixie (tested) or newer, x86_64; Python 3.9 or newer.
