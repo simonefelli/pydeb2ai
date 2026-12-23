@@ -12,6 +12,10 @@ every process it started and reports:
     app kept running, because a helper or plugin process failed;
   * softer signs in the output (a module or Qt platform plugin that did not load, a Python
     traceback, a crash message): INFO;
+  * a library that the AppImage leaves to the host and this machine lacks, named in a
+    "cannot open shared object file" line (v1.0.62): WARNING. The plugin that needed it
+    is gone on every host without it (Shotcut's and Kdenlive's MLT lose FFmpeg import
+    and export, libmltavformat.so, on a host without libjack.so.0);
   * libraries the app's processes loaded from the host although the bundle has no copy and
     the exclude lists do not leave them to the host: WARNING. These are usually `dlopen()`
     gaps that the build's `DT_NEEDED` reports cannot see. They work on this machine and
@@ -70,6 +74,9 @@ _HOST_DRIVER_RE = re.compile(
 # Libraries that a host library loads with dlopen() (so no DT_NEEDED shows it): expected
 # when that library itself came from the host. libX11 loads libXcursor for cursor themes.
 _DLOPENED_BY = {"libXcursor.so.1": "libX11.so.6"}
+# "<file>: <soname>: cannot open shared object file" (glibc's dlerror() text, which MLT,
+# GLib and Qt print as it is); group 1 is the library that was not found.
+_MISSING_SO_RE = re.compile(r"([A-Za-z0-9_.+-]+\.so(?:\.[0-9]+)*): cannot open shared object file")
 # The host's plain library dirs (not their plugin subdirectories).
 _LIB_DIR_RE = re.compile(r"^(?:/usr(?:/local)?)?/lib(?:64|32)?(?:/[a-z0-9_]+-linux-gnu[a-z0-9_]*)?$")
 # A shared library's file name (`libz.so.1.3.1`, `radeonsi_dri.so`; not `ld.so.cache`).
@@ -87,6 +94,8 @@ class SmokeResult:
     exit_code: Optional[int] = None   # main process exit code; negative = killed by signal
     fatal_lines: List[str] = field(default_factory=list)
     soft_lines: List[str] = field(default_factory=list)
+    # soname left to the host but missing here -> first output line naming it (v1.0.62)
+    missing_host_libs: Dict[str, str] = field(default_factory=dict)
     host_libs: Dict[str, str] = field(default_factory=dict)        # soname -> path, unexpected
     expected_host_libs: Dict[str, str] = field(default_factory=dict)  # soname -> path
     output_file: Optional[Path] = None
@@ -123,6 +132,52 @@ def scan_output(text: str, limit: int = 10) -> Tuple[List[str], List[str]]:
             if len(soft) < limit:
                 soft.append(line[:300])
     return fatal, soft
+
+
+def missing_host_libraries(text: str, left_to_host: Callable[[str], bool]) -> Dict[str, str]:
+    """Libraries the app's output says it could not open and that the host should provide.
+
+    Returns soname -> the first line naming it, for sonames `left_to_host` accepts
+    (the exclude lists leave them to the host, so the bundle never carries them). A
+    library that is neither bundled nor left to the host (DeckLink's proprietary
+    `libDeckLinkAPI.so`) is the soft INFO line's business.
+    """
+    found: Dict[str, str] = {}
+    for raw in text.splitlines():
+        for m in _MISSING_SO_RE.finditer(raw):
+            name = m.group(1)
+            if name not in found and left_to_host(name):
+                found[name] = raw.strip()[:300]
+    return found
+
+
+def left_to_host_check(
+    appdir: Path,
+    excluded_libs: Set[str],
+    excluded_debs: Set[str],
+    package_names: Optional[Set[str]],
+) -> Callable[[str], bool]:
+    """Return a test for "the AppImage leaves this soname to the host".
+
+    True for a soname the bundle has no file of and that `data/excludelist`, the host
+    check's host-only set or a package in the exclude lists leaves to the host (the same
+    rules `classify_host_libs` uses for expected host libraries).
+    """
+    bundled: Set[str] = set()
+    scanned = False
+
+    def check(soname: str) -> bool:
+        """True when `soname` is not bundled and the exclude lists leave it to the host."""
+        nonlocal scanned
+        if not scanned:
+            bundled.update(p.name for p in appdir.rglob("*.so*"))
+            scanned = True
+        if soname in bundled:
+            return False
+        pkg = soname_package(package_names or set(), soname)
+        return soname in excluded_libs or soname in HOST_ONLY_SONAMES or bool(pkg and pkg in excluded_debs)
+
+    return check
 
 
 def _read_stat_session(pid: int) -> Optional[int]:
@@ -386,11 +441,14 @@ def run_smoke_test(
     appimage: Optional[Path] = None,
     classify: Optional[Callable[[Set[str], str], Tuple[Dict[str, str], Dict[str, str]]]] = None,
     xvfb: Optional[str] = None,
+    left_to_host: Optional[Callable[[str], bool]] = None,
 ) -> SmokeResult:
     """Start `appdir/AppRun` under Xvfb for `seconds` and collect what went wrong.
 
     `classify(paths, appdir_prefix)` splits host libraries into unexpected and expected
     ones (see `classify_host_libs`); without it every host library counts as expected.
+    `left_to_host(soname)` says whether the AppImage leaves a library to the host; with
+    it, such libraries that the app could not open are reported (`missing_host_libs`).
     The app's output goes to `<work_dir>/smoke-test-output.log`.
     """
     result = SmokeResult(timeout=seconds, as_root=(os.geteuid() == 0))
@@ -483,6 +541,8 @@ def run_smoke_test(
     except OSError:
         text = ""
     result.fatal_lines, result.soft_lines = scan_output(text)
+    if left_to_host is not None:
+        result.missing_host_libs = missing_host_libraries(text, left_to_host)
     if classify is not None:
         result.host_libs, result.expected_host_libs = classify(host_paths, appdir_prefix)
     tail = text.splitlines()[-40:]
@@ -515,6 +575,10 @@ def log_smoke_result(result: SmokeResult) -> None:
         log.warning("Smoke test: loader error in the app's output: %s", line)
     for line in result.soft_lines:
         log.info("Smoke test: the app printed: %s", line)
+    for name, line in sorted(result.missing_host_libs.items()):
+        log.warning("Smoke test: %s is left to the host (exclude lists) but this machine lacks it, "
+                    "so what needs it did not load; hosts without it lose that part too: %s",
+                    name, line)
     # Files in the host's plain library dirs are libraries the bundle lacks; files in
     # subdirectories are plugins and modules the bundled code found in the host's module
     # dirs (GIO modules, gvfs), which is how they are meant to be found.

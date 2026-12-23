@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.61`  
+**Version:** `1.0.62`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.61.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.62.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -100,7 +100,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.61` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.62` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -134,6 +134,8 @@ Since v1.0.39 `--draft` inspects the app's whole source package, not only the ro
 * **More `binpatch_files:`.** The app's shared libraries and plugins with compiled-in `/usr` paths (OBS's `libobs.so.30` and `obs-plugins/obs-ffmpeg.so`, GIMP's `libgimpbase`). Each entry has a comment line naming the paths found (`# has /usr/share/obs`). Libraries in `usr/lib` or `usr/lib/<triplet>` are always listed one by one, never as a `*.so` glob that would also patch the bundled glibc.
 * **More `wrap_bins:`.** Dynamically linked, executable programs outside the `bin` directories, which `auto_wrap_bins` does not reach (OBS's `obs-ffmpeg-mux`, GIMP's plug-ins). Two or more in one directory become `dir/*`; one per directory under a common parent becomes `parent/*/*` (GIMP's `plug-ins/*/*`).
 * **QML modules.** For Qt apps that use QML, the modules the app's `.qml` files import are mapped to `qml6-module-*` (Qt5: `qml-module-*`) packages and added when the app does not depend on them (Krita: `qml6-module-qtquick-controls`, `-layouts`, `-shapes`, `-window`). When the full module id has no package the last part is dropped (`QtQml.Models` -> `qml6-module-qtqml`).
+* **Qt SQL drivers (v1.0.62).** The drivers are plugins in their own packages that `libqt6sql6` only recommends. When an app that links Qt SQL names `QSQLITE` in its files, `libqt6sql6-sqlite` (Qt5: `libqt5sql5-sqlite`) is added; without it Shotcut logged "QSqlDatabase: can not load requested driver 'QSQLITE'" and had no thumbnail database. Server drivers (`QPSQL`, `QMYSQL`, `QODBC`, `QIBASE`) become commented-out suggestions.
+* **Programs run from the app's own directory (v1.0.62).** Some apps build a helper's path from their executable's directory (Qt's `applicationDirPath()` + `"ffmpeg"`) and never search `PATH`, so on Debian they use the host's `/usr/bin/ffmpeg` and in an AppImage they find nothing. When a file that looks up its own executable has `ffmpeg`, `ffprobe` or `mediainfo` as a whole string, the draft adds the package (`ffmpeg`, `mediainfo`). Shotcut needs FFmpeg for Convert, Reverse, screen capture and subtitles but does not depend on it. This is a short table on purpose: a bare word in a binary that matches some package name is usually something else.
 
 Recommends built from the app's own source package are added to `packages:` rather than commented out (OBS's `obs-plugins`). `libvlc5` is never added as a `dlopen()` library: it does nothing without VLC's plugin tree. Every addition is logged as an `INFO Draft: ...` line with its reason.
 
@@ -357,6 +359,7 @@ Then every process it started is stopped, including helpers that left its sessio
 * `WARNING Smoke test: the app quit after 0.5 s with exit code 127` or `... was killed by signal 11`: it did not start. The app's whole output is in `<app>/smoke-test-output.log`, and its last 40 lines are in the debug log.
 * `WARNING Smoke test: loader error in the app's output: ... error while loading shared libraries: ...` (also `symbol lookup error`, `undefined symbol`, `version 'X' not found`): a program or plug-in could not load, even if the main window stayed up.
 * `Smoke test: the app printed: ...` (INFO): softer signs such as a module that did not load or a Python traceback.
+* `WARNING Smoke test: libjack.so.0 is left to the host (exclude lists) but this machine lacks it, ...` (v1.0.62): the app printed "cannot open shared object file" for a library the AppImage leaves to the host, and the building machine does not have it. Whatever needed it did not load here, and it will not load on any other host without it either: MLT's FFmpeg module needs `libjack.so.0`, so Shotcut and Kdenlive open no media files on such a host. Install the host package (`libjack-jackd2-0` or `pipewire-jack` for JACK) and build again to check the rest.
 * `WARNING Smoke test: loaded from the host but neither bundled nor left to the host by the exclude lists`: the app's processes loaded these libraries from the building machine, usually through `dlopen()`, which the build's `DT_NEEDED` reports cannot see. They work here and fail, or the feature is missing, on hosts without them. Add the package to `packages:`, or to `exclude:` if the host should provide it. The list leaves out what is the host's job anyway: graphics drivers and everything they load (Mesa's `libLLVM`), glibc's NSS modules, glibc itself without `bundle_libc`, the libraries of `data/excludelist` and of the packages `data/excludedeblist` or `exclude:` leave out, what those need in turn, and (since v1.0.58) what the host's plugins and modules on the INFO line below need: the desktop's GTK input-method modules bring `libFcitx5GClient` or `libibus` with them. Under `bundle_libc`, the host's `libc.so.6` or `ld-linux` in an app process is always listed, because then a program started with the host's loader.
 * `Smoke test: host plugins/modules loaded into the app` (INFO): modules the bundled code found in the host's module dirs, such as the host's GIO modules (`gvfs`).
 
@@ -600,6 +603,8 @@ Host side: OpenGL/Vulkan drivers and `libjack.so.0` come from the host. Ubuntu s
 
 `verified_yml/resolute_on_trixy/Darktable-resolute.yml` runs darktable 5.4.1 (GTK3, Lua, OpenCL) from Ubuntu 26.04 on trixie (about 190 MB). It is the plain `pydeb2ai --draft darktable --dist resolute --host trixie` output with nothing added by hand: `loader_in_bin: true` (libdarktable looks up its own executable to find its data), `binpatch_files:` for `libdarktable.so` and `darktable-rs-identify`, and the automatic helper wrapping for `darktable-cli` and the other tools. Up to v1.0.53 the draft also listed the geotagging module, whose only `/usr` strings are the host's `zone.tab` paths; patched, its time zone list came up empty, so since v1.0.54 `--draft` leaves time zone paths alone. darktable finds the bundled lensfun lens database by itself (it falls back to `<datadir>/../lensfun` when `/usr/share/lensfun` is missing). OpenCL GPU drivers (ICDs under `/etc/OpenCL/vendors`) come from the host.
 
+`verified_yml/resolute_on_trixy/Shotcut-resolute.yml` runs Shotcut 26.01.30 (Qt6/QML, MLT 7) from Ubuntu 26.04 on trixie (about 250 MB). It is the plain `pydeb2ai --draft shotcut --dist resolute --host trixie` output with nothing added by hand (v1.0.62). The draft adds `loader_in_bin: true` (Shotcut runs `melt-7` and `ffmpeg` from its own directory), `binpatch_files:` for `usr/bin/shotcut`, the Qt SQLite driver for Shotcut's thumbnail database, and `ffmpeg`, which Shotcut needs for Convert, Reverse, screen capture and subtitles but does not depend on. The build wraps `melt-7`, `ffmpeg` and `ffprobe` and sets the MLT and frei0r variables itself. MLT's FFmpeg module (`libmltavformat.so`) also links `libjack.so.0`, which the host provides (`libjack-jackd2-0` or `pipewire-jack`): on a host without it Shotcut opens no media files, and since v1.0.62 the smoke test says so with a WARNING.
+
 ---
 
 ## 11. Debugging, Logging & Troubleshooting
@@ -672,6 +677,7 @@ All tests use Python's built-in `unittest` module and verify:
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * `--draft` leaving the host's `zoneinfo` paths out of `binpatch_files:`, and the plain-draft darktable recipe (v1.0.54, `tests/test_drafter.py`, `tests/test_recipe.py`)
 * The Qt6 `qt.conf` in `usr/bin` and next to the real loader (not the `lib64` symlink), its keys pointing into the bundle only for bundled directories, the Qt6 and plugin/data-dir AppRun defaults (`MAGIC` only with a bundled libmagic), the Qt5 `qt.conf` unchanged, and the compiled-in `/usr` path report with its `env:` coverage and host split (v1.0.59, `tests/test_v1059.py`)
+* `--draft` adding the Qt SQLite driver (server drivers as suggestions) and `ffmpeg`/`mediainfo` when the app runs them from its own directory, the smoke test's WARNING for libraries left to the host that the machine lacks, and the plain-draft Shotcut recipe (v1.0.62, `tests/test_v1062.py`)
 * `bundle_libc` AppRun dropping the host's `LD_PRELOAD` unless `PYDEB2AI_KEEP_LD_PRELOAD=1` (a recipe's `LD_PRELOAD` still applies, the host's value is saved for host programs), the debug log listing the sorted environment, and no verified recipe repeating the Qt6 paths the build sets while Qt5 and Zoom's own Qt paths stay (v1.0.61, `tests/test_v1061.py`)
 * The bundled `kioexec` linked into `usr/bin` and the loader directory, never over an existing file; UTF-16 strings in the compiled-in path report and the named-helper search; the KDE Frameworks `libexec` line left out (v1.0.60, `tests/test_v1060.py`)
 * The smoke test counts the libraries that host plugins and modules need (fcitx5's and ibus's GTK input-method modules) as expected, while the modules stay on their INFO line and host glibc under `bundle_libc` stays a problem (v1.0.58, `tests/test_v1058.py`)

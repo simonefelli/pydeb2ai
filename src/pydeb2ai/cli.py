@@ -111,7 +111,13 @@ from .hostcheck import (
 )
 from .packager import _human_size, build_type2_appimage, detect_version, resolve_output_target
 from .recipe import RecipeError, load_recipe_file
-from .smoketest import DEFAULT_SECONDS as SMOKE_SECONDS, classify_host_libs, log_smoke_result, run_smoke_test
+from .smoketest import (
+    DEFAULT_SECONDS as SMOKE_SECONDS,
+    classify_host_libs,
+    left_to_host_check,
+    log_smoke_result,
+    run_smoke_test,
+)
 from .report import (
     _GLIBC_SONAME_RE,
     host_library_report,
@@ -818,6 +824,7 @@ def run_build(args: argparse.Namespace) -> int:
             smoke = run_smoke_test(
                 appdir, work_dir, seconds=args.smoke_test_seconds,
                 appimage=appimages[0] if appimages else None, classify=_classify,
+                left_to_host=left_to_host_check(appdir, excluded_libs, set(excluded_debs), package_names),
             )
             log_smoke_result(smoke)
             if not smoke.skipped:
