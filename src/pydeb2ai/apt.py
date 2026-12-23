@@ -30,6 +30,8 @@ log = logging.getLogger("pydeb2ai.apt")
 
 # Core glibc packages unblocked automatically when `bundle_libc: true` is active.
 LIBC_DEBS = {"libc6", "libc-bin"}
+# Sent with every HTTP request; some mirrors and the GitHub API refuse requests without a User-
+# Agent.
 _USER_AGENT = "pydeb2ai/1.0"
 # Strips APT source options such as `[arch=amd64 signed-by=...]` from `deb ...` lines.
 _BRACKET_OPT_RE = re.compile(r"\[[^\]]*\]")
@@ -52,6 +54,7 @@ def read_list_file(path: Path) -> List[str]:
         return []
     entries: List[str] = []
     for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        # Everything after '#' is a comment, whole-line or trailing.
         item = raw.split("#", 1)[0].strip()
         if item:
             entries.append(item)
@@ -74,7 +77,10 @@ class PackageEntry:
     """Metadata for a single Debian binary package (remote Packages index or local .deb)."""
     name: str
     version: str
+    # Full download URL (index base URL + the index's Filename:) or, for a local .deb, its
+    # absolute path.
     filename: str
+    # Pre-Depends + Depends as OR groups of bare package names (versions stripped).
     depends: List[List[str]] = field(default_factory=list)
     provides: List[str] = field(default_factory=list)
     # Only used by --draft, to list what the app recommends but the draft did not add.
@@ -138,6 +144,8 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
         pkg = cur.get("Package", "").strip()
         fname = cur.get("Filename", "").strip()
         if pkg and fname:
+            # Filename: is relative to the archive root (pool/main/...), so join it with the
+            # source's base URL.
             full_fname = f"{base_url.rstrip('/')}/{fname.lstrip('/')}" if base_url else fname
             deps = parse_dep_field(cur.get("Pre-Depends", "")) + parse_dep_field(
                 cur.get("Depends", "")
@@ -151,6 +159,8 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
                     depends=deps,
                     provides=provs,
                     recommends=parse_dep_field(cur.get("Recommends", "")),
+                    # Source: may carry a version in parentheses when it differs from the
+                    # binary's ('Source: foo (1.2-3)').
                     source=cur.get("Source", "").split("(", 1)[0].strip() or pkg,
                     sha256=cur.get("SHA256", "").strip().lower(),
                     relations_raw=", ".join(
@@ -176,6 +186,8 @@ def parse_packages_text(text: str, base_url: Optional[str] = None) -> List[Packa
             k, v = raw_line.split(":", 1)
             k = k.strip()
             last_key = k
+            # Keep only the fields the resolver and --draft use; Description and the other
+            # fields would only cost memory.
             if k in ("Package", "Source", "Version", "Filename", "Depends", "Pre-Depends", "Provides",
                      "Recommends", "SHA256"):
                 cur[k] = v.strip()
@@ -231,7 +243,10 @@ def download_file(url: str, dest: Path, timeout: int = 120) -> Path:
     try:
         with urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as out:
             shutil.copyfileobj(resp, out)
+        # rename() is atomic on one filesystem: dest is either the old file or the complete new
+        # one.
         tmp.replace(dest)
+    # Any failure (network, disk full, Ctrl+C) removes the partial file, then re-raises.
     except Exception:
         if tmp.exists():
             tmp.unlink()
@@ -253,6 +268,7 @@ def load_excludedeblist(
         log.warning("excludedeblist not found at %s", list_path)
         return excluded
 
+    # include_debs entries that really unblocked something, to report the others as no-ops.
     matched_keep = set()
     for pkg in read_list_file(list_path):
         # Never block libc6 / libc-bin when bundling the target distro's glibc.
@@ -290,6 +306,8 @@ def index_local_deb(deb_path: Path) -> Optional[PackageEntry]:
     if res.returncode != 0:
         log.warning("Could not read metadata from %s: %s", deb_path.name, res.stderr.strip())
         return None
+    # dpkg-deb -f prints 'Field: value' lines; drop empty lines so the stanza is not split in
+    # two (v1.0.2 fix).
     stanza = "\n".join(line for line in res.stdout.splitlines() if line.strip())
     if not stanza:
         log.warning("Empty control metadata from %s", deb_path.name)
@@ -331,11 +349,14 @@ def parse_source_line(line: str) -> Optional[Tuple[str, str, List[str]]]:
     if not clean.startswith("deb "):
         return None
     rest = clean[4:].strip()
+    # Options such as [arch=amd64 signed-by=...] are dropped: the architecture comes from the
+    # build and index signatures are not checked.
     rest = _BRACKET_OPT_RE.sub("", rest).strip()
     parts = rest.split()
     if len(parts) < 2:
         return None
     base_url = parts[0]
+    # file: repositories are not supported; local .debs go in ingredients.debs instead.
     if base_url.startswith("file:"):
         return None
     dist_name = parts[1]
@@ -347,6 +368,9 @@ class AptIndex:
     """In-memory index of Debian binary packages and virtual `Provides` mappings."""
 
     def __init__(self) -> None:
+        """Start with an empty index; sources and local .debs are added later."""
+        # One name can have several entries: the same package from several sources (main
+        # archive, PPA, updates) at different versions.
         self.by_name: Dict[str, List[PackageEntry]] = {}
         self.by_provides: Dict[str, List[PackageEntry]] = {}
         # (idx_dir, reason) of every index directory where no Packages file could be read.
@@ -375,6 +399,8 @@ class AptIndex:
             (f"{idx_dir}/Packages", "plain"),
         ]
         errors: List[str] = []
+        # The first index that downloads and decompresses wins; failures are collected so an
+        # unreachable source can say why.
         for url, fmt in candidates:
             raw = _http_get_bytes(url, errors=errors)
             if raw is None:
@@ -426,12 +452,16 @@ class AptIndex:
                     for comp in components
                 ]
             missing: List[Tuple[str, str]] = []
+            # Index every component; missing_indexes grows with each one that has no Packages
+            # file.
             for comp, idx_dir in zip(components or ["/"], idx_dirs):
                 if dist_name != "/":
                     log.info("Caching %s %s %s ...", base_url, dist_name, comp)
                 before = len(self.missing_indexes)
                 total += self.fetch_index_dir(idx_dir, base_url)
                 missing.extend(self.missing_indexes[before:])
+            # Not one component could be read: the whole line is unreachable (raised after all
+            # lines are tried, so every broken line is reported at once).
             if idx_dirs and len(missing) == len(idx_dirs):
                 failed.append((line.strip(), missing))
             else:
@@ -463,6 +493,8 @@ class AptIndex:
         """Select the exact pinned version or the highest Debian version using `debver`."""
         if not candidates:
             return None
+        # A recipe pin ('name=version') must match exactly, otherwise the package counts as
+        # unresolved.
         if exact_version:
             for c in candidates:
                 if c.version == exact_version:
@@ -486,13 +518,18 @@ class AptResolver:
         excluded: Set[str],
         dry_run: bool = False,
     ) -> None:
+        """`excluded` are the packages left to the host (exclude lists and the recipe's
+        `exclude:`/`pretend:`); `dry_run` resolves without downloading anything."""
         self.index = index
         self.work_dir = work_dir
         self.excluded = set(excluded)
         self.dry_run = dry_run
+        # Package names (real and virtual) already handled, so each is resolved once and
+        # dependency cycles end.
         self.visited: Set[str] = set()
         self.active_debs: List[str] = []
         self._active_set: Set[str] = set()
+        # Names no source provides, reported at the end of the APT phase.
         self.unresolved: List[str] = []
         # Remote .debs whose SHA256 matched the Packages index (v1.0.47).
         self.verified = 0
@@ -511,9 +548,11 @@ class AptResolver:
             pkg_name, exact_ver = raw_pkg.split("=", 1)
         else:
             pkg_name, exact_ver = raw_pkg, None
+        # Drop an ':arch' qualifier: the build's own architecture is used.
         pkg_name = pkg_name.split(":", 1)[0].strip()
         if not pkg_name:
             return
+        # Left to the host, or already done.
         if pkg_name in self.excluded or pkg_name in self.visited:
             return
 
@@ -547,6 +586,7 @@ class AptResolver:
         for alt in alts:
             if alt in self.excluded or alt in self.visited:
                 return
+        # Take the first alternative the index can provide, like APT does.
         for alt in alts:
             entry, _ = self.index.select_best(alt)
             if entry is not None:
@@ -561,6 +601,8 @@ class AptResolver:
         deb_filename = Path(entry.filename).name
         log.info("PACKAGE: %s (%s)", entry.name, entry.version)
         local_dest = self.work_dir / deb_filename
+        # Local .debs (ingredients.debs) are used where they are; remote ones are cached in
+        # work_dir and reused by later builds.
         is_local = not entry.filename.startswith(REMOTE_URL_PREFIXES)
 
         # Remote .debs are checked against the index's SHA256 (v1.0.47): a cached file
@@ -591,6 +633,8 @@ class AptResolver:
         if check:
             self.verified += 1
 
+        # Remember the entry for the host check, and mark the .deb as part of this build so
+        # stale files in work_dir are never extracted.
         self.entries[entry.name] = entry
         self.mark_active_deb(deb_filename)
 
@@ -599,6 +643,8 @@ class AptResolver:
 
         Its own dependencies are resolved as usual, so excluded ones stay excluded.
         """
+        # It was never visited (excluded packages are skipped before that), so resolving it now
+        # downloads it and walks its dependencies.
         self.excluded.discard(pkg_name)
         self.resolve_and_download(pkg_name)
 
@@ -649,6 +695,7 @@ def _github_release_deb_urls(repo: str) -> List[str]:
     if not raw:
         return []
     html = raw.decode("utf-8", errors="replace")
+    # Fallback: scrape .deb links from the HTML releases page (may list none, see above).
     links = re.findall(r'href="([^"]+\.deb)"', html)
     return [link if link.startswith("http") else f"https://github.com{link}" for link in links]
 
@@ -663,6 +710,7 @@ def acquire_github_releases(ghreleases: Sequence[str], work_dir: Path, dry_run: 
             continue
         fname = Path(chosen).name
         dest = work_dir / fname
+        # Release assets are cached in work_dir by file name; a new release has a new name.
         if dest.is_file():
             log.debug("GitHub release asset already cached: %s", fname)
         elif dry_run:
@@ -697,6 +745,7 @@ def acquire_recipe_debs(
         else:
             src = Path(item)
             if not src.is_file():
+                # A relative path is also tried from the directory pydeb2ai was started in.
                 alt_src = start_dir / item
                 if alt_src.is_file():
                     src = alt_src
@@ -705,6 +754,7 @@ def acquire_recipe_debs(
             if dry_run:
                 acquired.append(src.resolve())
             else:
+                # Copy into work_dir unless the file already is the one in work_dir.
                 if not dest.exists() or src.resolve() != dest.resolve():
                     shutil.copy2(src, dest)
                 acquired.append(dest.resolve())
@@ -737,6 +787,8 @@ def build_sources_list(recipe: Recipe) -> List[str]:
     """
     sources: List[str] = []
     for ppa in recipe.ingredients.ppas:
+        # 'owner/name' -> the PPA's archive for the recipe's dist; PPAs only publish a main
+        # component.
         sources.append(f"deb https://ppa.launchpadcontent.net/{ppa}/ubuntu/ {recipe.ingredients.dist} main")
     sources.extend(recipe.ingredients.sources)
     return sources

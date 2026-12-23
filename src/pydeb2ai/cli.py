@@ -1,18 +1,34 @@
 """Command-line interface and build orchestrator for pydeb2ai.
 
-Coordinates the end-to-end pipeline in order:
-  1. Load and validate the YAML recipe (`recipe.py`).
-  2. Acquire `.deb`s from GitHub releases, local/remote `debs:`, and APT repos (`apt.py`).
-  3. Extract active `.deb`s into `<app>/<app>.AppDir` (`appdir.py`).
-  4. Copy icons, flatten aux lib dirs, auto-detect private library dirs, generate `AppRun`
-     (`apprun.py`), copy `.desktop`, then apply `prune_docs:` / `binpatch_files:`.
-  5. Run recipe `script:` hooks inside `<app>.AppDir`.
-  6. Normalize & validate `.desktop`, compile schemas/MIME/pixbuf caches, and install shims
-     (`glycin bwrap`, `python3`, `QtWebEngineProcess`, and declarative `wrap_bins:`).
-  7. Detect app version, apply optional `binpatch:`/`union:`, prune `excludelist` libs,
-     resolve `.DirIcon`, run `post_script:`, normalize permissions, and pack via
-     `appimagetool` (SquashFS) or `uruntime` (DwarFS) (`packager.py`).
-  8. Emit a concise phase-by-phase build timing summary to the terminal and debug log.
+Two entry points share the logging setup: `run_build()` turns a recipe into an
+AppImage, `run_draft()` (`--draft PKG`) writes a starter recipe (see `drafter.py`).
+
+`run_build()` runs four timed phases:
+
+  1. APT (acquisition and resolution, also run by `--dry-run`):
+     load and validate the YAML recipe (`recipe.py`); fetch GitHub release `.deb`s,
+     run `ingredients.script`, copy/download `ingredients.debs`; load
+     `data/excludedeblist` (minus `include_debs:`, plus `exclude:`/`pretend:`); index
+     the local `.deb`s and the APT sources (PPAs, `sources:`); resolve the packages
+     and their dependencies, downloading and SHA256-checking each `.deb` (`apt.py`);
+     then the package half of the host check bundles what the host has too old
+     (`hostcheck.py`).
+  2. Extract: run `ingredients.post_script`, then unpack exactly this build's `.deb`s
+     into a fresh `<app>/<app>.AppDir` (`appdir.py`).
+  3. Prepare: icons; flatten auxiliary lib dirs; WebKitGTK relocation; AppRun with
+     the recipe's `env:` plus automatic GTK/MLT/GStreamer defaults (`apprun.py`);
+     `.desktop` and `qt.conf`; `prune_docs:` and `binpatch_files:`; the recipe's
+     `script:`; desktop validation; GLib schema, MIME and gdk-pixbuf caches; the
+     ld-linux shims (glycin bwrap, python3, QtWebEngine, gst-plugin-scanner,
+     `wrap_bins:`, auto-wrapped helpers) and `loader_in_bin`; version detection
+     (`packager.py`); global `binpatch:` / `union:`; the library half of the host
+     check and `data/excludelist` pruning; `.DirIcon`; `post_script:`; permission
+     clean-up; and the read-only build reports (`report.py`).
+  4. Package: `appimagetool` (SquashFS) or `uruntime` (DwarFS), into `./out/` or the
+     `-o`/`output:` target.
+
+The run ends with a timing summary and a recap of every WARNING; a failure logs
+the error, the warnings before it and the debug-log path, and returns exit code 1.
 """
 
 import argparse
@@ -102,6 +118,8 @@ from .report import (
 log = logging.getLogger("pydeb2ai")
 
 # Host binaries strictly required for non-dry-run builds.
+# dpkg-deb unpacks and reads .debs; desktop-file-validate checks the .desktop file appimagetool
+# will also insist on.
 REQUIRED_TOOLS = ("dpkg-deb", "desktop-file-validate")
 
 
@@ -128,6 +146,8 @@ def _detect_host_glibc() -> str:
     """Return the host glibc version string reported by `ldd --version`."""
     try:
         res = subprocess.run(["ldd", "--version"], capture_output=True, text=True, check=False)
+        # Some ldd builds print the version to stderr; only the first line ('ldd (Debian GLIBC
+        # 2.41-12) 2.41') is kept.
         first = (res.stdout or res.stderr).splitlines()
         return first[0] if first else "unknown"
     except OSError:
@@ -143,6 +163,7 @@ def _detect_system_arch(override: Optional[str] = None) -> str:
         return "x86_64"
     if m in ("aarch64", "arm64"):
         return "aarch64"
+    # i386/i486/i586/i686 all map to AppImage's i686.
     if re.match(r"^i.86$", m):
         return "i686"
     return m
@@ -187,16 +208,19 @@ class _WarningCollector(logging.Handler):
     """
 
     def __init__(self) -> None:
+        """Collect records at WARNING and above only."""
         super().__init__(level=logging.WARNING)
         self.messages: List[str] = []
 
     def emit(self, record: logging.LogRecord) -> None:
+        """Store the formatted message of a WARNING or ERROR record."""
         try:
             self.messages.append(record.getMessage())
         except Exception:  # a broken format string must not break the build
             self.messages.append(str(record.msg))
 
 
+# One collector for the process; _setup_logging() empties it at the start of each run.
 _warnings = _WarningCollector()
 
 
@@ -208,6 +232,7 @@ def _log_warning_recap(limit: int = 15, width: int = 160) -> None:
         return
     log.info("  Warnings  : %d (shortened here; full text above and in the debug log)", len(msgs))
     for msg in msgs[:limit]:
+        # Fold multi-line messages onto one line for the recap.
         line = " ".join(msg.split())
         log.info("    - %s", line if len(line) <= width else line[: width - 3] + "...")
     if len(msgs) > limit:
@@ -224,6 +249,8 @@ def _setup_logging(logfile: Optional[Path], verbose: bool, stream=None) -> None:
         root_logger.removeHandler(handler)
         handler.close()
 
+    # Console: INFO (DEBUG with -v), short format. Debug log file: everything, with time and
+    # logger name.
     console = logging.StreamHandler(stream if stream is not None else sys.stdout)
     console.setLevel(logging.DEBUG if verbose else logging.INFO)
     console.setFormatter(logging.Formatter("%(levelname)-7s %(message)s"))
@@ -248,6 +275,7 @@ def _check_dependencies() -> None:
 
 def _repo_root() -> Path:
     """Return the pydeb2ai repository/installation root directory."""
+    # src/pydeb2ai/cli.py -> the directory holding src/ and data/.
     return Path(__file__).resolve().parents[2]
 
 
@@ -255,6 +283,7 @@ def _default_logfile(start_dir: Path, recipe_arg: str) -> Path:
     """Build the default timestamped debug log path in the current working directory."""
     base = Path(recipe_arg).name
     base = re.sub(r"\.(ya?ml)$", "", base, flags=re.IGNORECASE)
+    # Keep the file name shell-friendly.
     base = re.sub(r"[^a-zA-Z0-9._-]", "_", base)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     return start_dir / f"{__app_name__}-{base}-{stamp}.log"
@@ -270,6 +299,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--bundle-libc",
         action="store_true",
+        # Environment variables BUNDLE_LIBC, ARCH and PYDEB2AI_LOG give defaults, as
+        # pkg2appimage's did.
         default=os.environ.get("BUNDLE_LIBC", "").lower() in ("true", "yes", "1"),
         help="Bundle glibc and ld-linux with a loader-aware AppRun",
     )
@@ -330,6 +361,8 @@ def run_build(args: argparse.Namespace) -> int:
         log.error("Recipe validation failed: %s", exc)
         return 1
 
+    # Either the recipe or --bundle-libc turns glibc bundling on; nothing turns a recipe's on
+    # off.
     bundle_libc = bool(args.bundle_libc or recipe.bundle_libc)
     # CLI flags (--dwarfs / --runtime) override the recipe's `runtime:` key.
     effective_runtime = "uruntime" if args.dwarfs else (args.runtime or recipe.runtime or "appimagetool")
@@ -368,6 +401,8 @@ def run_build(args: argparse.Namespace) -> int:
         if not args.dry_run:
             _check_dependencies()
 
+        # Layout under the start directory: <app>/ holds cached .debs and the AppDir, out/ the
+        # finished AppImages.
         work_dir = start_dir / recipe.app
         appdir = work_dir / f"{recipe.app}.AppDir"
         out_dir = start_dir / "out"
@@ -410,8 +445,13 @@ def run_build(args: argparse.Namespace) -> int:
                 bundle_libc=bundle_libc,
                 include_debs=recipe.all_include_debs,
             )
+            # The data/excludedeblist part alone: only these may be bundled back by the host
+            # check. The recipe's exclude: and pretend: are the recipe author's decision and
+            # stay excluded.
             list_excluded = set(excluded)
             excluded.update(recipe.ingredients.exclude)
+            # excluded_debs (without pretend:) is used later by the host-library report to tell
+            # 'left to the host on purpose' from 'missing'.
             excluded_debs = set(excluded)
             # `pretend:` tells the resolver to assume these packages are supplied by host.
             for pretend_item in recipe.ingredients.pretend:
@@ -420,6 +460,9 @@ def run_build(args: argparse.Namespace) -> int:
                     excluded.add(parts[0])
 
             apt_index = AptIndex()
+            # Index the recipe's local .debs and every .deb already cached in work_dir, so a
+            # rebuild resolves to the same files without downloading; remote sources add their
+            # own entries next.
             candidate_debs: List[Path] = list(extra_local_debs)
             if work_dir.is_dir():
                 candidate_debs.extend(sorted(work_dir.glob("*.deb")))
@@ -438,6 +481,8 @@ def run_build(args: argparse.Namespace) -> int:
             sources = build_sources_list(recipe)
             apt_index.update_from_sources(sources, deb_arch=deb_arch)
 
+            # What to install: packages:, else the single legacy package:, else the lowerapp
+            # name.
             if recipe.ingredients.packages:
                 install_pkgs = list(recipe.ingredients.packages)
             elif recipe.ingredients.package:
@@ -451,6 +496,8 @@ def run_build(args: argparse.Namespace) -> int:
                 excluded=excluded,
                 dry_run=args.dry_run,
             )
+            # GitHub release and ingredients.debs files are part of the build even though no
+            # dependency names them.
             for d in active_debs:
                 resolver.mark_active_deb(d)
 
@@ -468,6 +515,8 @@ def run_build(args: argparse.Namespace) -> int:
                         include_debs=recipe.all_include_debs,
                     )
                     log_package_check(pkg_check)
+                    # Packages bundled back are no longer 'left to the host'; remember their
+                    # .debs so the prune phase keeps their libraries.
                     excluded_debs -= set(pkg_check.kept)
                     for pkg in pkg_check.kept:
                         entry = resolver.entries.get(pkg)
@@ -479,6 +528,7 @@ def run_build(args: argparse.Namespace) -> int:
             if resolver.verified:
                 log.info("SHA256 of %d downloaded or cached .deb(s) matches the APT index", resolver.verified)
         else:
+            # No dist: (local .debs only), so nothing was resolved.
             unresolved_count = None
         apt_sec = time.monotonic() - t_apt_start
 
@@ -497,6 +547,7 @@ def run_build(args: argparse.Namespace) -> int:
         if recipe.ingredients.post_script:
             run_recipe_script(recipe.ingredients.post_script, cwd=work_dir, label="ingredients.post_script")
 
+        # AppRun and the shims expect these two directories to exist.
         (appdir / "usr/bin").mkdir(parents=True, exist_ok=True)
         (appdir / "usr/lib").mkdir(parents=True, exist_ok=True)
 
@@ -508,6 +559,8 @@ def run_build(args: argparse.Namespace) -> int:
                 if deb_path.is_file():
                     extract_deb(deb_path, appdir)
         else:
+            # No APT step (no dist:): extract whatever the recipe put in work_dir, as
+            # pkg2appimage did.
             all_debs = sorted(work_dir.glob("*.deb"))
             log.info("Extracting %d local .deb package(s) into %s...", len(all_debs), appdir.name)
             for deb_path in all_debs:
@@ -579,6 +632,8 @@ def run_build(args: argparse.Namespace) -> int:
         if recipe.script:
             run_recipe_script(recipe.script, cwd=appdir, label="script")
 
+        # From here on the AppDir layout is final: build caches, then install the ld-linux shims
+        # for every program that would otherwise start on the host's glibc.
         desktop = normalize_and_validate_desktop(appdir)
 
         compile_schemas_and_mime(appdir)
@@ -651,6 +706,8 @@ def run_build(args: argparse.Namespace) -> int:
         normalize_permissions(appdir)
 
         # Reports only: what the host must supply, and where the size comes from.
+        # Libraries that excludelist pruning removed on purpose (not those the recipe or the
+        # host check kept).
         excluded_libs = (
             set(read_list_file(data_dir / "excludelist")) - set(recipe.all_include_libs) - set(host_keep)
         )
@@ -669,6 +726,7 @@ def run_build(args: argparse.Namespace) -> int:
 
         # --- Phase 4: SquashFS (appimagetool) or DwarFS (uruntime) packaging ---
         t_pack_start = time.monotonic()
+        # -o/--output beats the recipe's output:, which beats ./out/<default name>.
         effective_output = args.output or recipe.output or None
         resolved_out_dir, resolved_out_file = resolve_output_target(
             effective_output, default_out_dir=out_dir, start_dir=start_dir
@@ -770,11 +828,14 @@ def run_draft(args: argparse.Namespace) -> int:
     if args.output:
         # Same file-vs-directory rules as the build's -o/--output (trailing "/" = dir).
         out_dir, out_file = resolve_output_target(args.output, default_out_dir=start_dir, start_dir=start_dir)
+        # A directory target gets <App>.yml, the naming used in verified_yml/.
         out_path = out_file if out_file is not None else out_dir / f"{result.app.capitalize()}.yml"
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(result.yaml_text, encoding="utf-8")
         log.info("Wrote draft recipe: %s (%s)", out_path, _format_duration(time.monotonic() - t0))
     else:
+        # Without -o the recipe goes to stdout (logs went to stderr), so `--draft foo > Foo.yml`
+        # works.
         sys.stdout.write(result.yaml_text)
     if logfile:
         log.info("  Debug log : %s", logfile)

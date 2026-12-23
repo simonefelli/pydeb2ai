@@ -1,9 +1,25 @@
-"""Automatic YAML recipe drafter for pydeb2ai.
+"""Automatic YAML recipe drafter for pydeb2ai (`--draft PKG`).
 
-Queries Debian APT Packages indexes (using pydeb2ai.apt) for a target package,
-inspects its transitive dependency tree, and emits a ready-to-test YAML recipe
-applying verified heuristics for cross-release (bundle_libc), Qt5/Qt6/WebEngine,
-GTK2/GTK3/GTK4, Python 3, and Mesa/GnuPG bloat pruning.
+Queries the Debian/Ubuntu APT `Packages` indexes (through `pydeb2ai.apt`) for a
+target package, walks its dependency tree and writes a starter recipe that already
+holds the fixes the verified recipes needed by hand. In order:
+
+  1. Sources and `bundle_libc`: the target suite's standard archive lines (plus
+     `--source` lines); `bundle_libc: true` when the target suite is newer than the
+     host's (`--host` or /etc/os-release) or from the other distribution.
+  2. Dependency tree: toolkits and runtimes (Qt5/Qt6/QtWebEngine/QML, KDE
+     Frameworks, GTK2/3/4, Python 3, GStreamer, PipeWire) decide the extra packages
+     and `env:` lines (plugin paths, platform theme, Sonnet, GStreamer plugins).
+  3. Package inspection (skipped with `--no-inspect`): the root `.deb` and the
+     sibling packages built from the same source are downloaded and scanned for
+     compiled-in `/usr` paths (`binpatch_files:`), `dlopen()`ed library names
+     (extra packages), helper programs outside the bin dirs (`wrap_bins:`), QML
+     imports, Python imports, and `/proc/self/exe` or Qt's applicationDirPath
+     (`loader_in_bin: true`).
+  4. Pruning: Mesa and GnuPG excludes, skipped Recommends listed as comments.
+
+Every addition is logged as `Draft: <what> (<why>)`, and the text is checked by
+parsing it with the real recipe loader before it is returned.
 """
 
 from collections import deque
@@ -695,6 +711,7 @@ def draft_recipe_from_index(
     exclude: List[str] = []
 
     def _in_index(pkg: str) -> bool:
+        """True when the target suite's index has `pkg` (directly or as a virtual name)."""
         e, _ = index.select_best(pkg)
         return e is not None
 

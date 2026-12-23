@@ -17,6 +17,8 @@ import subprocess
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
 
+# PTY support (live progress bars) is POSIX-only; without these modules the packaging tools
+# simply run with captured output.
 try:
     import fcntl
     import pty
@@ -35,9 +37,15 @@ log = logging.getLogger("pydeb2ai.packager")
 
 # Versioned glibc symbol references embedded in ELF `.gnu.version_r` string tables.
 _GLIBC_RE = re.compile(rb"GLIBC_(2\.[0-9]+(?:\.[0-9]+)?)")
+# The glibc version in the first line of `ldd --version` ('ldd (Debian GLIBC 2.41-12) 2.41').
 _HOST_GLIBC_RE = re.compile(r"\b(2\.[0-9]+(?:\.[0-9]+)?)\b")
+# A shared-library file name: '.so' at the end or followed by a version ('libfoo.so.1.2').
 _SO_RE = re.compile(r"\.so(?:\.|$)")
+# ANSI escape sequences: CSI (ESC [ ... final byte) and OSC (ESC ] ... BEL) as written by
+# progress bars and terminal titles.
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^]*)")
+# Progress lines of mksquashfs ('[====/   ] 120/450  26%'), mkdwarfs and appimagetool, shown
+# live on a terminal as one fixed-width bar.
 _PROGRESS_RE = re.compile(r"(?:\[=+[-\\|/]\s*\]\s*\d+/\d+\s+\d+%|\b\d+%\s*\[|creating filesystem|\[#[+-= ]*\]\s*\d+%|^=+[= ]*=?\s*\d+%\s*[-\\|/]?$)")
 
 
@@ -48,6 +56,7 @@ def extract_version_from_deb_name(deb_name: str) -> str:
     URL-encoded epoch, the Debian revision, `~` pre-release/backport suffixes
     and `+dfsg`/`.dfsg` repack markers.
     """
+    # <package>_<version>_<arch>.deb: the version is the second field.
     parts = deb_name.split("_")
     ver = parts[1] if len(parts) >= 2 else deb_name
     # Debian's `X~reallyY` / `X+reallyY` convention means "this package is
@@ -57,6 +66,8 @@ def extract_version_from_deb_name(deb_name: str) -> str:
     really = re.search(r"[~+]really", ver)
     if really:
         ver = ver[really.end():]
+    # Drop pre-release/backport suffixes (~rc1, ~bpo13+1), the Debian revision (-1ubuntu2), a
+    # URL-encoded epoch (1%3a) and Debian repack markers.
     ver = ver.split("~", 1)[0]
     ver = ver.split("-", 1)[0]
     ver = re.sub(r"^[0-9]+%3a", "", ver)
@@ -76,10 +87,13 @@ def detect_version(work_dir: Path, lowerapp: str, active_debs: Sequence[str]) ->
 
     chosen: Optional[str] = None
     prefix = f"{lowerapp}_"
+    # The last matching .deb of this build wins; active_debs is in download order.
     for deb in active_debs:
         if deb.startswith(prefix):
             chosen = deb
 
+    # No active .deb (e.g. a rerun that reuses cached files): take the highest version among the
+    # cached ones.
     if not chosen:
         matches = [p.name for p in work_dir.glob(f"{prefix}*.deb") if p.is_file()]
         if matches:
@@ -109,6 +123,8 @@ def detect_glibc_needed(appdir: Path) -> str:
             st = p.stat()
         except OSError:
             continue
+        # Only libraries and executables can carry glibc version references; data files are
+        # skipped without being opened.
         is_so = bool(_SO_RE.search(p.name))
         is_exec = bool(st.st_mode & 0o111)
         if not (is_so or is_exec) or st.st_size < 4:
@@ -118,6 +134,9 @@ def detect_glibc_needed(appdir: Path) -> str:
                 if f.read(4) != b"\x7fELF":
                     continue
                 with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                    # A plain byte search finds the version names in .gnu.version_r without
+                    # parsing the ELF structure; it may also match string literals, which only
+                    # errs on the side of a higher label.
                     for m in _GLIBC_RE.finditer(data):
                         versions.add(m.group(1).decode("ascii"))
         except (OSError, ValueError):
@@ -133,6 +152,8 @@ def parse_host_glibc_version(ldd_first_line: str) -> str:
     if not ldd_first_line:
         return ""
     matches = _HOST_GLIBC_RE.findall(ldd_first_line)
+    # The last number on the line is the version itself (the first may be part of the Debian
+    # package version).
     return matches[-1] if matches else ""
 
 
@@ -147,6 +168,7 @@ def warn_if_glibc_mismatch(
     host_ver = parse_host_glibc_version(host_glibc)
     if not host_ver:
         return False
+    # Debian ordering compares 2.9 < 2.10 correctly, which a plain string comparison would not.
     if version_sort_key(glibc_needed) > version_sort_key(host_ver):
         log.warning(
             "AppDir requires GLIBC_%s, which is newer than host glibc %s. "
@@ -189,6 +211,8 @@ def _log_tool_output(tag: str, raw_output: str) -> None:
 
 def ensure_appimagetool(work_dir: Path, system_arch: str, cache_dir: Path) -> Path:
     """Return path to executable appimagetool (PATH -> work_dir -> cache_dir -> download)."""
+    # Look-up order: an appimagetool on PATH, one next to the recipe (work_dir), the shared
+    # cache in ~/.cache/pydeb2ai, and only then a download of the continuous release.
     in_path = shutil.which("appimagetool")
     if in_path:
         return Path(in_path)
@@ -215,6 +239,8 @@ def _in_docker() -> bool:
     appimagetool is itself an AppImage, so it needs FUSE unless told to extract
     itself first (`APPIMAGE_EXTRACT_AND_RUN=1`).
     """
+    # Docker creates /.dockerenv, Podman /run/.containerenv; older Docker versions only show up
+    # in PID 1's cgroup path.
     if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
         return True
     cg = Path("/proc/1/cgroup")
@@ -246,10 +272,13 @@ def _filter_appimagetool_debug_lines(raw_output: str) -> List[str]:
     cleaned: List[str] = []
     last_dwarfs_milestone = ""
     for raw_line in raw_output.replace("\r\n", "\n").split("\n"):
+        # A carriage return redraws the same terminal line, so only the text after the last one
+        # is what the user finally saw.
         seg = raw_line.rsplit("\r", 1)[-1]
         line = _strip_ansi(seg).strip()
         if not line:
             continue
+        # curl's verbose connection and header lines (appimagetool fetching its runtime).
         if line.startswith(("* ", "> ", "< ", "libcurl's default CA", "Using CA bundle file")):
             continue
         # Filter noisy mkdwarfs full-screen TUI box frames while keeping milestone lines
@@ -274,11 +303,13 @@ def _filter_appimagetool_debug_lines(raw_output: str) -> List[str]:
             or re.search(r"=+\s*=\d+(?:\.\d+)?\s*(?:B|KiB|MiB|GiB)/s$", line)
         ):
             continue
+        # mkdwarfs log lines ('I 12:34:56.789 ...'): keep each distinct one once.
         if re.match(r"^[IWE]\s+\d{2}:\d{2}:\d{2}\.\d+\s+", line):
             if line != last_dwarfs_milestone:
                 cleaned.append(line)
                 last_dwarfs_milestone = line
             continue
+        # Collapse consecutive duplicates (repeated progress frames).
         if not cleaned or cleaned[-1] != line:
             cleaned.append(line)
     return cleaned
@@ -310,6 +341,7 @@ def _run_appimagetool(
     env: Dict[str, str],
 ) -> Tuple[int, str]:
     """Run appimagetool, streaming live mksquashfs progress bars on TTY while capturing full output."""
+    # No terminal (log redirected, CI) or no PTY support: run normally and capture everything.
     if pty is None or not sys.stdout.isatty():
         res = subprocess.run(
             list(cmd),
@@ -332,6 +364,8 @@ def _run_appimagetool(
         fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsize)
     except OSError:
         pass
+    # chunks keeps the raw output for the log; pending holds a partial line until its \r or \n
+    # arrives.
     chunks: List[bytes] = []
     saw_progress = False
     pending = ""
@@ -361,6 +395,8 @@ def _run_appimagetool(
                 break
             chunks.append(data)
             text = pending + data.decode("utf-8", errors="replace")
+            # Progress frames end with \r, normal lines with \n: split on both and redraw the
+            # bar for every progress frame seen.
             parts = re.split(r"[\r\n]", text)
             pending = parts[-1]
             for seg in parts[:-1]:
@@ -370,6 +406,8 @@ def _run_appimagetool(
                     sys.stdout.write(f"\r{bar}")
                     sys.stdout.flush()
                     saw_progress = True
+            # A progress frame may still be waiting for its \r; show it now so the bar moves
+            # smoothly.
             clean_pending = _strip_ansi(pending).strip()
             if _PROGRESS_RE.search(clean_pending):
                 bar = _format_fixed_progress_bar(clean_pending, width=70)
@@ -382,6 +420,7 @@ def _run_appimagetool(
         if slave_fd >= 0:
             os.close(slave_fd)
         os.close(master_fd)
+        # End the progress bar line so the next log line starts on a fresh line.
         if saw_progress:
             sys.stdout.write("\n")
             sys.stdout.flush()
@@ -399,6 +438,9 @@ def resolve_output_target(
     if not output_override or not output_override.strip():
         return default_out_dir, None
     raw = output_override.strip()
+    # A trailing slash, or an existing directory, means 'put the AppImage in here under its
+    # default name'; anything else is the full output file path. Relative paths are taken from
+    # where pydeb2ai was started.
     is_dir_hint = raw.endswith("/") or (os.sep != "/" and raw.endswith(os.sep))
     p = Path(raw).expanduser()
     resolved = p if p.is_absolute() else (start_dir / p)
@@ -413,6 +455,9 @@ def ensure_uruntime_tools(
 ) -> Tuple[Path, Path]:
     """Return (builder_path, lite_header_path) for VHSgunzo/uruntime DwarFS packaging."""
     def _ensure_bin(filename: str) -> Path:
+        """Find or download one uruntime release file: PATH, work_dir, the shared cache, then
+        GitHub's latest release.
+        """
         in_path = shutil.which(filename)
         if in_path:
             return Path(in_path)
@@ -429,6 +474,8 @@ def ensure_uruntime_tools(
         os.chmod(cached_bin, 0o755)
         return cached_bin.resolve()
 
+    # The full uruntime builds the image; the 'lite' runtime (no built-in tools) is the header
+    # placed in front of the DwarFS image of the final AppImage.
     builder = _ensure_bin(f"uruntime-appimage-dwarfs-{system_arch}")
     lite_header = _ensure_bin(f"uruntime-appimage-dwarfs-lite-{system_arch}")
     return builder, lite_header
@@ -436,6 +483,8 @@ def ensure_uruntime_tools(
 
 def _extract_desktop_app_name(appdir: Path) -> str:
     """Extract AppImage base name from root .desktop Name= (spaces -> '_')."""
+    # appimagetool names its output after the desktop file's Name=; do the same so both backends
+    # give the same file name.
     for desktop in sorted(appdir.glob("*.desktop")):
         if not desktop.is_file():
             continue
@@ -509,6 +558,8 @@ def build_uruntime_dwarfs_appimage(
 
     if updateinformation:
         upd_env = env.copy()
+        # uruntime embeds update information (for AppImageUpdate) into the finished file named
+        # by TARGET_APPIMAGE.
         upd_env["TARGET_APPIMAGE"] = str(tmp_artifact)
         res = subprocess.run(
             [str(builder), "--appimage-addupdinfo", updateinformation],
@@ -577,6 +628,7 @@ def build_type2_appimage(
         )
     tool = ensure_appimagetool(work_dir, system_arch, cache_dir)
     env = os.environ.copy()
+    # appimagetool is itself an AppImage: without FUSE it must extract itself to run.
     if _in_docker() or not Path("/dev/fuse").exists():
         env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
 
@@ -584,12 +636,17 @@ def build_type2_appimage(
 
     # appimagetool reads VERSION from the environment to build the output file name.
     env["VERSION"] = version_expanded
+    # OWD ("original working directory", normally set by the AppImage runtime) makes the
+    # extracted appimagetool resolve paths and write its output in work_dir.
     env["OWD"] = str(work_dir)
     log.info("Packaging AppImage (VERSION=%s)...", version_expanded)
 
+    # -u embeds update information for AppImageUpdate (and makes appimagetool write a .zsync).
     cmd = [str(tool)]
     if updateinformation:
         cmd.extend(["-u", updateinformation])
+    # -n (--no-appstream): skip AppStream metadata validation; -v: verbose (the output goes
+    # to the DEBUG log).
     cmd.extend(["-n", "-v", str(appdir)])
 
     # Snapshot pre-existing artifacts so leftovers from an earlier (possibly failed)
@@ -609,6 +666,8 @@ def build_type2_appimage(
         if before.get(artifact.name) == _artifact_stamp(artifact):
             log.debug("Ignoring stale artifact not produced by this build: %s", artifact.name)
             continue
+        # An explicit output file renames the AppImage; its .zsync sidecar (written when update
+        # information is set) follows it.
         if output_file is not None:
             if artifact.name.endswith(".zsync"):
                 dest = output_file.parent / f"{output_file.name}.zsync"

@@ -173,6 +173,8 @@ def _split_flow_items(inner: str) -> List[str]:
     i = 0
     while i < len(inner):
         ch = inner[i]
+        # Same quote tracking as _strip_inline_comment: commas inside quotes are part of the
+        # item.
         if ch == "\\" and in_double and i + 1 < len(inner):
             buf.append(inner[i : i + 2])
             i += 2
@@ -202,6 +204,8 @@ def _parse_flow_sequence(val: str) -> Optional[List[str]]:
     if len(v) < 2 or v[0] != "[" or v[-1] != "]":
         return None
     inner = v[1:-1]
+    # Nested flow collections are not supported; returning None keeps the value as a plain
+    # string.
     if "[" in inner or "{" in inner:
         return None
     return _split_flow_items(inner)
@@ -229,6 +233,8 @@ def _parse_block_scalar(
     block_indent: Optional[int] = None
     idx = start_idx
 
+    # Collect lines while they stay at least as indented as the first content line; blank lines
+    # are kept as placeholders because they may be inside the block.
     while idx < len(lines):
         raw = lines[idx].rstrip("\r\n")
         stripped = raw.lstrip(" ")
@@ -287,6 +293,8 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
     """
     lines = text.splitlines()
     for lineno, raw in enumerate(lines, 1):
+        # YAML forbids tabs for indentation; reject them up front with a line number instead of
+        # a confusing structure error later.
         if raw.startswith("\t"):
             raise RecipeError(f"Line {lineno}: Tabs are not allowed for YAML indentation.")
 
@@ -313,6 +321,8 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
         if base_indent < min_indent:
             return None, idx
 
+        # The first content line decides the block type: a '- item' sequence or a 'key: value'
+        # mapping. Inside script sections values stay raw bash.
         is_seq = first_stripped == "-" or first_stripped.startswith("- ")
         in_script = path in SCRIPT_SECTIONS
 
@@ -328,6 +338,8 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
                 indent = len(raw) - len(raw.lstrip(" "))
                 if indent < base_indent:
                     break
+                # Deeper indentation inside a list item would be a nested mapping, which no
+                # recipe key uses.
                 if indent > base_indent:
                     raise RecipeError(
                         f"Line {idx + 1}: Unexpected indentation inside list under '{'.'.join(path)}'."
@@ -336,6 +348,8 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
                 if not (cur == "-" or cur.startswith("- ")):
                     break
 
+                # A list item may itself start a block scalar ('- |'), the usual way to write a
+                # multi-line script step.
                 after_dash = cur[1:].lstrip(" ") if len(cur) > 1 else ""
                 m_blk = _BLOCK_SCALAR_RE.match(after_dash)
                 if m_blk:
@@ -367,6 +381,8 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
             indent = len(raw) - len(raw.lstrip(" "))
             if indent < base_indent:
                 break
+            # A deeper line here means a value was continued without a block scalar; refuse it
+            # rather than guess.
             if indent > base_indent:
                 raise RecipeError(
                     f"Line {idx + 1}: Unexpected indentation (expected {base_indent} spaces, got {indent})."
@@ -382,6 +398,7 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
             key = m_kv.group(1)
             raw_val = m_kv.group(2) if m_kv.group(2) is not None else ""
             key_path = path + (key,)
+            # Remember where each key is so validation errors can name the line.
             line_map[key_path] = idx + 1
 
             val_no_comment = _strip_inline_comment(raw_val)
@@ -413,6 +430,9 @@ def parse_yaml_document(text: str) -> Tuple[Dict[str, Any], Dict[Tuple[str, ...]
                 mapping[key] = None
                 idx += 1
             else:
+                # A scalar on the same line: raw text for script keys, unquoted text for env:
+                # values (never split as a list, so '[' can appear in a value), a list for '[a,
+                # b]', otherwise a plain string.
                 flow_items = _parse_flow_sequence(val_no_comment)
                 if key_path in SCRIPT_SECTIONS:
                     # Raw bash: keep the value byte-for-byte (including `#` and quotes).
@@ -462,6 +482,7 @@ def _as_script_lines(val: Any) -> List[str]:
     """
     if val is None:
         return []
+    # Script items keep surrounding whitespace; only empty single-line values are dropped.
     if isinstance(val, list):
         items = [str(x) for x in val if x is not None]
     elif isinstance(val, str):
@@ -483,6 +504,7 @@ def _as_script_lines(val: Any) -> List[str]:
 @dataclass
 class Ingredients:
     """Parsed `ingredients:` section defining sources, packages, debs, and filters."""
+    # Field names match the recipe keys under ingredients:; see manual.md for their meaning.
     dist: str = ""
     sources: List[str] = field(default_factory=list)
     ppas: List[str] = field(default_factory=list)
@@ -503,6 +525,8 @@ class Recipe:
     """Validated top-level representation of a pydeb2ai YAML recipe."""
     app: str
     lowerapp: str
+    # Field names match the top-level recipe keys; see manual.md's key table. Booleans default
+    # to off unless noted.
     union: bool = False
     binpatch: bool = False
     binpatch_files: List[str] = field(default_factory=list)
@@ -526,6 +550,7 @@ class Recipe:
     post_script: List[str] = field(default_factory=list)
     include_debs: List[str] = field(default_factory=list)
     include_libs: List[str] = field(default_factory=list)
+    # The recipe text and its path, kept so the build log can record the recipe it used.
     raw_text: str = ""
     source_path: Optional[Path] = None
 
@@ -555,6 +580,8 @@ def load_recipe_text(
     """Parse and validate a recipe YAML string into a typed Recipe object."""
     data, line_map = parse_yaml_document(text)
 
+    # Strict key check (the default): a typo or a key at the wrong indentation is an error with
+    # its line number, not silently ignored.
     if not allow_unknown_keys:
         for key in data:
             if key not in VALID_TOP_KEYS:
@@ -569,6 +596,8 @@ def load_recipe_text(
     if not app:
         raise RecipeError("Missing required top-level key 'app:'.")
 
+    # lowerapp names the work directory and the main package; it defaults to the lower-cased app
+    # name, as in pkg2appimage.
     lowerapp = str(data.get("lowerapp") or app.lower()).strip()
 
     ing_raw = data.get("ingredients") or {}
@@ -593,6 +622,7 @@ def load_recipe_text(
                 f"Line {lineno}: Invalid env variable name '{key}' "
                 "(must match [A-Za-z_][A-Za-z0-9_]* to be exported by AppRun)."
             )
+    # A key with no value ('FOO:') is dropped rather than exported empty.
     env = {str(k): str(v) for k, v in env_raw.items() if v is not None}
 
     # Catch nested mappings under list-valued keys before they silently become "{...}" strings.
@@ -640,6 +670,7 @@ def load_recipe_text(
         output=str(data.get("output") or "").strip(),
         runtime=runtime,
         wrap_bins=_as_list(data.get("wrap_bins")),
+        # These two default to on, so only an explicit 'false' turns them off.
         auto_wrap_bins=_parse_bool(data.get("auto_wrap_bins")) if "auto_wrap_bins" in data else True,
         host_check=_parse_bool(data.get("host_check")) if "host_check" in data else True,
         ingredients=ingredients,

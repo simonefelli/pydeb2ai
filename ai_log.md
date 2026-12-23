@@ -2,9 +2,52 @@
 
 `pydeb2ai` is a modular Python 3 rewrite derived from the modernized `AppImageCommunity/pkg2appimage` shell engine (carrying forward 100% of v16 parity and verified Debian Trixie/Forky recipe knowledge).
 
+**How this file is organised:** the first section describes the code as it is now (kept up to date with every release). The `v1.0.0` sections below it describe the original baseline and are kept for history. After them comes one section per release, oldest first, `v1.0.1` to the current release at the end. `manual.md` is the user guide; this file records what changed, why, and how it was checked.
+
 ---
 
-## 1. v1.0.0 Baseline (Full `pkg2appimage` v16 Parity + Python Modernization)
+## Current State (v1.0.51, 2026-12-23)
+
+stdlib-only Python 3 (3.9+), no `pip` packages. 78 verified recipes, 227 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+
+### Modules (`src/pydeb2ai/`)
+* **`cli.py`:** argument parsing, dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
+* **`recipe.py`:** stdlib YAML subset parser with line numbers (mappings, lists, flow lists, block scalars, raw bash in `script:`), strict key validation and the `Recipe`/`Ingredients` dataclasses.
+* **`debver.py`:** Debian Policy §5.6.12 version comparison (epochs, `~`).
+* **`apt.py`:** `Packages` index download/parsing (`.xz` > `.gz` > plain, flat repos, PPAs over HTTPS), local `.deb` indexing, the recursive resolver (`Pre-Depends`/`Depends`, `Provides`, `|` alternatives, exclude lists, `pretend:`), SHA256-checked atomic downloads, GitHub release assets, and the stop on unreachable sources (v1.0.46).
+* **`hostcheck.py`:** the host check (v1.0.48): versioned relations against `/var/lib/dpkg/status` in the APT phase, and an ELF symbol/symbol-version comparison of excluded libraries with the host's copies in the prune phase.
+* **`appdir.py`:** `.deb` extraction (`dpkg-deb`, or `ar` + `tar`), icons and `.DirIcon`, `.desktop` repair and validation, GLib schema/MIME/gdk-pixbuf caches, every ld-linux shim (python3, QtWebEngine, glycin `bwrap`, gst-plugin-scanner, `wrap_bins:` with globs, auto-wrapped helpers), `loader_in_bin`, WebKitGTK relocation, `binpatch`/`binpatch_files`, `prune_docs`, excludelist pruning, permission clean-up, and the GTK 4.20+/MLT/GStreamer AppRun defaults.
+* **`apprun.py`:** AppRun generators (bundle_libc loader-aware, legacy `union:`, native script, upstream binary), the bundled library search path and the shim template, private library dir detection.
+* **`report.py`:** read-only build reports: a small ELF reader (`PT_INTERP`, `DT_NEEDED`), libraries the host must provide, unwrapped helpers, Python modules the app imports but the bundle lacks, symlinks leaving the AppImage, largest packages.
+* **`drafter.py`:** `--draft PKG`: target/host suite detection, toolkit heuristics, inspection of the app's own and same-source packages (hardcoded `/usr` paths, `dlopen()` names, helpers, QML and Python imports, `/proc/self/exe`), producing a recipe that is parsed by the real loader before it is written.
+* **`packager.py`:** version detection, the `.glibcX.Y` label, `appimagetool` (SquashFS) or `uruntime` (DwarFS) packaging with a live progress bar, output placement.
+* **`data/excludedeblist`, `data/excludelist`:** packages and libraries left to the host (`#` comments allowed).
+
+### Build pipeline (`cli.run_build()`)
+1. **APT:** recipe validation; GitHub releases, `ingredients.script`, `ingredients.debs`; exclude lists; index local `.deb`s and APT sources; resolve, download and SHA256-check; package half of the host check. `--dry-run` stops here.
+2. **Extract:** `ingredients.post_script`, then exactly this build's `.deb`s into a fresh `<app>/<app>.AppDir`.
+3. **Prepare:** icons, lib-dir flattening, WebKitGTK relocation, AppRun (recipe `env:` over automatic defaults), `.desktop`/`qt.conf`, `prune_docs`/`binpatch_files`, `script:`, desktop validation, caches, shims, `loader_in_bin`, version detection, `binpatch`/`union`, library half of the host check and excludelist pruning, `.DirIcon`, `post_script:`, permissions, build reports.
+4. **Package:** `appimagetool` or `uruntime` into `./out/` or the `-o`/`output:` target, then the timing summary and warning recap.
+
+### Verified recipes (`verified_yml/`, 78)
+* `trixy_on_trixy/` (28) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50).
+* `forky_on_trixy/` (10), `resolute_on_trixy/` (10: Audacity, Blender, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio), `stonking_on_trixy/` (2): cross-release, `bundle_libc: true`.
+
+### Known caveats
+* `union: true` (legacy `libunionpreload.so`) does not intercept the `openat`-style calls of glibc 2.41 / GLib 2.84; prefer a direct AppRun with path relocation.
+* Host daemons and permissions (`ipp-usb`, SANE udev rules, `/dev/fuse`) stay the host's job; graphics drivers, JACK and PipeWire client libraries always come from the host.
+* APT index signatures (`InRelease`) are not verified; `.deb` files are checked against the index's SHA256 only.
+* The host-library report guesses package names from sonames (`libjack.so.0` shows `libjack0`, Debian desktops usually have `libjack-jackd2-0`).
+* gjs prepends its compiled-in typelib path, so on a host with a different gjs installed the host's `GjsPrivate` typelib wins.
+* A plain `--draft gimp` still needs `GEGL_PATH`, `BABL_PATH` and `GIMP3_SYSCONFDIR` by hand.
+* Not rechecked since v1.0.46/v1.0.50 on a real trixie host (on hold by the user's choice): the trixie QGIS, Pdfbooklet, Weasis and Zoom recipes. Pdfbooklet, Weasis and Zoom need the user's local `.deb` files.
+
+### Not started
+* Parallel `.deb` downloads (item 4 of the v1.0.45 improvement study).
+
+---
+
+## v1.0.0 Baseline (Full `pkg2appimage` v16 Parity + Python Modernization)
 
 ### Architecture (`src/pydeb2ai/`)
 * **`recipe.py`:** Zero-dependency YAML parser (Python stdlib only) with line-number tracking, inline `#` comment stripping (preserving URL fragments), multiline block scalar support (`|`, `|-`, `>`), legacy raw bash line support in `script:`/`post_script:` blocks, optional declarative `env:` block, and strict schema validation that immediately flags unindented keys (such as `exclude:` at column 0).
@@ -20,7 +63,7 @@
 
 ---
 
-## 2. Verified Debian Trixie & Forky Recipe Patterns (Carried from `pkg2appimage` v16)
+## v1.0.0 Verified Debian Trixie & Forky Recipe Patterns (Carried from `pkg2appimage` v16)
 
 1. **`font-manager` (Forky on Trixie, GTK 4):** `bundle_libc: true`, `include_debs` (`glib-networking`, `libpango-*`, `libfontconfig1`), `include_libs` (`libharfbuzz.so.0`, `libpango-*`, `libfontconfig.so.1`), exclude `mesa-libgallium`/`libegl-mesa0`.
 2. **`ghostwriter` (Forky on Trixie, Qt6 / KF6 / QtWebEngine):** `bundle_libc: true`, `include_debs: [libstdc++6]`, `include_libs: [libstdc++.so.6, libgcc_s.so.1, libharfbuzz.so.0]`, wrap `QtWebEngineProcess` via bundled `ld-linux`, virtual `libre2-11-absl*` resolved via `Provides:`.
@@ -33,19 +76,19 @@
 
 ---
 
-## 3. Known Caveats
+## v1.0.0 Known Caveats
 * **`union: true` on modern glibc/GLib:** Legacy `mikix/deb2snap` `preload.c` fails to intercept newer glibc 2.41 / GLib 2.84 file-open syscalls (`openat`/`__open_2`/`statx`) on Debian Trixie. Prefer direct `AppRun` + `APPDIR` path relocation for Python/GTK apps.
 * **Host-side services:** System daemons and kernel permissions (`ipp-usb`, SANE udev rules, `/dev/fuse`) remain host responsibilities.
 
 ---
 
-## 4. v1.0.1 Fixes
+## v1.0.1 (Read-Only Local `.deb` Indexing in `--dry-run`)
 
 1. **Read-Only Local `.deb` Indexing in `--dry-run` (`apt.py`, `cli.py`):** `acquire_recipe_debs()` now returns resolved `Path`s pointing directly to the source `.deb` during `--dry-run` (without copying or creating `./<app>/`), and `cli.py` indexes those paths alongside any cached `work_dir/*.deb` files so local-`.deb` recipes like `Pdfbooklet.yml` resolve their full dependency tree during `--dry-run`.
 
 ---
 
-## 5. v1.0.2 Fixes
+## v1.0.2 (Blank-Line Stanza Split Fix)
 
 1. **Fixed Blank-Line Stanza Split in `index_local_deb()` (`apt.py`):** `dpkg-deb -f` output already ends with a trailing newline, so concatenating `\nFilename: ...` inserted an empty line that caused `parse_packages_text()` to split the stanza into two incomplete records and return `None` (`Indexed 0 local .deb package(s)`). `index_local_deb()` now strips blank lines before appending `Filename:`, logs a warning if parsing ever fails, and is covered by an integration test using real `dpkg-deb --build`.
 
@@ -271,6 +314,8 @@
 * **Code documentation pass (`debver.py`, `recipe.py`, `apt.py`, `apprun.py`, `cli.py`):** Added comprehensive inline comments explaining Debian Policy §5.6.12 version comparison, zero-dependency YAML parsing, deb822 indexing/resolution, AppRun runtime setup, and build pipeline stage ordering (also fixed a stale docstring on `debver._cmp_part.normalize`).
 * **Docs & Tests (`README.md`, `manual.md`, `examples/example.yml`, `tests/test_recipe.py`, `tests/test_appdir.py`):** Documented `wrap_bins:` and build timing summaries, and added unit tests for `wrap_bins:` YAML parsing, `install_wrap_bins_shims()` (including `/bin/sh -n` validation), `_format_duration()`, and automated YAML continuation hygiene across all `verified_yml/` recipes.
 
+---
+
 ## v1.0.26 (2026-12-21)
 * **Full code review & rationalization pass (all modules under `src/pydeb2ai/`):** Reviewed every module for bugs, duplication and missing documentation; behavior of all 30 verified recipes + `examples/example.yml` is unchanged (parsed output verified identical before/after).
 * **Recipe parser (`recipe.py`):**
@@ -300,6 +345,8 @@
 * **Drafter / debver:** `drafter.py` imports cleaned up, Qt6 SVG plugin condition simplified (identical result), shared list loader; `debver._char_order()` restricts "letters" to ASCII per Policy.
 * **Docs & Tests:** Updated `README.md`, `manual.md` and `examples/example.yml`; added 21 regression tests (77 total), including runtime execution of AppRun and shims against a fake `ld-linux`.
 
+---
+
 ## v1.0.27 (2026-12-21)
 * **Recipe boilerplate folded into core (`recipe.py`, `appdir.py`, `apprun.py`, `cli.py`):** Three new top-level keys replace the `script:` lines most verified recipes carried (requested after the v1.0.26 Smplayer-forky DwarFS test build, which completed with zero warnings):
   * `prune_docs: true` deletes `usr/share/{doc,man,info,lintian,bug}` right after extraction (`prune_doc_dirs()`), replacing the `rm -rf usr/share/doc ...` line found in 23 of the 30 recipes. Opt-in rather than default because `Htmldoc.yml` deliberately keeps `usr/share/doc` (htmldoc's built-in help lives there), and 6 recipes never pruned at all.
@@ -311,6 +358,8 @@
 * **Verified recipes migrated (24 files):** `rm -rf usr/share/doc ...` -> `prune_docs: true` (22 recipes), and relocation `sed` + AppRun `sed` -> `binpatch_files:` (Gthumb, Hardinfo2, Smplayer-forky, Uget, Xsane). A programmatic check confirmed each migrated recipe equals its original minus exactly the folded lines (ingredients, env and remaining script unchanged). `Htmldoc.yml` keeps its explicit prune line. Only difference from the old `sed`: `/usr/bin/env` strings inside the patched binaries are now preserved.
 * **Docs & Tests:** Updated `README.md`, `manual.md` (schema table, build lifecycle, bundle_libc pairing rules) and `examples/example.yml`; added 9 tests (86 total), including runtime checks of the AppRun `cd` with relative arguments and a relative debug log, and a guard that verified recipes no longer use the old boilerplate.
 
+---
+
 ## v1.0.28 (2026-12-21)
 * **Test coverage (requested after the v1.0.27 Smplayer-forky and Xsane test builds, both zero warnings):** 16 new tests (102 total); line coverage of `src/pydeb2ai` rose from 69% to 81% (`cli.py` 18% -> 69%, `apt.py` 72% -> 83%, `appdir.py` 73% -> 84%, `packager.py` 64% -> 69%). Coverage was measured in the dev sandbox only; `coverage` is not a project dependency.
   * New `tests/test_pipeline.py`: offline end-to-end build. A synthetic `.deb` built with `dpkg-deb --root-owner-group` runs through `cli.main()` with only `build_type2_appimage()` mocked, checking the order-sensitive result (AppRun contents and `cd "$HERE/usr"`, `prune_docs`, `binpatch_files`, `wrap_bins` shim, `env:`, `script:`/`post_script:`), that a rebuild starts from a clean AppDir, that `--dry-run` writes nothing, that a failing `script:` aborts before packaging, that invalid recipes report a line number, and `--version`.
@@ -318,6 +367,8 @@
   * `tests/test_appdir.py`: runs the glycin `bwrap` shim against a fake loader (path mapping into the AppDir, private lib dirs, refusal without a loader, idempotent install); `get_initial_icon()` preference (256 > 512 > ... > pixmaps); native `generate_pixbuf_cache()` with a fake `gdk-pixbuf-query-loaders` (relative module dir, existing cache untouched); `-o` output renaming also renames the `.zsync`; `-u` update info passed to appimagetool; tool failures log the tool output and raise; uruntime `--appimage-addupdinfo` with `TARGET_APPIMAGE`, where a failure only warns.
 * **Bugfix found by the new tests (`cli.py`):** `_setup_logging()` dropped the previous run's log handlers without closing them, leaking an open log file per build when `main()` runs more than once in a process (seen as `ResourceWarning: unclosed file`). Handlers are now removed and closed.
 * **Docs:** Updated `README.md`, `manual.md` (test-suite section) and `examples/example.yml` version strings.
+
+---
 
 ## v1.0.29 (2026-12-21)
 * **New verified recipe: `verified_yml/resolute_on_trixy/Gthumb-resolute.yml`** (31 total). gthumb 4.0.4 (GTK4) from `ppa:ubuntuhandbook1/gthumb` on Ubuntu 26.04 "resolute", run on Debian trixie with `bundle_libc: true`. The first `--draft` build showed three problems:
@@ -338,6 +389,8 @@
 * **Known limitation: GTK 4.20+ symbolic icons with elementary-xfce:** `GTK_DEBUG=icontheme` showed GTK 4.22 drawing symbolic SVGs with its own renderer. It rejects many files (`Failed to convert ... to node`), but those still display; the blank icons are ones that convert without an error, from elementary-xfce 0.21. With the Adwaita theme every icon shows, and no glycin/`bwrap`/library error appeared, so this is a GTK 4.22 + theme incompatibility, not packaging. A hicolor fallback linking the bundled Adwaita symbolic icons was tried in this release and removed: the theme already has these icon names, so GTK never reaches hicolor for them.
 * **Docs & Tests:** Updated `README.md`, `manual.md` (build lifecycle, bundle_libc helpers, pairing rules, `--draft` PPA example, new recipe pattern D) and `examples/example.yml`. Added 8 tests (110 total), including an end-to-end pipeline check that a bundled plugin and scanner produce the GST_* AppRun settings and a wrapped scanner, and that a recipe's own `GST_*` values win.
 
+---
+
 ## v1.0.30 (2026-12-21)
 * **Mesa exclusions in all verified recipes:** A full check of `main` after v1.0.29 found 6 of the 31 verified recipes not excluding all three host-GPU-stack packages the project rule requires (`mesa-libgallium`, `libegl-mesa0`, `libglx-mesa0`):
   * `Font-Manager.yml` (forky, `bundle_libc`, GTK4) lacked `libglx-mesa0`, so it could bundle Forky's GLX Mesa driver instead of using the host's.
@@ -346,12 +399,16 @@
   All six now list the missing packages; the change only adds lines. An exclusion is a no-op when a package isn't pulled in, so builds that never bundled Mesa are unchanged.
 * **Guard test (`tests/test_recipe.py`):** Every recipe under `verified_yml/` must exclude all three Mesa packages, so the rule can't regress (111 tests).
 
+---
+
 ## v1.0.31 (2026-12-21)
 * **New verified recipe: `verified_yml/resolute_on_trixy/Kate-resolute.yml`** (32 total). Kate 25.12.3 (Qt6/KF6) from Ubuntu 26.04 "resolute" on Debian trixie, `bundle_libc: true`. The `--draft` recipe built and ran on the first try; the only manual addition is `sonnet6-plugins`.
 * **Spell checking for KDE apps (`drafter.py`):** Kate logged `kf.sonnet.core: Sonnet: No speller backends available!` because Sonnet's hunspell/aspell backends live in a separate package that apps only recommend. `--draft` now adds `sonnet6-plugins` when `libkf6sonnetcore6` is in the dependency tree (`sonnet-plugins` for KF5's `libkf5sonnetcore5`). The plugins read the host's dictionaries (`/usr/share/hunspell`).
 * **setuid/setgid bits cleared (`appdir.py`, `normalize_permissions()`):** The Kate build pulled PAM in through polkit, and appimagetool warned about `usr/sbin/unix_chkpwd` and `pam_extrausers_chkpwd` (mode 2755). AppImages are mounted `nosuid`, so these bits never grant privileges, and appimagetool says the warning may become a build error. Permission normalization, the last step before packaging, now clears them and logs which files changed.
 * **Known harmless message:** `qt.qpa.services: Failed to register with host portal ... Connection already associated with an application ID` comes from Qt registering its app ID with xdg-desktop-portal on a connection that already has one; it has no visible effect.
 * **Docs & Tests:** Updated `README.md`, `manual.md` and `examples/example.yml`; added 3 tests (114 total).
+
+---
 
 ## v1.0.32 (2026-12-21)
 * **New verified recipe: `verified_yml/resolute_on_trixy/Foliate-resolute.yml`** (33 total). Foliate 3.3.0, an e-book reader written in gjs (GNOME JavaScript) on GTK4, libadwaita and WebKitGTK 6.0, from Ubuntu 26.04 "resolute" on Debian trixie with `bundle_libc: true`. Chosen as a stress test: nothing verified before used gjs or WebKitGTK. Four build-and-run rounds found four core problems; with them fixed, the recipe is exactly what `--draft` writes, and the user confirmed EPUBs open and render, with working table of contents and page turning.
@@ -369,6 +426,7 @@
 * **Known harmless messages:** `Requiring Tracker ... Typelib file for namespace 'Tracker' not found` (Foliate optionally asks GNOME's file indexer, Tracker/LocalSearch over D-Bus, where a library book's file went; Xfce runs no indexer, so bundling the typelib would not help and Foliate carries on without it); `Attempting to run a JS callback during shutdown` (gjs blocking callbacks while Foliate's window closes); `webkit_settings_set_enable_hyperlink_auditing is deprecated and does nothing` (Foliate calls a removed WebKit setting), plus the GTK `gtk.css` theme-parser and `pixman_region32_init_rect` messages already noted for gthumb.
 * **Docs & Tests:** Updated `README.md`, `manual.md` (build lifecycle, `bundle_libc` section) and `examples/example.yml`. Added 10 tests (124 total): shebang options and ELF interpreters, private typelib dirs, `~really` versions, script-launcher scanning in `--draft`, WebKitGTK relocation, the GTK 4.20+ `GDK_DISABLE` default, and the verified recipe.
 
+---
 
 ## v1.0.33 (2026-12-21)
 * **New verified recipe: `verified_yml/resolute_on_trixy/Audacity-resolute.yml`** (34 total). Audacity 3.7.7 (wxWidgets on GTK3) from Ubuntu 26.04 "resolute" on Debian trixie, `bundle_libc: true`. The user confirmed playback, recording, built-in and Nyquist effects, and MP3/FLAC export; Preferences > Libraries finds FFmpeg (avformat 62.3, avcodec 62.11, avutil 60.8) and LAME 3.101. First recipe built and smoke-tested in the dev sandbox before the user's run: the sandbox can now reach archive.ubuntu.com, so `--draft --host trixie`, builds and an `xvfb-run` launch work there. The recipe is the `--draft` output plus `AUDACITY_PATH` and one `script:` block (both below).
@@ -382,6 +440,7 @@
 * **Known harmless:** without sound hardware Audacity shows "Could not find any audio devices" (sandbox only). Audio uses the host's `libasound` and `libjack` (both excluded), so the host needs `libjack-jackd2-0`.
 * **Docs & Tests:** Updated `README.md`, `manual.md` (`--draft`, `bundle_libc` AppRun, new recipe pattern E, test list) and `examples/example.yml`. Added 10 tests (134 total): `Exec=env` launchers (3), loader aliases (2), dwz debug links, plain/UTF-32 soname discovery, soname-to-package mapping, the draft end to end, and the verified recipe.
 
+---
 
 ## v1.0.34 (2026-12-22)
 * **New verified recipe: `verified_yml/resolute_on_trixy/Kdenlive-resolute.yml`** (35 total). Kdenlive 25.12.3 (Qt6/KF6, MLT 7.36) from Ubuntu 26.04 "resolute" on Debian trixie, `bundle_libc: true`. Built and smoke-tested in the dev sandbox first (import a clip, put it on the timeline, render an H.264/AAC MP4 through `kdenlive_render`/`melt`); the user then confirmed on trixie that editing, effects, transitions and rendering work. The `--draft` output did not start, so the recipe adds:
@@ -395,6 +454,7 @@
 * **Known harmless:** about 80 `plugin not available: ...` lines (effects Kdenlive hides or whose plugins are not packaged, the same in every run), QML `TypeError: Cannot read property ... of undefined` from `Ruler.qml`/`Timeline.qml` while the timeline loads, `Failed to register with host portal ... App info not found for 'org.kde.kdenlive'` (the app is not installed on the host), PipeWire `spaVisitChoice: parse error` for IEC958 outputs.
 * **Docs & Tests:** Updated `README.md`, `manual.md` (`--draft`, new recipe pattern F, test list) and `examples/example.yml` (`QML_IMPORT_PATH` for Qt6). Added 2 tests (136 total): `--draft` `QML_IMPORT_PATH`, and the verified recipe.
 
+---
 
 ## v1.0.35 (2026-12-22)
 Improvements from the Audacity and Kdenlive work: the manual fixes those two recipes needed are now done by the tool. An unedited `--draft kdenlive` now builds an AppImage that starts, imports a clip and renders an H.264/AAC MP4 in the dev sandbox; the v1.0.34 draft stopped at the splash screen. The verified Kate, Audacity and Kdenlive recipes were rebuilt and still start (Audacity: 100 plugins valid, 0 invalid, `rms.ny` included). No recipe file changed.
@@ -407,6 +467,7 @@ Improvements from the Audacity and Kdenlive work: the manual fixes those two rec
 * **`--draft` lists skipped Recommends (`apt.py`, `drafter.py`):** `Recommends:` is now parsed from the APT index. Recommended packages the draft does not add, that are in the index and not excluded, appear under `packages:` as `# - frei0r-plugins` lines (Kdenlive: frei0r-plugins, mediainfo, swh-plugins). They stay off by default; Kdenlive's own startup check then reports "Missing package: Frei0r effects" until uncommented.
 * **Docs & Tests:** Updated `README.md`, `manual.md` (`--draft`, recipe keys, `bundle_libc` features, new "Read the build reports" item, test list) and `examples/example.yml` (`wrap_bins`, `auto_wrap_bins`). Added 12 tests (148 total), new `tests/test_report.py`.
 
+---
 
 ## v1.0.36 (2026-12-22)
 * **New verified recipe: `verified_yml/resolute_on_trixy/Gimp-resolute.yml`** (36 total). GIMP 3.2.2 (GTK3, GEGL 0.4.70, babl 0.1.124, Python 3.14 plug-ins) from Ubuntu 26.04 "resolute" on Debian trixie, `bundle_libc: true`, 125 MB. Checked in the dev sandbox first (129 plug-ins registered, 13 of them Python; Python-Fu and Script-Fu batch runs; the Python filter Foggify; PNG/JPEG/WebP/TIFF export through the C file plug-ins), then confirmed by the user on trixie. The `--draft` output started, but needed:
@@ -418,6 +479,7 @@ Improvements from the Audacity and Kdenlive work: the manual fixes those two rec
 * **Known harmless:** `Application icon missing: /usr/share/icons/hicolor/...` (GIMP's window icon comes from the compiled-in `/usr` prefix returned by `gimp_installation_directory()`, which has no environment override).
 * **Docs & Tests:** Updated `README.md`, `manual.md` (`wrap_bins` key, new recipe pattern G, test list) and `examples/example.yml`. Added 2 tests (150 total): glob patterns with non-executable backups, and the verified recipe.
 
+---
 
 ## v1.0.37 (2026-12-22)
 * **New verified recipe: `verified_yml/resolute_on_trixy/Krita-resolute.yml`** (37 total). Krita 6.0.1 (Qt6/KF6, Python 3.14 plug-ins via PyQt6, MLT 7) from Ubuntu 26.04 "resolute" on Debian trixie, `bundle_libc: true`, 341 MB. Checked in the dev sandbox first (brush bundles, ICC profiles, painting, 26 Python plug-ins and the Krita Python API through `kritarunner`, QML dockers, `--export` to PNG/JPEG/WebP/TIFF/PSD/ORA/KRA/EXR/JXL/HEIF/AVIF), then confirmed by the user on trixie. All but the last fix come from Krita deriving its prefix from `/proc/self/exe` (the bundled `ld-linux` in `usr/lib/x86_64-linux-gnu`, so prefix `usr/lib/`):
@@ -428,6 +490,7 @@ Improvements from the Audacity and Kdenlive work: the manual fixes those two rec
 * **Idea, not done:** a loader whose real path is in `usr/bin` would give every app that finds its data as `<exe dir>/../share` the right prefix without symlinks; it changes all recipes, so it needs its own testing.
 * **Docs & Tests:** Updated `README.md` and `manual.md` (new recipe pattern H, test list). Added 1 test (151 total).
 
+---
 
 ## v1.0.38 (2026-12-22)
 * **New verified recipe: `verified_yml/resolute_on_trixy/Obs-studio-resolute.yml`** (38 total). OBS Studio 32.1.0 (Qt6, Python 3.14 and LuaJIT scripting) from Ubuntu 26.04 "resolute" on Debian trixie, `bundle_libc: true`, 155 MB. Checked in the dev sandbox first (all 19 plugins load, Python and Lua scripts, XSHM screen capture, colour/text sources, MKV and Hybrid MP4 recording), then confirmed by the user on trixie (XFCE/X11, AMD GPU: Xcomposite capture, PulseAudio-on-PipeWire audio, x264 and VAAPI H.264/HEVC/AV1). Added to the `--draft` output:
@@ -437,6 +500,7 @@ Improvements from the Audacity and Kdenlive work: the manual fixes those two rec
 * **Not tested:** virtual camera (needs host `v4l2loopback-dkms`), NVENC, PipeWire portal capture on Wayland.
 * **Docs & Tests:** Updated `README.md` and `manual.md` (new recipe pattern I, test list). Added 1 test (152 total).
 
+---
 
 ## v1.0.39 (2026-12-22)
 Improvements from the GIMP, Krita and OBS Studio work, so `--draft` produces the fixes those recipes needed by hand:
@@ -451,6 +515,7 @@ Improvements from the GIMP, Krita and OBS Studio work, so `--draft` produces the
 * **Log fix:** the path list in `binpatch_files:` log lines only names real `/usr/<share|lib|bin|...>` paths, not random bytes such as `/usr/shaI3` in compressed data.
 * **Docs & Tests:** Updated `manual.md` (draft section, build reports, test list). Added 8 tests (160 total).
 
+---
 
 ## v1.0.40 (2026-12-22)
 * **New verified recipe: `verified_yml/resolute_on_trixy/Inkscape-resolute.yml`** (39 total). Inkscape 1.4.3 (GTK3, Python 3.14 extensions) from Ubuntu 26.04 "resolute" on Debian trixie, `bundle_libc: true`, 118 MB. Checked in the dev sandbox (GUI with the full Extensions menu, PNG/PDF export, DXF/HPGL/optimized-SVG output extensions, Color > Greyscale effect), then confirmed by the user on trixie. Added to the `--draft` output by hand: `INKSCAPE_COMMAND: "$HERE/AppRun"` (inkex re-runs `inkscape` for text-to-path; the raw binary failed with "libgiomm-2.4.so.1: cannot open"), `python3-gi` + `gir1.2-gtk-3.0` (`inkex.gui`), `wrap_bins:` `gio-launch-desktop` and `dconf-service`.
@@ -459,6 +524,7 @@ Improvements from the GIMP, Krita and OBS Studio work, so `--draft` produces the
 * **AppRun raises the open-file limit:** libc and native AppRuns raise the soft `ulimit -n` to the hard limit, at most 65536. The user's first trixie run crashed with "Too many open files": GtkSourceView 4 with libxml2 2.15 keeps ~700 `.lang` files open once the XML editor is built.
 * **Docs & Tests:** Updated `README.md` and `manual.md` (draft section, AppRun section, new recipe pattern J, test list). Added 5 tests (165 total).
 
+---
 
 ## v1.0.41 (2026-12-22)
 * **New verified recipe: `verified_yml/resolute_on_trixy/Blender-resolute.yml`** (40 total). Blender 5.0.1 (embedded Python 3.14) from Ubuntu 26.04 "resolute" on Debian trixie, `bundle_libc: true`, 333 MB. Checked in the dev sandbox (GUI; Cycles CPU, EEVEE and Workbench renders on OpenGL and Vulkan/lavapipe; glTF/FBX/OBJ export, glTF/FBX import; H.264 video), then confirmed by the user on trixie. Added to the `--draft` output by hand: `BLENDER_SYSTEM_PYTHON` (Blender ignores `PYTHONHOME`: "No module named 'encodings'"), `BLENDER_SYSTEM_RESOURCES`, `python3-openimageio`/`python3-zstandard`, `wrap_bins:` `gio-launch-desktop`, and `script:` fixes for two bugs in Ubuntu's package (Python 3.14 annotations lost by `orientation_helper`, so FBX/BVH operators had no options; FBX light import setting the removed `cycles.cast_shadow`).
@@ -467,31 +533,57 @@ Improvements from the GIMP, Krita and OBS Studio work, so `--draft` produces the
 * **Wrapped Python keeps `usr/bin/python3.<minor>`** as a link to the `python3` shim. The user's first trixie run failed FBX/glTF export with "No module named 'numpy'": Blender looks for `python3.14` to set `sys.executable`, took `python` from `PATH` instead, and the user's activated venv (`pyvenv.cfg`) became Python's prefix.
 * **Docs & Tests:** Updated `README.md` and `manual.md` (draft section, AppRun section, new recipe pattern K, test list). Added 5 tests (170 total).
 
+---
 
-## v1.0.50 (2026-12-22)
-Native trixie and forky recipe sets for the same 28 apps.
-* **`verified_yml/trixy_on_trixy/`** gains the 10 apps that were only Forky-on-Trixie (Font-Manager, GhostWriter, Gthumb, Hardinfo2, Htmldoc, Okular, Pdfarranger, Qpwgraph, Smplayer, Uget) as native trixie recipes: no `bundle_libc`/`loader_in_bin`, trixie sources, the v1.0.49 `--draft` additions (KDE platform theme, Sonnet, Qt image formats, GStreamer plugins for Font Manager). 28 recipes.
-* **New `verified_yml/forky_on_forky/`:** the same 28 apps as native forky recipes. Qt6 for VLC 3.0.24-6 and QDirStat 2.0 (forky's builds moved from Qt5); HexChat (gone from testing and unstable) and XSane (unstable only) take trixie as a fallback suite; QGIS 3.44 from Debian itself; DVDStyler from deb-multimedia forky; SMPlayer keeps the mpv wrapper that drops `--input-x11-keyboard` (mpv 0.42), without the loader.
-* **AppRun:** a native AppDir with bundled GObject typelibs now gets the generated native script (which sets `GI_TYPELIB_PATH`) instead of the upstream AppRun binary. Native Pdfarranger stopped with "Namespace Gtk not available" before. gnome-disk-utility now also gets the script (checked: starts).
-* **Checked:** every recipe parses and resolves. In real `debian:trixie` and `debian:forky` Docker containers, each recipe was built and started as a normal user under Xvfb, with only the libraries each build says the host must provide installed: all 25 forky recipes and 24 of 25 trixie recipes build and open their main window (Okular and MuPDF opened a PDF, SMPlayer played a video through mpv, VLC/QDirStat Qt6 fixed after the first pass). Not checked: trixie QGIS (qgis.org redirects to a host this sandbox cannot reach), Pdfbooklet, Weasis and Zoom (local `.deb` files), WebHTTrack's browser hand-off (no browser in the container).
-* **Docs & Tests:** `README.md`, `manual.md` (native recipe sets, test list). Added 5 tests (226 total).
+## v1.0.42 (2026-12-22)
+Lessons from the Inkscape and Blender recipes.
+* **AppRun hides a host venv from the bundled Python:** when Python is bundled, `PATH` entries whose parent holds a `pyvenv.cfg` are dropped and `VIRTUAL_ENV` is unset. Blender's numpy failure on the user's machine came from a venv `bin` on `PATH` (v1.0.41 fixed it for Blender with the `python3.14` link).
+* **Build report: Python modules not bundled.** The app's own `.py` imports are checked against the bundled Python; a missing module that a `python3-*` package provides is a WARNING naming the package, other misses are INFO. Modules built into the app's executable (Blender's `bl_math`) are recognised and skipped. Found the Inkscape recipe's missing pyparsing/PIL/zstandard.
+* **Python import scan** (shared by `--draft` and the report) only counts real import statements, not docstring prose ("import it into ..."), and `--draft` logs the importing file for each added or suggested `python3-*` package.
+* **Symlinks out of the AppImage:** listed in the build report; `usr/lib/python3.X/sitecustomize.py -> /etc/python3.X/...` is removed.
+* **`gst-ptp-helper`** moved from the unwrapped-helper WARNING to the INFO line.
+* **Inkscape recipe:** added `python3-pyparsing` (HPGL import, sandbox-tested), `python3-pil` and `python3-zstandard` (Affinity Designer / Vectornator import).
+* **Docs & Tests:** Updated `manual.md` (draft section, AppRun section, new build-report section, test list). Added 8 tests (178 total).
 
-## v1.0.49 (2026-12-22)
-Verified recipes drop the library lists the host check now covers (recipes, tests and docs only, no code change).
-* **21 cross-release recipes** (10 resolute, 9 forky, 2 stonking) no longer list `libstdc++6`, `libpango-1.0-0`, `libpangocairo-1.0-0`, `libpangoft2-1.0-0`, `libfontconfig1`, `libgpg-error0` in `include_debs:` or `libstdc++.so.6`, `libgcc_s.so.1`, `libharfbuzz.so.0`, the Pango sonames, `libfontconfig.so.1`, `libgpg-error.so.0`, `libwayland-client.so.0` in `include_libs:`; each has a header line saying so. Functional entries stay: `glib-networking`, the GStreamer plugin packages, the bundled Python. The four native trixie recipes are unchanged.
-* **Checked:** Simone's trixie build of Inkscape without the lists (v1.0.48: bundled libgpg-error0 and libfontconfig1, kept libharfbuzz.so.0, no warnings). In the dev sandbox (Ubuntu 24.04 host) the trimmed Audacity, Foliate, GIMP, gThumb, Kate, Krita, OBS Studio, Blender, Geeqie and Pdfarranger (stonking) recipes, plus Inkscape and Kdenlive from v1.0.48, build with no new warnings and start under Xvfb. The 9 forky recipes (Font-Manager, GhostWriter, gThumb, Hardinfo2, Okular, Pdfarranger, Qpwgraph, SMPlayer, uGet; Htmldoc too) build with no warnings and start; for forky the check also bundles `libstdc++6` (libkf6codecs6 needs >= 16, the sandbox has 14.2). GhostWriter needed `QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox` only because the sandbox runs as root, and Qpwgraph needed the sandbox's missing `libpipewire-0.3-0` (host-provided by design).
-* **Tests:** the v1.0.45 libgpg-error pairing test is replaced by one that no `bundle_libc` verified recipe lists these overrides and none turns the host check off; the Inkscape recipe test is updated (221 total).
-* **Docs:** `manual.md` patterns A, B, F, J and the test list.
+---
 
-## v1.0.48 (2026-12-22)
-Host check: the build bundles what the building host lacks, instead of hand-written lists.
-* **Packages (`hostcheck.py`, APT phase):** every resolved package's versioned `Pre-Depends`/`Depends` on a package `data/excludedeblist` leaves to the host is compared with the host's `/var/lib/dpkg/status` (native architecture first, `Provides` honoured). A library package the host has too old or not at all is resolved and bundled with its own dependencies, logged as `Host check: bundling libgpg-error0 (libgcrypt20 needs libgpg-error0 (>= 1.56), host has 1.47-3build2.1)`. `=` pins and upper bounds are skipped (the study's `libcairo2`/`breeze-wallpaper` false positives). Drivers (Mesa, libgl1, libegl1, libgbm1, libdrm2) and, without `bundle_libc`, `libc6` are never bundled (WARNING when installed but too old); non-library packages and the recipe's own `exclude:`/`pretend:` choices are only listed. Runs in `--dry-run`. `PackageEntry.relations_raw` keeps the versioned relation text; `AptResolver.entries`/`keep_excluded()` are new.
-* **Libraries (prune phase):** a stdlib ELF reader (`.dynsym`, `.gnu.version_d`, `.gnu.version_r`) compares each `data/excludelist` library a bundled file needs with the host's copy (`ldconfig -p` + lib dirs, same ELF class/machine). It is kept when the host has none, lacks a version node bundled files need (`GLIBCXX_3.4.34`) or lacks a symbol the bundled copy defines and bundled files use. Libraries of packages bundled by the first step are kept outright. libGL/EGL/GLX/GLdispatch/OpenGL/gbm/drm/glapi, libjack and libpipewire are never kept (WARNING only if the host copy lacks symbols). After pruning, host libraries missing symbol versions bundled files need are a WARNING.
-* **Needless overrides:** INFO lines name the recipe's `include_debs:`/`include_libs:` entries this host already satisfies (Inkscape on the Ubuntu 24.04 sandbox: `libstdc++6`, the three Pango packages).
-* **`host_check:` key (default `true`) and `--no-host-check`** build exactly as before.
-* **`--draft`** no longer writes the cross-release ABI overrides (libstdc++/libgcc_s/harfbuzz, Pango, Fontconfig, wayland-client, libgpg-error); a note says the build's host check covers them.
-* **Checked in the dev sandbox (Ubuntu 24.04 host, so older than resolute like trixie):** the verified Inkscape and Kdenlive recipes with every `include_debs:`/`include_libs:` entry removed. Inkscape: the check bundled `libgpg-error0` (libgpgme45 needs >= 1.50) and `libfontconfig1` (libpangoxft needs >= 2.17.0) and kept `libharfbuzz.so.0` (`hb_ft_font_get_ft_face` and 2 more); PNG export and the GUI work. Kdenlive: bundled `libgpg-error0` (libgcrypt20 needs >= 1.56), kept `libwayland-client.so.0` (`wl_display_create_queue_with_name`); GUI starts, `melt` renders an MP4. Prepare phase stays a few seconds.
-* **Docs & Tests:** `manual.md` (new Host Check section, key table, CLI table, build lifecycle, pairing rules, test list), README, `examples/example.yml`. Added 16 tests (221 total); the compiled-library tests need `gcc`.
+## v1.0.43 (2026-12-22)
+Apps see their own executable in usr/bin.
+* **`loader_in_bin: true` (new recipe key, opt-in, `bundle_libc` only):** the build copies the bundled `ld-linux` to `usr/bin/` (a real copy, since `/proc/self/exe` resolves symlinks), and AppRun, every `ld-linux` shim (`python3`, `wrap_bins:`, auto-wrapped helpers, QtWebEngine, gst-plugin-scanner) and the glycin `bwrap` shim prefer that copy. Programs run as `ld-linux prog` see the loader as their own executable, so apps that build paths from its directory now find `usr/` instead of `usr/lib/<triplet>/`. Off by default (Simone's choice), so the other recipes start exactly as before; the default can flip after more recipes prove it.
+* **Krita recipe:** `loader_in_bin: true` replaces `KRITA_PLUGIN_PATH` and the `usr/lib/share` and `krita-python-libs` symlinks. Sandbox: identical resource database (brushes, presets, patterns, bundles), Python plug-in path, KRA/WebP/JXL export, GUI starts; the "Duplicated action name" lines are gone (the `usr/lib/share` link made Krita read its action files twice).
+* **Blender recipe:** `loader_in_bin: true` replaces `BLENDER_SYSTEM_PYTHON`. Sandbox: GUI, Cycles render, glTF/FBX export with numpy, also with a venv first in `PATH`. `BLENDER_SYSTEM_RESOURCES` stays (absolute scripts path).
+* **Audacity** keeps the old layout: its `<loader>-h` plugin-host link would have to move to `usr/bin`.
+* **Docs & Tests:** `manual.md` (key table, bundle_libc section, patterns E, H, K, test list), `examples/example.yml`, README. Added 5 tests (183 total).
+
+---
+
+## v1.0.44 (2026-12-22)
+`--draft` adds `loader_in_bin` by itself.
+* **`--draft` emits `loader_in_bin: true`** under `bundle_libc` when an ELF file of the app or its sibling packages looks up its own executable: it reads `/proc/self/exe` or imports Qt's `QCoreApplication::applicationDirPath()`/`applicationFilePath()`. The files are named in a comment above the key and in the log. On resolute this flags Krita, Blender, GIMP, Kdenlive, OBS Studio and Inkscape, not Audacity.
+* **Checked against the apps that did not need it:** the verified GIMP, Kdenlive, OBS Studio and Inkscape recipes, built with `loader_in_bin: true` in the dev sandbox, start and work as before (GIMP: 1024 PDB procedures, GEGL filter, PNG/JPEG/WebP/TIFF export, GUI; Kdenlive: QML welcome screen; OBS: modules load, GUI; Inkscape: PNG/PDF export, DXF and optimized-SVG Python extensions, text-to-path, GUI). Their verified recipes are unchanged.
+* **Docs & Tests:** `manual.md` (draft section, key table, test list), README, `examples/example.yml`. Added 4 tests (187 total).
+
+---
+
+## v1.0.45 (2026-12-22)
+Review of all 40 verified recipes against v1.0.44 (recipes and tests only, no code change).
+* **Checked:** every recipe parses with strict key validation and resolves (`--dry-run`); Pdfbooklet, Weasis and Zoom need the user's local `.deb` files. The 12 Ubuntu and 10 forky recipes were compared with fresh v1.0.44 `--draft` output. The 21 changed recipes were built in the dev sandbox and started under Xvfb (Kdenlive also rendered an MP4 through the auto-wrapped `melt`).
+* **`libgpg-error0` + `libgpg-error.so.0`** added to Foliate, Kate, GIMP, Kdenlive, Krita, gThumb (resolute), Geeqie, Pdfarranger (stonking, forky), Font-Manager, GhostWriter, Okular: libgcrypt 1.12 in resolute, stonking and forky needs libgpg-error >= 1.56, trixie has 1.51 (Inkscape's startup failure in v1.0.40).
+* **`loader_in_bin: true`** (what the v1.0.44 draft emits) added to Kate, GIMP, OBS Studio, Inkscape, Kdenlive, Geeqie and SMPlayer.
+* **Kdenlive:** `wrap_bins:` and the MLT/frei0r/LADSPA `env:` lines removed (automatic since v1.0.35); `qml6-module-qtquick-effects` added. **Kate:** KDE platform theme, image formats, `QML_IMPORT_PATH`, binpatch on `libkateprivate` (the binary has no `/usr` paths). **GIMP:** `gimp-debug-tool-3.2` wrapped. **Geeqie:** `binpatch_files: usr/bin/geeqie`.
+* **forky:** `libwayland-client.so.0` kept in Font-Manager, gThumb, Hardinfo2, Okular, Pdfarranger, Qpwgraph, Uget, GhostWriter (KF6GuiAddons needs `wl_display_create_queue_with_name`, wayland >= 1.23); `libfontconfig1` kept in GhostWriter and Qpwgraph.
+* **Tests:** Kate, Kdenlive and GIMP recipe tests updated; 1 new test (188 total).
+
+---
+
+## v1.0.46 (2026-12-22)
+An unreachable PPA or source stops the build.
+* **No silent fallback:** a `ppas:` or `sources:` line where no component's `Packages` index can be read (host down, proxy refusal, PPA name typo, PPA without builds for the dist) now stops the build and `--draft` with `N APT source(s) unreachable, stopping so no package comes from the wrong archive`, listing each line with its HTTP/network reason and what to check. Before, the failure was a DEBUG line and the resolver took the package from the main archive: the recipe review built Gthumb-resolute as gThumb 3.12 instead of the PPA's 4.0.4. Every line is tried first, so all broken lines are reported at once.
+* **Missing components only warn:** a line where some components have an index and others don't logs a WARNING naming each missing one (it was DEBUG). A published but empty index counts as reachable.
+* **Checked:** the verified Gthumb-resolute recipe still resolves gThumb 4.0.4 from the PPA with `--dry-run`; the same recipe with a misspelt PPA name stops after the index step.
+* **Docs & Tests:** `manual.md` (`ppas` key, common errors, test list). Added 6 tests (194 total).
+
+---
 
 ## v1.0.47 (2026-12-22)
 From the study of Simone's v1.0.45 Kdenlive and GIMP build logs: fewer hand-written `wrap_bins:`, checked downloads, a readable end of log.
@@ -503,42 +595,42 @@ From the study of Simone's v1.0.45 Kdenlive and GIMP build logs: fewer hand-writ
 * **Checked:** the verified Kdenlive recipe built in the dev sandbox with `Warnings  : none` and 656 `.deb`s checked; the wrapped `kioworker` prints its usage, the GUI starts.
 * **Docs & Tests:** `README.md`, `manual.md` (key table, AppRun section, build steps, build reports, test list), `examples/example.yml`. Added 11 tests (205 total).
 
-## v1.0.46 (2026-12-22)
-An unreachable PPA or source stops the build.
-* **No silent fallback:** a `ppas:` or `sources:` line where no component's `Packages` index can be read (host down, proxy refusal, PPA name typo, PPA without builds for the dist) now stops the build and `--draft` with `N APT source(s) unreachable, stopping so no package comes from the wrong archive`, listing each line with its HTTP/network reason and what to check. Before, the failure was a DEBUG line and the resolver took the package from the main archive: the recipe review built Gthumb-resolute as gThumb 3.12 instead of the PPA's 4.0.4. Every line is tried first, so all broken lines are reported at once.
-* **Missing components only warn:** a line where some components have an index and others don't logs a WARNING naming each missing one (it was DEBUG). A published but empty index counts as reachable.
-* **Checked:** the verified Gthumb-resolute recipe still resolves gThumb 4.0.4 from the PPA with `--dry-run`; the same recipe with a misspelt PPA name stops after the index step.
-* **Docs & Tests:** `manual.md` (`ppas` key, common errors, test list). Added 6 tests (194 total).
+---
 
-## v1.0.45 (2026-12-22)
-Review of all 40 verified recipes against v1.0.44 (recipes and tests only, no code change).
-* **Checked:** every recipe parses with strict key validation and resolves (`--dry-run`); Pdfbooklet, Weasis and Zoom need the user's local `.deb` files. The 12 Ubuntu and 10 forky recipes were compared with fresh v1.0.44 `--draft` output. The 21 changed recipes were built in the dev sandbox and started under Xvfb (Kdenlive also rendered an MP4 through the auto-wrapped `melt`).
-* **`libgpg-error0` + `libgpg-error.so.0`** added to Foliate, Kate, GIMP, Kdenlive, Krita, gThumb (resolute), Geeqie, Pdfarranger (stonking, forky), Font-Manager, GhostWriter, Okular: libgcrypt 1.12 in resolute, stonking and forky needs libgpg-error >= 1.56, trixie has 1.51 (Inkscape's startup failure in v1.0.40).
-* **`loader_in_bin: true`** (what the v1.0.44 draft emits) added to Kate, GIMP, OBS Studio, Inkscape, Kdenlive, Geeqie and SMPlayer.
-* **Kdenlive:** `wrap_bins:` and the MLT/frei0r/LADSPA `env:` lines removed (automatic since v1.0.35); `qml6-module-qtquick-effects` added. **Kate:** KDE platform theme, image formats, `QML_IMPORT_PATH`, binpatch on `libkateprivate` (the binary has no `/usr` paths). **GIMP:** `gimp-debug-tool-3.2` wrapped. **Geeqie:** `binpatch_files: usr/bin/geeqie`.
-* **forky:** `libwayland-client.so.0` kept in Font-Manager, gThumb, Hardinfo2, Okular, Pdfarranger, Qpwgraph, Uget, GhostWriter (KF6GuiAddons needs `wl_display_create_queue_with_name`, wayland >= 1.23); `libfontconfig1` kept in GhostWriter and Qpwgraph.
-* **Tests:** Kate, Kdenlive and GIMP recipe tests updated; 1 new test (188 total).
+## v1.0.48 (2026-12-22)
+Host check: the build bundles what the building host lacks, instead of hand-written lists.
+* **Packages (`hostcheck.py`, APT phase):** every resolved package's versioned `Pre-Depends`/`Depends` on a package `data/excludedeblist` leaves to the host is compared with the host's `/var/lib/dpkg/status` (native architecture first, `Provides` honoured). A library package the host has too old or not at all is resolved and bundled with its own dependencies, logged as `Host check: bundling libgpg-error0 (libgcrypt20 needs libgpg-error0 (>= 1.56), host has 1.47-3build2.1)`. `=` pins and upper bounds are skipped (the study's `libcairo2`/`breeze-wallpaper` false positives). Drivers (Mesa, libgl1, libegl1, libgbm1, libdrm2) and, without `bundle_libc`, `libc6` are never bundled (WARNING when installed but too old); non-library packages and the recipe's own `exclude:`/`pretend:` choices are only listed. Runs in `--dry-run`. `PackageEntry.relations_raw` keeps the versioned relation text; `AptResolver.entries`/`keep_excluded()` are new.
+* **Libraries (prune phase):** a stdlib ELF reader (`.dynsym`, `.gnu.version_d`, `.gnu.version_r`) compares each `data/excludelist` library a bundled file needs with the host's copy (`ldconfig -p` + lib dirs, same ELF class/machine). It is kept when the host has none, lacks a version node bundled files need (`GLIBCXX_3.4.34`) or lacks a symbol the bundled copy defines and bundled files use. Libraries of packages bundled by the first step are kept outright. libGL/EGL/GLX/GLdispatch/OpenGL/gbm/drm/glapi, libjack and libpipewire are never kept (WARNING only if the host copy lacks symbols). After pruning, host libraries missing symbol versions bundled files need are a WARNING.
+* **Needless overrides:** INFO lines name the recipe's `include_debs:`/`include_libs:` entries this host already satisfies (Inkscape on the Ubuntu 24.04 sandbox: `libstdc++6`, the three Pango packages).
+* **`host_check:` key (default `true`) and `--no-host-check`** build exactly as before.
+* **`--draft`** no longer writes the cross-release ABI overrides (libstdc++/libgcc_s/harfbuzz, Pango, Fontconfig, wayland-client, libgpg-error); a note says the build's host check covers them.
+* **Checked in the dev sandbox (Ubuntu 24.04 host, so older than resolute like trixie):** the verified Inkscape and Kdenlive recipes with every `include_debs:`/`include_libs:` entry removed. Inkscape: the check bundled `libgpg-error0` (libgpgme45 needs >= 1.50) and `libfontconfig1` (libpangoxft needs >= 2.17.0) and kept `libharfbuzz.so.0` (`hb_ft_font_get_ft_face` and 2 more); PNG export and the GUI work. Kdenlive: bundled `libgpg-error0` (libgcrypt20 needs >= 1.56), kept `libwayland-client.so.0` (`wl_display_create_queue_with_name`); GUI starts, `melt` renders an MP4. Prepare phase stays a few seconds.
+* **Docs & Tests:** `manual.md` (new Host Check section, key table, CLI table, build lifecycle, pairing rules, test list), README, `examples/example.yml`. Added 16 tests (221 total); the compiled-library tests need `gcc`.
 
-## v1.0.44 (2026-12-22)
-`--draft` adds `loader_in_bin` by itself.
-* **`--draft` emits `loader_in_bin: true`** under `bundle_libc` when an ELF file of the app or its sibling packages looks up its own executable: it reads `/proc/self/exe` or imports Qt's `QCoreApplication::applicationDirPath()`/`applicationFilePath()`. The files are named in a comment above the key and in the log. On resolute this flags Krita, Blender, GIMP, Kdenlive, OBS Studio and Inkscape, not Audacity.
-* **Checked against the apps that did not need it:** the verified GIMP, Kdenlive, OBS Studio and Inkscape recipes, built with `loader_in_bin: true` in the dev sandbox, start and work as before (GIMP: 1024 PDB procedures, GEGL filter, PNG/JPEG/WebP/TIFF export, GUI; Kdenlive: QML welcome screen; OBS: modules load, GUI; Inkscape: PNG/PDF export, DXF and optimized-SVG Python extensions, text-to-path, GUI). Their verified recipes are unchanged.
-* **Docs & Tests:** `manual.md` (draft section, key table, test list), README, `examples/example.yml`. Added 4 tests (187 total).
+---
 
-## v1.0.43 (2026-12-22)
-Apps see their own executable in usr/bin.
-* **`loader_in_bin: true` (new recipe key, opt-in, `bundle_libc` only):** the build copies the bundled `ld-linux` to `usr/bin/` (a real copy, since `/proc/self/exe` resolves symlinks), and AppRun, every `ld-linux` shim (`python3`, `wrap_bins:`, auto-wrapped helpers, QtWebEngine, gst-plugin-scanner) and the glycin `bwrap` shim prefer that copy. Programs run as `ld-linux prog` see the loader as their own executable, so apps that build paths from its directory now find `usr/` instead of `usr/lib/<triplet>/`. Off by default (Simone's choice), so the other recipes start exactly as before; the default can flip after more recipes prove it.
-* **Krita recipe:** `loader_in_bin: true` replaces `KRITA_PLUGIN_PATH` and the `usr/lib/share` and `krita-python-libs` symlinks. Sandbox: identical resource database (brushes, presets, patterns, bundles), Python plug-in path, KRA/WebP/JXL export, GUI starts; the "Duplicated action name" lines are gone (the `usr/lib/share` link made Krita read its action files twice).
-* **Blender recipe:** `loader_in_bin: true` replaces `BLENDER_SYSTEM_PYTHON`. Sandbox: GUI, Cycles render, glTF/FBX export with numpy, also with a venv first in `PATH`. `BLENDER_SYSTEM_RESOURCES` stays (absolute scripts path).
-* **Audacity** keeps the old layout: its `<loader>-h` plugin-host link would have to move to `usr/bin`.
-* **Docs & Tests:** `manual.md` (key table, bundle_libc section, patterns E, H, K, test list), `examples/example.yml`, README. Added 5 tests (183 total).
+## v1.0.49 (2026-12-22)
+Verified recipes drop the library lists the host check now covers (recipes, tests and docs only, no code change).
+* **21 cross-release recipes** (10 resolute, 9 forky, 2 stonking) no longer list `libstdc++6`, `libpango-1.0-0`, `libpangocairo-1.0-0`, `libpangoft2-1.0-0`, `libfontconfig1`, `libgpg-error0` in `include_debs:` or `libstdc++.so.6`, `libgcc_s.so.1`, `libharfbuzz.so.0`, the Pango sonames, `libfontconfig.so.1`, `libgpg-error.so.0`, `libwayland-client.so.0` in `include_libs:`; each has a header line saying so. Functional entries stay: `glib-networking`, the GStreamer plugin packages, the bundled Python. The four native trixie recipes are unchanged.
+* **Checked:** Simone's trixie build of Inkscape without the lists (v1.0.48: bundled libgpg-error0 and libfontconfig1, kept libharfbuzz.so.0, no warnings). In the dev sandbox (Ubuntu 24.04 host) the trimmed Audacity, Foliate, GIMP, gThumb, Kate, Krita, OBS Studio, Blender, Geeqie and Pdfarranger (stonking) recipes, plus Inkscape and Kdenlive from v1.0.48, build with no new warnings and start under Xvfb. The 9 forky recipes (Font-Manager, GhostWriter, gThumb, Hardinfo2, Okular, Pdfarranger, Qpwgraph, SMPlayer, uGet; Htmldoc too) build with no warnings and start; for forky the check also bundles `libstdc++6` (libkf6codecs6 needs >= 16, the sandbox has 14.2). GhostWriter needed `QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox` only because the sandbox runs as root, and Qpwgraph needed the sandbox's missing `libpipewire-0.3-0` (host-provided by design).
+* **Tests:** the v1.0.45 libgpg-error pairing test is replaced by one that no `bundle_libc` verified recipe lists these overrides and none turns the host check off; the Inkscape recipe test is updated (221 total).
+* **Docs:** `manual.md` patterns A, B, F, J and the test list.
 
-## v1.0.42 (2026-12-22)
-Lessons from the Inkscape and Blender recipes.
-* **AppRun hides a host venv from the bundled Python:** when Python is bundled, `PATH` entries whose parent holds a `pyvenv.cfg` are dropped and `VIRTUAL_ENV` is unset. Blender's numpy failure on the user's machine came from a venv `bin` on `PATH` (v1.0.41 fixed it for Blender with the `python3.14` link).
-* **Build report: Python modules not bundled.** The app's own `.py` imports are checked against the bundled Python; a missing module that a `python3-*` package provides is a WARNING naming the package, other misses are INFO. Modules built into the app's executable (Blender's `bl_math`) are recognised and skipped. Found the Inkscape recipe's missing pyparsing/PIL/zstandard.
-* **Python import scan** (shared by `--draft` and the report) only counts real import statements, not docstring prose ("import it into ..."), and `--draft` logs the importing file for each added or suggested `python3-*` package.
-* **Symlinks out of the AppImage:** listed in the build report; `usr/lib/python3.X/sitecustomize.py -> /etc/python3.X/...` is removed.
-* **`gst-ptp-helper`** moved from the unwrapped-helper WARNING to the INFO line.
-* **Inkscape recipe:** added `python3-pyparsing` (HPGL import, sandbox-tested), `python3-pil` and `python3-zstandard` (Affinity Designer / Vectornator import).
-* **Docs & Tests:** Updated `manual.md` (draft section, AppRun section, new build-report section, test list). Added 8 tests (178 total).
+---
+
+## v1.0.50 (2026-12-22)
+Native trixie and forky recipe sets for the same 28 apps.
+* **`verified_yml/trixy_on_trixy/`** gains the 10 apps that were only Forky-on-Trixie (Font-Manager, GhostWriter, Gthumb, Hardinfo2, Htmldoc, Okular, Pdfarranger, Qpwgraph, Smplayer, Uget) as native trixie recipes: no `bundle_libc`/`loader_in_bin`, trixie sources, the v1.0.49 `--draft` additions (KDE platform theme, Sonnet, Qt image formats, GStreamer plugins for Font Manager). 28 recipes.
+* **New `verified_yml/forky_on_forky/`:** the same 28 apps as native forky recipes. Qt6 for VLC 3.0.24-6 and QDirStat 2.0 (forky's builds moved from Qt5); HexChat (gone from testing and unstable) and XSane (unstable only) take trixie as a fallback suite; QGIS 3.44 from Debian itself; DVDStyler from deb-multimedia forky; SMPlayer keeps the mpv wrapper that drops `--input-x11-keyboard` (mpv 0.42), without the loader.
+* **AppRun:** a native AppDir with bundled GObject typelibs now gets the generated native script (which sets `GI_TYPELIB_PATH`) instead of the upstream AppRun binary. Native Pdfarranger stopped with "Namespace Gtk not available" before. gnome-disk-utility now also gets the script (checked: starts).
+* **Checked:** every recipe parses and resolves. In real `debian:trixie` and `debian:forky` Docker containers, each recipe was built and started as a normal user under Xvfb, with only the libraries each build says the host must provide installed: all 25 forky recipes and 24 of 25 trixie recipes build and open their main window (Okular and MuPDF opened a PDF, SMPlayer played a video through mpv, VLC/QDirStat Qt6 fixed after the first pass). Not checked: trixie QGIS (qgis.org redirects to a host this sandbox cannot reach), Pdfbooklet, Weasis and Zoom (local `.deb` files), WebHTTrack's browser hand-off (no browser in the container).
+* **Docs & Tests:** `README.md`, `manual.md` (native recipe sets, test list). Added 5 tests (226 total).
+
+---
+
+## v1.0.51 (2026-12-23)
+Commented source and an up-to-date change log (no behaviour change).
+* **Source comments:** about 500 lines of new comments and docstrings across every module (`hostcheck.py`, `report.py`, `packager.py`, `apt.py`, `appdir.py`, `cli.py`, `recipe.py`, `apprun.py`, `drafter.py`, the `pydeb2ai` launcher), explaining the ELF structures read by hand, the dpkg status and deb822 parsing, the host-check decisions, the resolver's look-up order, the packaging tools' options and output handling, and why each AppDir step runs where it does. The module docstrings of `cli.py` (pipeline), `drafter.py` (draft steps) and `apprun.py` (AppRun modes) describe the current code; the remaining functions without a docstring got one. The text of the generated AppRun and shim scripts is untouched, so they come out exactly as in v1.0.50.
+* **Checked:** the Python syntax tree of every source file, with docstrings removed, is identical to v1.0.50's; all tests pass.
+* **`ai_log.md`:** a "Current State" section at the top (modules, pipeline, recipe sets, caveats, open items); release sections in one order (oldest first: v1.0.42 to v1.0.50 had been added newest first after v1.0.41); the v1.0.1/v1.0.2 headings now follow the release format.
+* **Docs & Tests:** `README.md` (project layout lists `hostcheck.py` and `report.py`), `manual.md` (version, test list). Added 1 test (227 total): every module, class and function in `src/pydeb2ai/` has a docstring.
