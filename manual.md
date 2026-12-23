@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.57`  
+**Version:** `1.0.58`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.57.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.58.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -100,7 +100,7 @@ pydeb2ai [OPTIONS] RECIPE
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.57` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.58` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -356,7 +356,7 @@ Then every process it started is stopped, including helpers that left its sessio
 * `WARNING Smoke test: the app quit after 0.5 s with exit code 127` or `... was killed by signal 11`: it did not start. The app's whole output is in `<app>/smoke-test-output.log`, and its last 40 lines are in the debug log.
 * `WARNING Smoke test: loader error in the app's output: ... error while loading shared libraries: ...` (also `symbol lookup error`, `undefined symbol`, `version 'X' not found`): a program or plug-in could not load, even if the main window stayed up.
 * `Smoke test: the app printed: ...` (INFO): softer signs such as a module that did not load or a Python traceback.
-* `WARNING Smoke test: loaded from the host but neither bundled nor left to the host by the exclude lists`: the app's processes loaded these libraries from the building machine, usually through `dlopen()`, which the build's `DT_NEEDED` reports cannot see. They work here and fail, or the feature is missing, on hosts without them. Add the package to `packages:`, or to `exclude:` if the host should provide it. The list leaves out what is the host's job anyway: graphics drivers and everything they load (Mesa's `libLLVM`), glibc's NSS modules, glibc itself without `bundle_libc`, the libraries of `data/excludelist` and of the packages `data/excludedeblist` or `exclude:` leave out, and what those need in turn. Under `bundle_libc`, the host's `libc.so.6` or `ld-linux` in an app process is always listed, because then a program started with the host's loader.
+* `WARNING Smoke test: loaded from the host but neither bundled nor left to the host by the exclude lists`: the app's processes loaded these libraries from the building machine, usually through `dlopen()`, which the build's `DT_NEEDED` reports cannot see. They work here and fail, or the feature is missing, on hosts without them. Add the package to `packages:`, or to `exclude:` if the host should provide it. The list leaves out what is the host's job anyway: graphics drivers and everything they load (Mesa's `libLLVM`), glibc's NSS modules, glibc itself without `bundle_libc`, the libraries of `data/excludelist` and of the packages `data/excludedeblist` or `exclude:` leave out, what those need in turn, and (since v1.0.58) what the host's plugins and modules on the INFO line below need: the desktop's GTK input-method modules bring `libFcitx5GClient` or `libibus` with them. Under `bundle_libc`, the host's `libc.so.6` or `ld-linux` in an app process is always listed, because then a program started with the host's loader.
 * `Smoke test: host plugins/modules loaded into the app` (INFO): modules the bundled code found in the host's module dirs, such as the host's GIO modules (`gvfs`).
 
 The libraries come from `/proc/<pid>/maps` of every running app process, sampled twice a second. Anylinux uses `LD_DEBUG=libs`; the maps give the same answer without slowing the app or mixing the loader's output into the app's. The test is skipped, with an INFO line, when `Xvfb` is missing (`sudo apt install xvfb`), for `--arch` builds for another architecture, with `--no-smoke-test`, `--smoke-test-seconds 0` or `smoke_test: false`. Some apps refuse to run as root (VLC, HexChat); a build as root says so next to a failed start. The timing summary shows the test as its own phase (`smoke test 13.3s`).
@@ -674,6 +674,7 @@ All tests use Python's built-in `unittest` module and verify:
 * Bundled GStreamer defaults and `gst-plugin-scanner` wrapping (`tests/test_appdir.py`); `--draft` `usr/libexec` helpers and GStreamer playback plugins (`tests/test_drafter.py`)
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * `--draft` leaving the host's `zoneinfo` paths out of `binpatch_files:`, and the plain-draft darktable recipe (v1.0.54, `tests/test_drafter.py`, `tests/test_recipe.py`)
+* The smoke test counts the libraries that host plugins and modules need (fcitx5's and ibus's GTK input-method modules) as expected, while the modules stay on their INFO line and host glibc under `bundle_libc` stays a problem (v1.0.58, `tests/test_v1058.py`)
 * Exclude-list sections: parsing (headers, comments, entries before a header), `read_list_file` skipping headers, built-in defaults for a missing section, every shipped entry in exactly one section, the rule sections matching the defaults, and the glibc/host-only sets the code uses (v1.0.57, `tests/test_v1057.py`)
 * Parallel downloads: resolving only queues the `.deb`s, all of them are downloaded with at most `--jobs` running at once and in resolution order for the build, cached files are skipped, a SHA256 mismatch or a persistent network error stops the queue and leaves no partial file, network errors are retried, `--dry-run` downloads nothing, the indexes read in parallel give the same result as one by one, an unreachable source still stops the build, and the `--jobs` option (v1.0.56, `tests/test_v1056.py`)
 * Every module, class and function under `src/pydeb2ai/` has a docstring, so the commented source stays documented (v1.0.51, `tests/test_v1051.py`)

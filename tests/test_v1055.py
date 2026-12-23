@@ -78,6 +78,9 @@ class TestClassifyHostLibs(unittest.TestCase):
         "/usr/lib/x86_64-linux-gnu/libXcursor.so.1.0.2": ("libXcursor.so.1", []),
         "/usr/bin/python3.13": ("", ["libexpat.so.1"]),
         "/usr/lib/x86_64-linux-gnu/libexpat.so.1.10.2": ("libexpat.so.1", []),
+        # v1.0.58: a host GTK input-method module and the library it needs.
+        "/usr/lib/x86_64-linux-gnu/gtk-4.0/4.0.0/immodules/libim-ibus.so": ("", ["libibus-1.0.so.5"]),
+        "/usr/lib/x86_64-linux-gnu/libibus-1.0.so.5.0.532": ("libibus-1.0.so.5", []),
     }
 
     def _classify(self, bundle_libc):
@@ -97,13 +100,14 @@ class TestClassifyHostLibs(unittest.TestCase):
 
     def test_split_by_soname_and_needs_of_host_libraries(self):
         unexpected, expected = self._classify(bundle_libc=False)
-        self.assertEqual(set(unexpected), {"libcanberra.so.0", "libgvfsdbus.so"})
+        # The module stays unexpected (an INFO line); what it needs does not (v1.0.58).
+        self.assertEqual(set(unexpected), {"libcanberra.so.0", "libgvfsdbus.so", "libim-ibus.so"})
         self.assertEqual(
             set(expected),
             {"libc.so.6", "libnss_systemd.so.2", "libsystemd.so.0", "radeonsi_dri.so",
              "libLLVM.so.19.1", "libz3.so.4", "libEGL_mesa.so.0", "libGL.so.1",
              "libfontconfig.so.1", "libasound.so.2", "libX11.so.6", "libXcursor.so.1",
-             "python3.13", "libexpat.so.1"},
+             "python3.13", "libexpat.so.1", "libibus-1.0.so.5"},
         )
         self.assertEqual(expected["libGL.so.1"], "/usr/lib/x86_64-linux-gnu/libGL.so.1.7.0")
 

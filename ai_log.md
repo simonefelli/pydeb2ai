@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.0.57, 2026-12-23)
+## Current State (v1.0.58, 2026-12-23)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 81 verified recipes, 290 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 81 verified recipes, 292 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`). Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing, dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -703,3 +703,12 @@ Exclude lists in `[sections]`, read by the code; legacy comments removed (set D 
 * **Comments:** pkg2appimage's history removed (Fedora 23/25, Antergos, openSUSE Leap 42, KDE neon and Chrome OS reports, the abi-laboratory link, the libselinux mock recipe, about 40 commented-out entries); each section and each unusual entry keeps one current reason, and a closing line names what is bundled on purpose. excludelist went from 269 to 89 lines, excludedeblist from 111 to 107.
 * **Checked:** dry runs of the verified recipes give the same package lists as v1.0.56; a `debian:trixie` build gives the same host-check decisions.
 * **Docs & Tests:** `README.md` (layout), `manual.md` (Editing the Lists: format and rule sections, test list). Added 7 tests (290 total) in `tests/test_v1057.py`; `tests/test_v1053.py` uses `LIBC_LIBS`.
+
+---
+
+## v1.0.58 (2026-12-23)
+The smoke test no longer warns about what the host's own plugins load.
+* **Found:** the user's trixie build of the forky Font Manager recipe (v1.0.57) warned "loaded from the host but neither bundled nor left to the host by the exclude lists: `libFcitx5GClient.so.2`, `libibus-1.0.so.5`". GTK 4 loads the desktop's input-method modules (`gtk-4.0/4.0.0/immodules/libim-fcitx5.so`, `libim-ibus.so`) from the host, as intended; the libraries those modules need came from the host too, but nothing counted them as expected, so every GTK 4 app on a desktop with fcitx5 or ibus would show the warning.
+* **Fix (`smoketest.classify_host_libs`):** files in a subdirectory of a host library dir (plugins and modules, already reported on their own INFO line) now count as needers in the closure of expected libraries, like the exclude lists' libraries do. The modules themselves stay on the INFO line; host glibc under `bundle_libc` is still a problem; a library that only bundled code loads with `dlopen()` is still a WARNING.
+* **Checked:** in a `debian:trixie` container with `fcitx5-frontend-gtk4` and `ibus-gtk4` installed, the forky Font Manager recipe built with v1.0.57 shows the user's warning; with v1.0.58 the same build ends with "Warnings: none", and both modules are still listed on the INFO line.
+* **Docs & Tests:** `manual.md` (smoke-test output, test list). Added 2 tests (292 total) in `tests/test_v1058.py`; the v1.0.55 classification test gains an ibus module.

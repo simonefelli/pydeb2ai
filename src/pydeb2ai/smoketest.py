@@ -206,7 +206,8 @@ def classify_host_libs(
     itself unless the bundle carries its own, sonames in `data/excludelist` or the host
     check's host-only set, libraries of packages the exclude lists leave to the host, and
     everything those host libraries need or are known to `dlopen()` in turn (a host Mesa
-    driver brings libLLVM, libsensors, ...; the host's libX11 opens libXcursor). Host
+    driver brings libLLVM, libsensors, ...; the host's libX11 opens libXcursor), and what
+    host plugins and modules found in the host's module dirs need (v1.0.58). Host
     programs among `paths` (the host's python3 running a native recipe's script) count as
     expected, so their own libraries do too. What is left are host copies of libraries the bundle neither has
     nor leaves to the host on purpose: usually `dlopen()` gaps.
@@ -237,17 +238,26 @@ def classify_host_libs(
         else:
             pending.setdefault(name, path)
 
-    # Libraries that expected host libraries need are expected too, repeated until nothing
-    # changes. glibc stays a problem under bundle_libc whoever needs it.
+    # Host plugins and modules (files in a subdirectory of a library dir, such as GTK's
+    # input-method modules or GIO modules) are found by the bundled code the intended way.
+    # They stay on the INFO line, but what they need comes from the host as a matter of
+    # course: fcitx5's GTK 4 module brings libFcitx5GClient, ibus's brings libibus (v1.0.58).
+    host_modules = {name for path, (name, _needed, _program) in infos.items()
+                    if name in pending and not _LIB_DIR_RE.match(os.path.dirname(path))}
+
+    # Libraries that expected host libraries or host modules need are expected too, repeated
+    # until nothing changes. glibc stays a problem under bundle_libc whoever needs it.
     changed = True
     while changed and pending:
         changed = False
         needed_by_expected: Set[str] = set()
         for _path, (name, needed, _program) in infos.items():
-            if name in expected:
+            if name in expected or name in host_modules:
                 needed_by_expected.update(needed)
         for name in list(pending):
             opener = _DLOPENED_BY.get(name, "")
+            if name in host_modules:
+                continue  # a module stays on its own INFO line, even if another needs it
             if ((name in needed_by_expected or opener in expected)
                     and not (bundle_libc and _GLIBC_SONAME_RE.match(name))):
                 expected[name] = pending.pop(name)
