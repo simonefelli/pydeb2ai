@@ -92,6 +92,12 @@ prune_docs: true
 # hardware or arguments (same as --no-smoke-test). Needs Xvfb (package xvfb).
 # smoke_test: false
 
+# [Optional, v1.0.63] StartupWMClass= for the AppImage's .desktop file. Docks match a
+# window to its launcher (and show the launcher's icon for it) by this key; without it
+# they compare the window class with the .desktop file name, which AppImage integrators
+# change. The smoke test prints the value to use when the window does not match.
+# startup_wm_class: qpwgraph
+
 # [Optional, default false, v1.0.43] Under bundle_libc, copy the bundled ld-linux into
 # usr/bin and start the app through that copy, so the app sees usr/bin as its own
 # executable's directory (/proc/self/exe). For apps that find their files from there

@@ -30,7 +30,7 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
     struct = None  # type: ignore[assignment]
     termios = None  # type: ignore[assignment]
 
-from .tools import appimagetool_name, fetch_pinned_tool, uruntime_name
+from .tools import appimagetool_name, fetch_pinned_tool, runtime_name, uruntime_name
 from .debver import version_sort_key
 
 log = logging.getLogger("pydeb2ai.packager")
@@ -223,6 +223,24 @@ def ensure_appimagetool(work_dir: Path, system_arch: str, cache_dir: Path) -> Pa
 
     # Pinned release, SHA256-checked on download and on every cached use (tools.py).
     return fetch_pinned_tool(appimagetool_name(system_arch), cache_dir)
+
+
+def ensure_runtime_file(system_arch: str, cache_dir: Path) -> Path:
+    """Return the AppImage type2 runtime that `appimagetool` puts at the head of the AppImage.
+
+    Without `--runtime-file`, appimagetool downloads the runtime from the moving
+    "continuous" release on every build, unchecked, so the same recipe could get a
+    different runtime from one day to the next (v1.0.63). PYDEB2AI_RUNTIME_FILE names
+    another runtime file to use instead (the user's choice, not checked).
+    """
+    own = os.environ.get("PYDEB2AI_RUNTIME_FILE", "").strip()
+    if own:
+        path = Path(own).expanduser()
+        if not path.is_file():
+            raise RuntimeError(f"PYDEB2AI_RUNTIME_FILE={own} is not a file")
+        log.info("Using the AppImage runtime from PYDEB2AI_RUNTIME_FILE: %s", path)
+        return path.resolve()
+    return fetch_pinned_tool(runtime_name(system_arch), cache_dir)
 
 
 def _in_docker() -> bool:
@@ -626,7 +644,7 @@ def build_type2_appimage(
     log.info("Packaging AppImage (VERSION=%s)...", version_expanded)
 
     # -u embeds update information for AppImageUpdate (and makes appimagetool write a .zsync).
-    cmd = [str(tool)]
+    cmd = [str(tool), "--runtime-file", str(ensure_runtime_file(system_arch, cache_dir))]
     if updateinformation:
         cmd.extend(["-u", updateinformation])
     # -n (--no-appstream): skip AppStream metadata validation; -v: verbose (the output goes

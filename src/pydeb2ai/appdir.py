@@ -596,6 +596,90 @@ def normalize_and_validate_desktop(appdir: Path) -> Path:
     return desktop
 
 
+def set_startup_wm_class(desktop: Path, value: str) -> bool:
+    """Write `StartupWMClass=<value>` into the `[Desktop Entry]` group of `desktop` (v1.0.63).
+
+    Docks and task bars match a window to its launcher by the window's `WM_CLASS` and
+    this key; without it they compare the class with the file name, which AppImage
+    integrators change. An existing value is replaced. Returns True when the file changed.
+    """
+    value = value.strip()
+    if not value:
+        return False
+    lines = desktop.read_text(encoding="utf-8", errors="replace").splitlines()
+    out: List[str] = []
+    in_entry = False
+    done = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            # Leaving [Desktop Entry] without having seen the key: add it at its end.
+            if in_entry and not done:
+                while out and not out[-1].strip():
+                    out.pop()
+                out.append(f"StartupWMClass={value}")
+                out.append("")
+                done = True
+            in_entry = stripped == "[Desktop Entry]"
+        elif in_entry and stripped.startswith("StartupWMClass="):
+            if not done:
+                out.append(f"StartupWMClass={value}")
+                done = True
+            continue
+        out.append(line)
+    if in_entry and not done:
+        out.append(f"StartupWMClass={value}")
+        done = True
+    if out == lines:
+        return False
+    desktop.write_text("\n".join(out) + "\n", encoding="utf-8")
+    log.info("Desktop file %s: StartupWMClass=%s (recipe startup_wm_class:)", desktop.name, value)
+    return True
+
+
+_ICON_EXTS = (".png", ".svg", ".svgz", ".xpm")
+
+
+def desktop_icon_report(appdir: Path, desktop: Path) -> List[Tuple[str, str]]:
+    """Check the root .desktop file's icon the way desktop integration will see it (v1.0.63).
+
+    Returns (level, message) pairs, level "warning" or "info":
+      * `Icon=` missing, or an absolute path (it points into the build machine or the
+        AppImage mount, neither exists after integration): warning;
+      * no icon with that name in `usr/share/icons/hicolor` (integrators that install the
+        theme icons, AppImageLauncher and appimaged, then fall back to `.DirIcon`): info;
+      * only small bitmaps (largest below 128 px, no SVG): info, the launcher icon looks
+        blurry on high-resolution screens.
+    """
+    icon = ""
+    in_entry = False
+    for line in desktop.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            in_entry = line == "[Desktop Entry]"
+        elif in_entry and line.startswith("Icon="):
+            icon = line.split("=", 1)[1].strip()
+            break
+    if not icon:
+        return [("warning", f"{desktop.name} has no Icon= line, so launchers and docks show a generic icon")]
+    if icon.startswith("/"):
+        return [("warning", f"{desktop.name} has Icon={icon}, an absolute path that does not exist "
+                            "once the AppImage is integrated; use the icon's theme name")]
+    theme = appdir / "usr/share/icons/hicolor"
+    found = [p for p in theme.glob(f"*/apps/{icon}.*")
+             if p.suffix.lower() in _ICON_EXTS] if theme.is_dir() else []
+    if not found:
+        return [("info", f"Icon={icon} has no copy in usr/share/icons/hicolor; integrators that "
+                         "install theme icons fall back to .DirIcon")]
+    if any(p.suffix.lower() in (".svg", ".svgz") or p.parent.parent.name == "scalable" for p in found):
+        return []
+    biggest = max(_icon_png_size(p) for p in found)
+    if 0 < biggest < 128:
+        return [("info", f"Icon={icon}: the largest hicolor icon is {biggest}x{biggest} and there is "
+                         "no SVG, so the launcher icon looks blurry on large or HiDPI docks")]
+    return []
+
+
 def strip_desktop_icon_extensions(appdir: Path) -> None:
     """Remove .png/.svg/.svgz/.xpm suffixes from Icon= lines in root .desktop files.
 
@@ -1555,7 +1639,8 @@ def drop_python_sitecustomize_links(appdir: Path) -> List[str]:
     """
     removed: List[str] = []
     lib = appdir / "usr/lib"
-    for link in sorted(lib.glob("python3*/sitecustomize.py")):
+    # Each python3* dir is checked directly: Python 3.9's glob skips dangling links.
+    for link in sorted(d / "sitecustomize.py" for d in lib.glob("python3*") if d.is_dir()):
         # Only absolute links (into the host's /etc); a real file shipped by the package stays.
         if link.is_symlink() and os.readlink(link).startswith("/"):
             link.unlink()

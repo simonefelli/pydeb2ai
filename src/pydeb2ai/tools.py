@@ -1,8 +1,11 @@
 """Pinned, checksum-verified downloads of the external build tools (v1.0.52).
 
-pydeb2ai downloads three programs it does not ship: `appimagetool` (SquashFS
-packaging), the `uruntime` builder and runtime header (DwarFS packaging), and the
-upstream `AppRun` binary used by minimal native recipes. Before v1.0.52 they came
+pydeb2ai downloads four programs it does not ship: `appimagetool` (SquashFS
+packaging), the AppImage type2 runtime that `appimagetool` puts at the head of each
+SquashFS AppImage (pinned since v1.0.63; before, `appimagetool` downloaded it from
+the moving "continuous" release on every build), the `uruntime` builder and runtime
+header (DwarFS packaging), and the upstream `AppRun` binary used by minimal native
+recipes. Before v1.0.52 they came
 from moving release names ("continuous", "latest"), were never checked, and a cached
 copy was trusted forever, so two builds of the same recipe could use different tools
 and a damaged or replaced download went unnoticed. Anylinux-AppImages pins every tool
@@ -36,6 +39,9 @@ class PinnedTool(NamedTuple):
 
 _APPIMAGETOOL = "https://github.com/AppImage/appimagetool/releases/download/1.9.1"
 _URUNTIME = "https://github.com/VHSgunzo/uruntime/releases/download/v0.8.5"
+# The type2 runtime's dated release (the newest tag besides "continuous" in 2026-12).
+_RUNTIME_TAG = "20251108"
+_RUNTIME = f"https://github.com/AppImage/type2-runtime/releases/download/{_RUNTIME_TAG}"
 # AppImageKit is archived; its last "continuous" AppRun binaries no longer change.
 _APPRUN = "https://github.com/AppImage/AppImageKit/releases/download/continuous"
 
@@ -48,6 +54,12 @@ PINNED_TOOLS: Dict[str, PinnedTool] = {
     "appimagetool-1.9.1-aarch64.AppImage": PinnedTool(
         f"{_APPIMAGETOOL}/appimagetool-aarch64.AppImage",
         "f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158"),
+    f"runtime-{_RUNTIME_TAG}-x86_64": PinnedTool(
+        f"{_RUNTIME}/runtime-x86_64",
+        "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"),
+    f"runtime-{_RUNTIME_TAG}-aarch64": PinnedTool(
+        f"{_RUNTIME}/runtime-aarch64",
+        "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444"),
     "uruntime-v0.8.5-appimage-dwarfs-x86_64": PinnedTool(
         f"{_URUNTIME}/uruntime-appimage-dwarfs-x86_64",
         "e6998ff08936e2019f7e978bf5b4b215014ab5d4abc68b95f7a27d944bdc5a95"),
@@ -72,6 +84,11 @@ PINNED_TOOLS: Dict[str, PinnedTool] = {
 def appimagetool_name(arch: str) -> str:
     """Cache name of the pinned appimagetool for `arch`."""
     return f"appimagetool-1.9.1-{arch}.AppImage"
+
+
+def runtime_name(arch: str) -> str:
+    """Cache name of the pinned AppImage type2 runtime for `arch` (v1.0.63)."""
+    return f"runtime-{_RUNTIME_TAG}-{arch}"
 
 
 def uruntime_name(kind: str, arch: str) -> str:

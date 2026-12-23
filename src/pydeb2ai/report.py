@@ -11,6 +11,7 @@ import os
 import re
 import struct
 import sys
+import sysconfig
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -414,9 +415,34 @@ _PY_MODULE_PACKAGES = {"PIL": "python3-pil", "yaml": "python3-yaml", "cv2": "pyt
 def python_module_package(module: str) -> str:
     """The Debian package that normally provides top-level Python module `module`."""
     return _PY_MODULE_PACKAGES.get(module, "python3-" + module.lower().replace("_", "-"))
-# Modules that never need a package: the running Python's standard library list (3.10+) and its
-# built-in modules.
-_PY_STDLIB = frozenset(getattr(sys, "stdlib_module_names", ())) | frozenset(sys.builtin_module_names) | {"__future__"}
+def _stdlib_module_names() -> frozenset:
+    """The running Python's standard library modules.
+
+    Python 3.10+ lists them in `sys.stdlib_module_names`; on 3.9 (Debian 11) the names
+    come from the stdlib directory and its `lib-dynload` (v1.0.65: before, 3.9 reported
+    `os` & co. as missing Python modules).
+    """
+    names = getattr(sys, "stdlib_module_names", None)
+    if names:
+        return frozenset(names)
+    found = set()
+    stdlib = Path(sysconfig.get_paths().get("stdlib", ""))
+    for directory in (stdlib, stdlib / "lib-dynload"):
+        if not directory.is_dir():
+            continue
+        for entry in directory.iterdir():
+            name = entry.name.split(".", 1)[0]
+            if entry.is_dir() and entry.name not in ("site-packages", "dist-packages", "lib-dynload") \
+                    and (entry / "__init__.py").is_file():
+                found.add(entry.name)
+            elif entry.suffix in (".py", ".so") and name.isidentifier():
+                found.add(name)
+    return frozenset(found)
+
+
+# Modules that never need a package: the running Python's standard library and its built-in
+# modules.
+_PY_STDLIB = _stdlib_module_names() | frozenset(sys.builtin_module_names) | {"__future__"}
 # Directories whose files are tests; their imports (pytest, mock) are not run by the app.
 _PY_TEST_DIRS = frozenset({"test", "tests", "tester"})
 

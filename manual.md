@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.0.62`  
+**Version:** `1.0.65`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -41,7 +41,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.0.62.zip -d pydeb2ai
+unzip pydeb2ai-v1.0.65.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -75,8 +75,17 @@ The launcher script `./pydeb2ai` is executable (`0755`) and automatically adds `
 ## 3. Command-Line Interface Reference
 
 ```text
-pydeb2ai [OPTIONS] RECIPE
+pydeb2ai [OPTIONS] RECIPE [RECIPE...]
 ```
+Several recipes, or directories of recipes (their `*.yml`/`*.yaml`, sorted), are built one after the other, each with its own debug log; a failed build does not stop the next. A summary table ends the run (v1.0.65):
+```
+==== Summary of 3 builds (14m02s, 2 ok, 1 failed) ====
+  Recipe            Result  Time    Size   Warnings  Smoke test
+  Font-Manager.yml  ok      1m31s   48M    0         running, window matches
+  Qpwgraph.yml      ok      52.1s   31M    1         running, window does not match
+  Broken.yml        FAILED  2.30s   -      -         Recipe validation failed: Line 3: ...
+```
+The exit code is 1 when any build failed. With several recipes `-o` must be a directory and `--log` is refused (each build writes its own default log).
 
 | Flag | Environment Variable | Description |
 | :--- | :--- | :--- |
@@ -94,13 +103,18 @@ pydeb2ai [OPTIONS] RECIPE
 | `--smoke-test-seconds N` | — | How long the smoke test lets the app run (default `10`; `0` skips the test). |
 | `-j N`, `--jobs N` | — | Download up to `N` `.deb`s and APT indexes at the same time (v1.0.56, default `6`; `1` downloads one by one as before). A higher value helps on a slow-to-answer mirror; the result is the same whatever the value. |
 | `--allow-unknown-keys` | — | Disable strict YAML key validation (useful for experimental or third-party recipes). |
+| `--deb-cache DIR` | `PYDEB2AI_DEB_CACHE` | Directory of `.deb`s shared by every recipe's build (v1.0.64, default `~/.cache/pydeb2ai/debs`, see [Shared `.deb` Cache](#shared-deb-cache-v1064)). |
+| `--no-deb-cache` | — | Keep downloaded `.deb`s only in the app's own directory, as before v1.0.64. |
+| `--outdated PATH...` | — | List the bundled packages that have newer versions in the sources recorded in these AppImages, AppDirs, manifest files or directories of AppImages (v1.0.64, see [Bundle Manifest and `--outdated`](#bundle-manifest-and---outdated-v1064)). Builds nothing. |
+| `--lint RECIPE...` | — | Check recipes (files or directories) for lines that are wrong, do nothing or are no longer needed, without building (v1.0.65, see [Recipe Lint](#recipe-lint---lint-v1065)). Exit code 1 when a recipe has an error. |
+| `--no-verify-release` | `PYDEB2AI_NO_VERIFY_RELEASE=1` | Do not check the sources' signed `InRelease` files (v1.0.65, see [Signed APT Indexes](#signed-apt-indexes-v1065)). |
 | `--draft PKG` | — | Query Debian APT indexes for `PKG`, inspect its dependency tree, and emit a starter YAML recipe (to stdout or `-o`). |
 | `--dist SUITE` | — | Target Debian suite for `--draft` (e.g. `trixie`, `forky`; defaults to host suite). |
 | `--host SUITE` | — | Host Debian suite for `--draft` cross-release detection (defaults to `/etc/os-release`). |
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.0.62` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.0.65` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -169,6 +183,7 @@ Since v1.0.44, under `bundle_libc`, `--draft` adds `loader_in_bin: true` when th
 | `wrap_bins` | list | `[]` | Helper ELF binaries (bare name like `mpv`/`ffmpeg` or AppDir-relative path) to auto-wrap with a bundled `ld-linux --library-path` POSIX `/bin/sh` shim under `bundle_libc: true` (ignored with a warning otherwise). A symlink inside the AppDir wraps its target (`melt` -> `melt-7`, since v1.0.35). An entry with glob characters wraps every ELF program it matches (`usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/*/*` for GIMP's plug-ins, v1.0.36); the `<name>.bin` backups have no execute bit, since only ld-linux runs them. Non-ELF scripts (such as custom arg-filtering wrappers) are skipped. Programs in the bin dirs are wrapped anyway (`auto_wrap_bins`), so this is for helpers elsewhere (`usr/libexec/...`). Accepts `- item` lines or `[mpv, ffmpeg]`. |
 | `restore_host_env` | bool | `true` | Give host programs the app opens the host's environment back (v1.0.52, see [Host Programs Get the Host's Environment](#host-programs-get-the-hosts-environment-v1052)). Set `false` to let them inherit AppRun's variables, as before. |
 | `smoke_test` | bool | `true` | Start the finished app for a few seconds after packaging and report an early quit, loader errors and libraries it loaded from the host that the bundle lacks (v1.0.55, see [Smoke Test After Each Build](#smoke-test-after-each-build-v1055)). Set `false` for apps that cannot start without hardware or arguments, or pass `--no-smoke-test`. |
+| `startup_wm_class` | string | — | Write `StartupWMClass=<value>` into the AppImage's `.desktop` file (v1.0.63). Docks and task bars match a window to its launcher, and show the launcher's icon for it, by this key; without it they compare the window's class with the `.desktop` file name, which AppImage integrators change. The smoke test prints the value to use (see [Window and Icon Matching](#window-and-icon-matching-v1063)). |
 | `host_check` | bool | `true` | Compare what the bundle needs with what the building host has (v1.0.48, see [Host Check](#host-check-v1048)): packages `data/excludedeblist` leaves to the host are bundled when the host's version is older than a bundled package asks for (or missing), and libraries `data/excludelist` would delete are kept when the host's copy lacks symbols or symbol versions bundled files use. Each decision is logged with its reason. Set `false` (or pass `--no-host-check`) to build exactly as before. |
 | `auto_wrap_bins` | bool | `true` | Under `bundle_libc: true`, wrap every dynamically linked program in `usr/bin`, `usr/sbin`, `usr/games`, `bin` and `sbin`, except the `.desktop` `Exec=` program (AppRun starts it), symlinks, scripts and static executables (v1.0.35). Since v1.0.47 also every such program outside those dirs that another bundled file names (KDE's `kioworker`, glib's `gio-launch-desktop`, `dconf-service`). Set `false` to wrap only `wrap_bins:`. |
 | `loader_in_bin` | bool | `false` | Under `bundle_libc: true`, put a copy of the bundled `ld-linux` in `usr/bin` and start the app and every shim through it (v1.0.43). Programs run as `ld-linux prog`, so their own executable (`/proc/self/exe`, Qt's `applicationDirPath()`) is the loader; with the copy in `usr/bin`, apps that find their files from their executable's directory (`<dir>/../share`, `<dir>/../lib/...`: Krita, Blender) find them in `usr/` as in a normal install. Off by default, so existing recipes start as before; since v1.0.44 `--draft` adds it for apps that look up their own executable. Apps that re-run `/proc/self/exe` with their own options (Audacity's plugin host) still need a recipe fix, now in `usr/bin`. |
@@ -365,8 +380,60 @@ Then every process it started is stopped, including helpers that left its sessio
 
 The libraries come from `/proc/<pid>/maps` of every running app process, sampled twice a second. Anylinux uses `LD_DEBUG=libs`; the maps give the same answer without slowing the app or mixing the loader's output into the app's. The test is skipped, with an INFO line, when `Xvfb` is missing (`sudo apt install xvfb`), for `--arch` builds for another architecture, with `--no-smoke-test`, `--smoke-test-seconds 0` or `smoke_test: false`. Some apps refuse to run as root (VLC, HexChat); a build as root says so next to a failed start. The timing summary shows the test as its own phase (`smoke test 13.3s`).
 
+### Window and Icon Matching (v1.0.63)
+While the app runs, the smoke test asks the test display twice a second which top-level windows are visible, with their size, title, `WM_CLASS` and whether they set their own icon (`_NET_WM_ICON`). It uses a small X11 client written with the standard library (`src/pydeb2ai/x11.py`), so `x11-utils` or `python3-xlib` are not needed. The log says:
+* `Smoke test: window(s) shown after 1.0 s: "Font Manager" 950x700 WM_CLASS=font-manager/font-manager` (INFO): what appeared, biggest window first.
+* `WARNING Smoke test: the app kept running for 10 s but showed no window`: the app hangs before its window (a dialog it waits for would show), or needs longer to start (`--smoke-test-seconds 30`). Tray-only apps show this too.
+* `Smoke test: the window matches <id>.desktop (StartupWMClass=...)` (INFO): docks will show the launcher's icon for the window and group it with the launcher.
+* `Smoke test: the window matches <id>.desktop only by file name` (INFO): fine on a normal install, but integrators (AppImageLauncher, appimaged) install the `.desktop` file under a new name, and then the window gets a generic icon. The line gives the `startup_wm_class:` value to add.
+* `WARNING Smoke test: no window matches <id>.desktop (...)`: the window's class matches neither `StartupWMClass=` nor the file name (Qt apps on X11 often use the binary name: qpwgraph's window is `qpwgraph`, its file `org.rncbc.qpwgraph.desktop`). Add the `startup_wm_class: <Class>` line the warning gives; the class of the biggest window is suggested, so a splash screen does not count.
+* `Smoke test: screenshot of the test display: <app>/smoke-test-screenshot.png` (INFO): the screen at the end of the test, for a quick look at what the app showed (an error dialog, an empty window).
+
+Matching ignores case, as KDE's task manager does. Wayland compositors match the window's app id against the `.desktop` file name and also read `StartupWMClass=`; the test display is X11 only, so a Wayland-only problem is not seen. The display check is skipped, with an INFO line, if the display cannot be asked (the smoke test still runs).
+
+The build itself checks the `.desktop` file's `Icon=` after `.DirIcon` is chosen: a missing `Icon=` or an absolute path (it does not exist once the AppImage is integrated) is a WARNING; no copy in `usr/share/icons/hicolor` (integrators then fall back to `.DirIcon`) and only bitmaps smaller than 128 px with no SVG (blurry on large docks) are INFO lines starting `Desktop icon:`.
+
+### Bundle Manifest and `--outdated` (v1.0.64)
+Every build writes `usr/share/pydeb2ai/manifest.json` into the AppDir, so each AppImage records how it was made: the pydeb2ai version, the build time and host, the recipe's path and full text, the architecture, the APT source lines (PPAs expanded), and every bundled package with its version, source package, the SHA256 of its `.deb` and its download URL (`"local"` for a recipe's own `.deb`). `.deb`s that came from no APT index (GitHub releases, `ingredients.debs` without `dist:`) are listed by file name. The file is plain JSON, about 100 bytes per package. Since v1.0.65 credentials in URLs (`https://user:token@host/...` in `sources:` or the recipe text) are written as `https://***@host/...`, because the AppImage is meant to be passed around.
+
+```sh
+pydeb2ai --outdated out/                       # every *.AppImage in out/
+pydeb2ai --outdated ~/Apps/Kate-*.AppImage kdenlive/kdenlive.AppDir
+```
+For each AppImage, `--outdated` takes the manifest out with the AppImage runtime's own `--appimage-extract usr/share/pydeb2ai/manifest.json` (into a temporary directory; no FUSE needed), downloads the current indexes of the recorded source lines once for all AppImages that share them, and logs:
+* `WARNING <app> (<file>): 3 of 640 bundled packages have newer versions; rebuild with `pydeb2ai <recipe>`: libfoo1 2.0-1 -> 2.0-2, ...` — rebuild it (the same recipe gives the new versions);
+* `<app> (<file>): up to date (640 packages checked, built ...)`;
+* INFO lines for packages the recipe pins with `name=version` although newer ones exist, packages no longer in the sources (renamed by a transition, or removed), and what could not be checked (local `.deb`s, GitHub releases).
+
+It builds and changes nothing. AppImages built before v1.0.64 have no manifest and are reported as such. The exit code is 1 only when nothing could be checked.
+
+### Shared `.deb` Cache (v1.0.64)
+Each app's build keeps its `.deb`s in `./<app>/`, so before v1.0.64 the same Qt, KDE Frameworks or GTK packages were downloaded again for every app. Now every `.deb` whose SHA256 matched the APT index is also put into `~/.cache/pydeb2ai/debs` (a hard link when both are on the same file system, so it takes no extra space; a copy otherwise), and a build takes a `.deb` it lacks from there instead of downloading it, after checking its SHA256 against the index again. A copy that does not match is deleted and downloaded. The log says `Shared .deb cache: 96 .deb(s) taken from ... instead of downloaded` (gThumb after Font Manager in a trixie test: 34 downloads instead of 130). `.deb`s no build used for 90 days are deleted from the shared directory at the end of the APT phase. `--deb-cache DIR` (or `PYDEB2AI_DEB_CACHE`) moves it, `--no-deb-cache` turns it off. Local `.deb`s are never put there.
+
+### Signed APT Indexes (v1.0.65)
+Each `.deb` has been checked against the `SHA256:` of its `Packages` index since v1.0.47, but the index itself was trusted as downloaded, and most mirrors are plain http. Since v1.0.65 the build closes the chain the way APT does: for every source line it downloads the suite's `InRelease`, checks its signature with the host's own tool and keys, and checks each `Packages` file against the SHA256 list inside the signed text before reading it.
+* The tool is `sqv` (what APT itself uses since Debian 13) or else `gpgv`; one of them is installed wherever APT is.
+* The keys are the line's `[signed-by=...]` keyring when it has one, else the keys APT trusts on the host: `/etc/apt/trusted.gpg(.d)`, `/etc/apt/keyrings` and `/usr/share/keyrings` (never the `*removed*` keyrings). `.asc` keys work too.
+* `INFO Signed indexes: InRelease signature OK for 4 of 4 source line(s)`: verified.
+* `INFO Signed indexes: not verified, <reason>: <line>`: the build goes on as before for that line. Reasons: no key on this host (Ubuntu's archive on Debian needs `sudo apt install ubuntu-keyring`; a PPA needs its key in `/etc/apt/keyrings` and `[signed-by=...]` on a `sources:` line), no `InRelease` file, an expired `Valid-Until` (an out-of-date mirror), or neither `sqv` nor `gpgv` installed.
+* A **bad signature**, or a `Packages` file whose SHA256 differs from the signed list, stops the build with an ERROR: the files were changed after the archive signed them (a broken mirror or proxy, or tampering).
+
+`--draft` and `--outdated` read their indexes the same way. `--no-verify-release` or `PYDEB2AI_NO_VERIFY_RELEASE=1` skips the check.
+
+### Recipe Lint (`--lint`, v1.0.65)
+```sh
+pydeb2ai --lint verified_yml/*/      # every recipe of every set
+pydeb2ai --lint Kate-resolute.yml
+```
+Every release has made some recipe lines unnecessary. `--lint` reads the recipes and the exclude lists, builds nothing and changes nothing, and reports with the recipe line number:
+* ERROR: the recipe does not load, or cannot build (`dist:` with no `sources:`/`ppas:`, `packages:` without `dist:`).
+* WARNING: lines that do nothing or work against the build: `include_debs:` entries that `data/excludedeblist` does not list (bundled anyway), `include_libs:` entries `data/excludelist` does not list, glibc in either under `bundle_libc`, `wrap_bins:`/`loader_in_bin:` without `bundle_libc`, `binpatch: true` with `bundle_libc`, `union: true`, and `env:` values equal to what the build sets by itself.
+* INFO: lines probably no longer needed or with a simpler form: `include_debs:` entries the host check bundles by itself when the building host's copy is too old, graphics driver packages in `include_debs:`, `script:` lines that `prune_docs:`, `binpatch_files:` or `startup_wm_class:` do, `name=version` pins, `smoke_test: false`, and `env:` values that override the build's own.
+
+`env:` is compared with the exact automatic values (Qt6 plugin and QML dirs, GEGL/babl, Tcl/Tk, MLT, GTK 4.20, GStreamer under `bundle_libc`, ...) only when the recipe was built before in the current directory: the values depend on what the AppDir holds, so lint reads `./<app>/<app>.AppDir`. Without it one INFO line lists the recipes whose `env:` was not compared. The exit code is 1 when any recipe has an error.
+
 ### Pinned Tool Downloads (v1.0.52)
-`appimagetool` (1.9.1), the `uruntime` builder and runtime header (v0.8.5) and the upstream `AppRun` binary are downloaded from fixed releases and checked against a SHA256 written in `src/pydeb2ai/tools.py`, on download and every time the cached copy in `~/.cache/pydeb2ai` is used. A damaged cached copy is downloaded again; a download with the wrong SHA256 stops the build. Before, they came from the moving "continuous"/"latest" releases and the first cached copy was used forever without a check. An `appimagetool` (or `uruntime-appimage-dwarfs-<arch>`) on `PATH` or in the working directory is still used as is, unchecked: that is how to use a newer release. `appimagetool` itself still downloads the AppImage runtime from AppImage's "continuous" release.
+`appimagetool` (1.9.1), the `uruntime` builder and runtime header (v0.8.5) and the upstream `AppRun` binary are downloaded from fixed releases and checked against a SHA256 written in `src/pydeb2ai/tools.py`, on download and every time the cached copy in `~/.cache/pydeb2ai` is used. A damaged cached copy is downloaded again; a download with the wrong SHA256 stops the build. Before, they came from the moving "continuous"/"latest" releases and the first cached copy was used forever without a check. An `appimagetool` (or `uruntime-appimage-dwarfs-<arch>`) on `PATH` or in the working directory is still used as is, unchecked: that is how to use a newer release. Since v1.0.63 the AppImage runtime that `appimagetool` writes at the head of each SquashFS AppImage is pinned too (`runtime-<arch>` of type2-runtime's dated release `20251108`) and passed with `--runtime-file`; before, `appimagetool` downloaded it from the moving "continuous" release on every build, unchecked. `PYDEB2AI_RUNTIME_FILE=/path/to/runtime` uses another runtime file instead (unchecked, your choice).
 
 ## 7. Automatic Shims & AppDir Polish
 
@@ -677,6 +744,9 @@ All tests use Python's built-in `unittest` module and verify:
 * `Source:` parsing, the app's sibling packages, helpers outside the bin dirs and their globs, `binpatch_files:` never globbing the shared library dirs, same-source Recommends, QML import mapping and the `libvlc5` skip (`tests/test_drafter.py`); the unwrapped-helper report and `binpatch_files:` path logging (`tests/test_report.py`)
 * `--draft` leaving the host's `zoneinfo` paths out of `binpatch_files:`, and the plain-draft darktable recipe (v1.0.54, `tests/test_drafter.py`, `tests/test_recipe.py`)
 * The Qt6 `qt.conf` in `usr/bin` and next to the real loader (not the `lib64` symlink), its keys pointing into the bundle only for bundled directories, the Qt6 and plugin/data-dir AppRun defaults (`MAGIC` only with a bundled libmagic), the Qt5 `qt.conf` unchanged, and the compiled-in `/usr` path report with its `env:` coverage and host split (v1.0.59, `tests/test_v1059.py`)
+* Several recipes in one run (directories expanded and sorted, duplicates once, one `run_build` per recipe, the summary table with size, warnings and smoke result, exit code, `--log`/`-o` refused) and `--lint` (errors, include-list no-ops, host-check notes, keys that need `bundle_libc`, `script:` lines with a declarative key, `env:` compared with a previous build's AppDir, no lint warning in any verified recipe); signed indexes with real `gpg` keys checked by `sqv` and `gpgv` (good, tampered, missing key, unsigned, armored keys, expired `Valid-Until`), a `Packages` file that differs from the signed list, flat repos and `signed-by=` (v1.0.65, `tests/test_v1065.py`, `tests/test_v1065_release.py`)
+* The bundle manifest (contents, sorted packages, local and other `.deb`s, pins) written into the AppDir by the offline pipeline, read back from an AppDir, a `.json` file and an AppImage's `--appimage-extract`; `--outdated` comparing versions (newer, pinned, gone, unchecked), reading each set of source lines once, its log lines and exit code; the shared `.deb` cache (a second app takes the first one's `.deb`s, a damaged shared copy is replaced, an app's existing cache fills it, `None` turns it off, pruning by age) and the new options (v1.0.64, `tests/test_v1064.py`)
+* The smoke test's window check against a real `Xvfb` (an `xterm` with its own class: window, `WM_CLASS`, screenshot), the PNG writer, the window/`.desktop` matching rules and their log lines, `startup_wm_class:` writing `StartupWMClass=` into `[Desktop Entry]` only, the `Icon=` report, and the pinned AppImage runtime with `PYDEB2AI_RUNTIME_FILE` (v1.0.63, `tests/test_v1063.py`)
 * `--draft` adding the Qt SQLite driver (server drivers as suggestions) and `ffmpeg`/`mediainfo` when the app runs them from its own directory, the smoke test's WARNING for libraries left to the host that the machine lacks, and the plain-draft Shotcut recipe (v1.0.62, `tests/test_v1062.py`)
 * `bundle_libc` AppRun dropping the host's `LD_PRELOAD` unless `PYDEB2AI_KEEP_LD_PRELOAD=1` (a recipe's `LD_PRELOAD` still applies, the host's value is saved for host programs), the debug log listing the sorted environment, and no verified recipe repeating the Qt6 paths the build sets while Qt5 and Zoom's own Qt paths stay (v1.0.61, `tests/test_v1061.py`)
 * The bundled `kioexec` linked into `usr/bin` and the loader directory, never over an existing file; UTF-16 strings in the compiled-in path report and the named-helper search; the KDE Frameworks `libexec` line left out (v1.0.60, `tests/test_v1060.py`)

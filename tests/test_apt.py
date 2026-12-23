@@ -273,6 +273,7 @@ class TestAptIndexFetchV1028(unittest.TestCase):
                 ],
                 deb_arch="arm64",
                 jobs=1,
+                verify=False,
             )
         self.assertEqual(total, 6)
         self.assertEqual(seen, [

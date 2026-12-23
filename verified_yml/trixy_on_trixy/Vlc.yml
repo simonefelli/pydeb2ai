@@ -1,4 +1,7 @@
 app: vlc
+# Window class the smoke test saw (v1.0.65): docks match the window to the
+# launcher by it after AppImage integration renames the .desktop file.
+startup_wm_class: vlc
 prune_docs: true
 
 env:
