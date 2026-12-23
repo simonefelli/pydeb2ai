@@ -801,6 +801,34 @@ def ensure_diricon(appdir: Path, desktop: Path) -> None:
     if best_png is not None:
         shutil.copy2(best_png, appdir / f"{icon_name}.png")
         log.info("Selected .DirIcon PNG: %s -> %s.png", best_png.relative_to(appdir), icon_name)
+        return
+
+    # v1.1.1 (Links2): some older packages ship only an XPM, usually in usr/share/pixmaps.
+    # appimagetool accepts `<Icon>.xpm` at the AppDir root, so copy it as the last resort;
+    # before, the build stopped with "links2{.png,.svg,.xpm} defined in desktop file but
+    # not found".
+    for sr in search_roots:
+        if not sr.is_dir():
+            continue
+        xpms = sorted((p for p in sr.rglob("*")
+                       if p.is_file() and p.name.lower() == f"{icon_name}.xpm".lower()),
+                      key=lambda p: _natural_sort_key(str(p)))
+        if xpms:
+            # A PNG .DirIcon suits file-manager thumbnailers better; keep the XPM when
+            # ImageMagick is missing or cannot read it.
+            out_png = appdir / f"{icon_name}.png"
+            if shutil.which("convert"):
+                subprocess.run(["convert", str(xpms[0]), str(out_png)], capture_output=True, check=False)
+                if out_png.is_file():
+                    log.info("Converted XPM icon to PNG (convert): %s -> %s", xpms[0].relative_to(appdir), out_png.name)
+                    return
+            shutil.copy2(xpms[0], appdir / f"{icon_name}.xpm")
+            log.info("Selected .DirIcon XPM: %s -> %s.xpm", xpms[0].relative_to(appdir), icon_name)
+            return
+
+    log.warning("No icon named %s (.png, .svg or .xpm) in the AppDir: appimagetool stops unless "
+                "post_script: puts one at the AppDir root; add the package that ships it or copy "
+                "one there in script:", icon_name)
 
 
 def compile_schemas_and_mime(appdir: Path) -> None:
