@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.1.6, 2026-12-24)
+## Current State (v1.1.7, 2026-12-24)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 460 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 473 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -863,3 +863,14 @@ The user asked for four more apps from the Anylinux-AppImages list. LMMS, Xiphos
 * **Recipes:** `trixy_on_trixy/Lmms.yml` (draft + `startup_wm_class: lmms`), `trixy_on_trixy/Neovim.yml` (draft).
 * **Left for later:** Claws Mail plugins (separate Debian packages, none added by the draft); Xiphos module downloads (CrossWire unreachable from the sandbox); file dialogs of relocated apps still start in `AppDir/usr`.
 * **Docs & Tests:** `README.md`, `manual.md` (native AppRun, pixbuf cache, draft, smoke test, pattern R, test list), `CHANGELOG.md`, this file. Built on the docs branch `claude/project-thread-czhask`. Added 8 tests (460 total) in `tests/test_v116.py`; `test_apprun` upstream-binary test replaced; recipe counts 99.
+
+## v1.1.7 (2026-12-24)
+The user asked how often a plain `--draft` works. 30 trixie apps were picked at random (Contents-amd64 packages with a `.desktop` file, minus libraries, plugins, data packages, desktop components and apps tried before; seeded draw) and drafted, built and started in a desktop-like `debian:trixie` container with v1.1.6: 24 of 30 built, 18 of the 28 testable worked (qmidinet and zita-dc1 need a JACK server). The user then asked for the fixes below; no tag or release.
+* **Icons (`appdir.fix_desktop_icon_entry`, called before `strip_desktop_icon_extensions`):** absolute `Icon=` (littlewizard, monsterz, vite, xastir) becomes `Icon=<app>`, the file copied from the AppDir to the root and into hicolor (`scalable`, or `NxN` from the PNG header); no `Icon=` (yapet, qviaggiatreno) gets `Icon=<app>`. `ensure_diricon` takes only the basename, without extension: before, `appdir / "/usr/share/pixmap/vite.png"` was the absolute host path and writing the placeholder failed (or would have written into the host's `/usr`).
+* **Qt5 with Qt6 in the tree (k4dirstat):** `drafter` decides Qt5 when only Qt5 is a direct dependency (note in the header); `qt6_env_defaults` appends `qt5/plugins` when it has `platforms/`.
+* **Perl (`apprun._SH_PERL5LIB`, `_SH_PERL_SCRIPT`):** with a bundled `usr/bin/perl`, `PERL5LIB` lists `usr/lib/*/perl5/[0-9]*`, `usr/share/perl5`, `usr/lib/*/perl-base`, `usr/lib/*/perl/[0-9]*`, `usr/share/perl/[0-9]*` (both AppRun kinds; added to the host-env restore list); the native AppRun runs an AppDir script with a `/usr/bin/perl` or `env perl` shebang through the bundled perl. `drafter.inspect_extracted_deb` checks the package's `.pm` files like helper scripts (full paths it ships): Frozen Bubble's `Config.pm`.
+* **Engine plugins (`drafter`):** Recommends containing `-plugin` from the source package of a direct dependency (not the app's own source): lxmusic gets `xmms2-plugin-alsa`, `-id3v2`, `-mad`, `-vorbis`.
+* **Programs by path (`report.compiled_usr_paths`, `_COMPILED_USR_PROG_RE`):** `/usr/{bin,sbin,games}/<prog>` of a bundled program counts as a compiled-in path, so the automatic `binpatch_files` relocates `xmms2-launcher` (it execs `/usr/bin/xmms2d`) on hosts without it.
+* **vifm (`_SELF_LOCATING_APPS`):** `VIFM_APPDIR_ROOT=$HERE`, no relocation; it opened in `AppDir/usr`.
+* **Checked:** the same 30 apps rebuilt in the container: 30 built, 26 of 28 work (lxmusic and Frozen Bubble with a null ALSA device / `SDL_AUDIODRIVER=dummy`, since the container has no sound card). Left: monsterz fails in Debian trixie itself (numpy `OverflowError` in `semi_grayscale`, same with the distro package); xastir exits with "Could not read Language file" (relocated data path, not solved). Whole suite: 473 tests.
+* **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 13 tests in `tests/test_v117.py`.

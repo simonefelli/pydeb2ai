@@ -645,6 +645,9 @@ def log_outside_links(links: Sequence[Tuple[str, str]], limit: int = 12) -> None
 # `binpatch_files:` to every bundled library, in the spirit of sharun's variable table.
 _COMPILED_USR_RE = re.compile(rb"/usr/(lib|libexec|share)/([A-Za-z0-9_.+-]+)(?:/([A-Za-z0-9_.+-]+))?")
 _TRIPLET_RE = re.compile(r"^[a-z0-9_]+-linux-gnu[a-z0-9_]*$")
+# A bundled program named by its full /usr path (v1.1.7, lxmusic): xmms2-launcher
+# starts `/usr/bin/xmms2d`, so on a host without xmms2 the daemon never started.
+_COMPILED_USR_PROG_RE = re.compile(rb"/usr/(?:bin|sbin|games)/[A-Za-z0-9_.+-]+(?![A-Za-z0-9_.+/-])")
 _USR16 = "/usr/".encode("utf-16-le")
 # `usr/lib/<triplet>/libexec` and the KDE Frameworks files that name it (see
 # `compiled_usr_paths`).
@@ -737,6 +740,11 @@ def compiled_usr_paths(appdir: Path, covered: Iterable[str] = ()) -> Dict[str, L
                 key = _compiled_usr_key(m)
                 if key:
                     keys.add(key)
+            for m in _COMPILED_USR_PROG_RE.finditer(chunk):
+                prog = m.group().decode("ascii", "replace").lstrip("/")
+                # Only a bundled program file; /usr/bin/env and the like stay the host's.
+                if prog != "usr/bin/env" and (appdir / prog).is_file():
+                    keys.add(prog)
         for key in keys:
             if _handled_key(key) in _COMPILED_USR_HANDLED:
                 continue
