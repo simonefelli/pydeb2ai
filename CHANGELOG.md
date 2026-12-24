@@ -6,7 +6,7 @@ User-facing release notes. The detailed, release-by-release engineering log
 ## 1.1.2 (2026-12-24)
 
 ### Fixed
-* Command-line programs without a `.desktop` file (gnuplot) no longer stop
+* Command-line programs without a `.desktop` file (gnuplot, genius) no longer stop
   the build with "No .desktop file found in AppDir": the build writes a
   launcher with `Terminal=true` and a generic placeholder icon.
 * Commands that Debian makes with `update-alternatives` are now in the
@@ -19,7 +19,9 @@ User-facing release notes. The detailed, release-by-release engineering log
   named `6.0.21`, now `6.0.2` (Shotcut's `26.1.30+ds` is now `26.1.30`).
 
 ### Added
-* `verified_yml/trixy_on_trixy/Gnuplot.yml` (84 verified recipes), with
+* `verified_yml/trixy_on_trixy/Genius.yml`: the Genius Mathematics Tool
+  on the command line. `load file.gel` at its prompt needs a full path.
+* `verified_yml/trixy_on_trixy/Gnuplot.yml` (85 verified recipes), with
   the Qt, wxWidgets and X11 plot windows working. It uses gnuplot's own
   path variables instead of `binpatch`, so file names typed at the gnuplot
   prompt stay relative to your own directory.

@@ -1,0 +1,18 @@
+# Genius Mathematics Tool, command line (`genius`; run the AppImage in a terminal, or `AppImage file.gel`).
+# From a plain `--draft genius`; v1.1.2 writes its terminal launcher and placeholder icon (the package has
+# neither). binpatch is needed: genius finds its library (usr/share/genius/gel/lib.cgel) only by its
+# compiled-in /usr path and has no variable for it. AppRun therefore works in usr/, so `load file.gel` at the
+# genius prompt needs a full path; files given on the command line keep working.
+app: genius
+binpatch: true
+prune_docs: true
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - genius

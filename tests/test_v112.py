@@ -193,6 +193,12 @@ class VersionAndDraftTest(unittest.TestCase):
         for key in ("GNUPLOT_DRIVER_DIR", "GNUHELP", "GNUPLOT_PS_DIR", "GNUPLOT_LIB", "QT_PLUGIN_PATH"):
             self.assertTrue(recipe.env[key].startswith("$HERE/usr/"), key)
 
+    def test_genius_recipe(self):
+        recipe = load_recipe_file(ROOT / "verified_yml/trixy_on_trixy/Genius.yml")
+        self.assertEqual(recipe.app, "genius")
+        # Its library is only found through the compiled-in /usr path.
+        self.assertTrue(recipe.binpatch)
+
 
 if __name__ == "__main__":
     unittest.main()
