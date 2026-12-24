@@ -253,6 +253,11 @@ _HARDCODED_USR_RE = re.compile(rb"/usr/(?:share/|lib/(?!debug/))[A-Za-z0-9._+-]+
 # the short `zonei` prefix. A file whose only hits are these is not listed.
 _HOST_DATA_USR_RE = re.compile(r"/usr/(?:share|lib)/zonei")
 
+# v1.1.3: a NUL-terminated bare "/usr/share" in an ELF file, and the hits that alone do
+# not make a file worth relocating (see inspect_extracted_deb).
+_BARE_USR_SHARE_RE = re.compile(rb"(?<![A-Za-z0-9._/+-])/usr/share\x00")
+_NO_RELOCATION_HITS = frozenset({"/usr/share/locale", "/usr/share/doc"})
+
 # Library sonames named as strings in the app's own ELF files. A library the app
 # loads with dlopen() at runtime is never a package dependency, so it is missing from
 # the AppDir unless the recipe lists it: Audacity 3.7.7 opens `libavformat.so.%d`
@@ -393,6 +398,9 @@ class DebInspection:
     sibling_programs: Dict[str, str] = field(default_factory=dict)
     # Qt SQL driver names (`QSQLITE`) in the app's ELF files -> the first file naming each.
     qt_sql_drivers: Dict[str, str] = field(default_factory=dict)
+    # The ELF program a launcher script runs as root through pkexec (GParted's
+    # usr/libexec/gpartedbin, GSmartControl's usr/sbin/gsmartcontrol), "" when none (v1.1.3).
+    root_program: str = ""
 
     def merge(self, other: "DebInspection") -> None:
         """Add another package's findings (the app's sibling packages) to this one."""
@@ -414,6 +422,51 @@ class DebInspection:
             self.sibling_programs.setdefault(k, v)
         for k, v in other.qt_sql_drivers.items():
             self.qt_sql_drivers.setdefault(k, v)
+        if not self.root_program:
+            self.root_program = other.root_program
+
+
+# Programs that start another program as root; a launcher script naming one of them
+# runs the app through it (GParted's `gparted`, GSmartControl's `gsmartcontrol-root`).
+_ROOT_SU_RE = re.compile(rb"\b(?:pkexec|su-to-root|gksu|kdesu|beesu)\b")
+_ROOT_TARGET_RE = re.compile(rb"/usr/(?:s?bin|games|libexec)/[A-Za-z0-9._+/-]+")
+
+
+def _root_program_of(root_dir: Path, exec_value: str) -> str:
+    """AppDir-relative ELF program the .desktop `Exec=` launcher runs as root, or "".
+
+    The launcher must be a shell script in the package that calls pkexec (or another
+    su helper) and names a bundled ELF program by its /usr path: `/usr/libexec/gpartedbin`
+    in GParted's `gparted`, `EXEC_BIN="/usr/sbin/gsmartcontrol"` in `gsmartcontrol-root`.
+    """
+    from .appdir import clean_exec_value  # local import: appdir imports nothing from here
+
+    prog = clean_exec_value(exec_value).split(" ", 1)[0]
+    if not prog or prog == "env":
+        return ""
+    for sub in ("usr/bin", "usr/sbin"):
+        script = root_dir / sub / prog
+        if not script.is_file():
+            continue
+        try:
+            data = script.read_bytes()
+        except OSError:
+            return ""
+        if not data.startswith(b"#!") or not _ROOT_SU_RE.search(data):
+            return ""
+        for m in _ROOT_TARGET_RE.finditer(data):
+            rel = m.group().decode("ascii", "replace").lstrip("/")
+            cand = root_dir / rel
+            if cand == script or not cand.is_file():
+                continue
+            try:
+                with cand.open("rb") as fh:
+                    if fh.read(4) == b"\x7fELF":
+                        return rel
+            except OSError:
+                continue
+        return ""
+    return ""
 
 
 _QML_IMPORT_RE = re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)", re.M)
@@ -438,6 +491,23 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         for p in sorted(usr_bin.iterdir()):
             if p.is_file() and not p.is_symlink():
                 candidates.append(p)
+    # ELF programs in the other program dirs (v1.1.3): GSmartControl's usr/sbin/gsmartcontrol
+    # reads its UI from /usr/share/gsmartcontrol, Wesnoth's usr/games/wesnoth-1.18 its data
+    # from /usr/share/games/wesnoth, GParted's usr/libexec/gpartedbin is the real program.
+    for sub in ("usr/sbin", "usr/games", "usr/libexec"):
+        sub_dir = root_dir / sub
+        if not sub_dir.is_dir():
+            continue
+        for p in sorted(sub_dir.rglob("*")):
+            if not p.is_file() or p.is_symlink() or "glycin-loaders" in p.parts:
+                continue
+            try:
+                with p.open("rb") as fh:
+                    if fh.read(4) != b"\x7fELF":
+                        continue
+            except OSError:
+                continue
+            candidates.append(p)
 
     # Every ELF file under usr/lib: the app's plugins and private libraries, and, for
     # the app's sibling packages, its shared libraries (OBS's libobs.so.30 has its
@@ -480,6 +550,17 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             continue
         hits = sorted({m.group().decode("ascii", "replace") for m in pattern.finditer(data)})
         hits = [h for h in hits if not _HOST_DATA_USR_RE.match(h)]
+        if pattern is _HARDCODED_USR_RE and _BARE_USR_SHARE_RE.search(data):
+            # A bare "/usr/share" the program joins its own name to (GSmartControl 2.0's
+            # data dir, v1.1.3).
+            hits = sorted(set(hits) | {"/usr/share"})
+        if hits and all(h in _NO_RELOCATION_HITS for h in hits):
+            # Only translations and docs (HandBrake's ghb, GParted's gpartedbin): relocating
+            # would make AppRun cd into usr/, and that became HandBrake's default "Save As"
+            # folder (v1.1.3).
+            log.debug("Not relocating %s: it only names %s", cand.relative_to(root_dir).as_posix(),
+                      ", ".join(hits))
+            hits = []
         if hits:
             rel_cand = cand.relative_to(root_dir).as_posix()
             matched_paths.append(rel_cand)
@@ -495,6 +576,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
                 qt_sql_drivers.setdefault(m.group(1).decode("ascii"), rel_elf)
 
     apps_dir = root_dir / "usr/share/applications"
+    root_program = ""
     if apps_dir.is_dir():
         for desk in sorted(apps_dir.rglob("*.desktop")):
             if not desk.is_file():
@@ -505,6 +587,8 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
                     icon = line.split("=", 1)[1].strip()
                     if icon and icon not in desktop_icons:
                         desktop_icons.append(icon)
+                elif line.startswith("Exec=") and not root_program:
+                    root_program = _root_program_of(root_dir, line[5:])
 
     # Helpers in usr/libexec/ are exec'd by the app itself, bypassing AppRun, so under
     # bundle_libc they need wrap_bins: (e.g. gthumb 4's libexec/gthumb/video-thumbnailer
@@ -540,6 +624,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         sonames=sorted(found),
         other_helpers=other_helpers,
         qml_imports=sorted(qml_imports),
+        root_program=root_program,
         usr_strings=usr_strings,
         python_imports=py_always,
         python_optional_imports=py_optional,
@@ -907,9 +992,10 @@ def draft_recipe_from_index(
         exclude.append("dbus-user-session")
     if "pkexec" in deps:
         exclude.append("pkexec")
-        notes.append(
-            "Uses pkexec (excluded); launch the AppImage with 'sudo -E' if root privileges are required."
-        )
+        if not (inspection and inspection.root_program):
+            notes.append(
+                "Uses pkexec (excluded); launch the AppImage with 'sudo -E' if root privileges are required."
+            )
     if "polkitd" in deps:
         exclude.append("polkitd")
 
@@ -1055,7 +1141,12 @@ def draft_recipe_from_index(
         lines.append(f"# Note     : {note}")
         log.info("Draft: %s", note)
     lines.append("")
-    needs_binpatch = bool(inspection and inspection.hardcoded_usr_paths and not bundle_libc)
+    # v1.1.3: native drafts relocate only the app's own files too (binpatch_files:), as
+    # bundle_libc drafts always did. A whole-tree `binpatch: true` also pointed the
+    # bundled ICU, xkbcommon and Qt at time zone and keyboard data that only the host
+    # has, and Stellarium 24.3 hung on its splash screen. Libraries of other packages
+    # that need relocating are found by the build (auto_binpatch_files, v1.1.3).
+    needs_binpatch = False
     if inspection and inspection.hardcoded_usr_paths:
         log.debug("Detected hardcoded /usr paths in: %s", ", ".join(inspection.hardcoded_usr_paths))
     if inspection and inspection.desktop_icons:
@@ -1064,7 +1155,7 @@ def draft_recipe_from_index(
     # Under bundle_libc, global binpatch would corrupt the bundled glibc, so relocate
     # only the app's own binaries/modules (binpatch_files implies AppRun `cd $HERE/usr`).
     relocation_targets: List[str] = []
-    if bundle_libc and inspection and inspection.hardcoded_usr_paths:
+    if inspection and inspection.hardcoded_usr_paths:
         relocation_targets = _collapse_relocation_targets(inspection.hardcoded_usr_paths)
 
     lines.append(f"app: {target_pkg}")
@@ -1080,19 +1171,25 @@ def draft_recipe_from_index(
         lines.append("loader_in_bin: true")
         log.info("Draft: loader_in_bin (own executable looked up by %s)", ", ".join(inspection.self_exe_files))
     if needs_binpatch:
-        if no_desktop:
-            # binpatch makes AppRun cd into usr/, so a file name typed at the program's own
-            # prompt (gnuplot's `load "x.gp"`, `set output "x.png"`) is looked up there.
-            lines.append("# binpatch makes AppRun cd into usr/: file names typed inside the program are then")
-            lines.append("# relative to usr/. If the program has environment variables for its data dirs,")
-            lines.append("# set them in env: and drop binpatch.")
-            log.info("Draft: binpatch on a command-line program; relative file names typed inside it "
-                     "resolve from usr/ (prefer its own data-dir variables in env:)")
         lines.append("binpatch: true")
     # Drop docs/man/info/lintian/bug trees (switch off if the app reads its help from usr/share/doc).
     lines.append("prune_docs: true")
+    root_program = inspection.root_program if inspection else ""
+    if root_program:
+        lines.append("# The app's launcher runs it as root through pkexec: start the bundled program")
+        lines.append("# that way (pkexec runs the AppImage file itself as root)")
+        lines.append(f"root_launcher: {root_program}")
+        log.info("Draft: root_launcher %s (the .desktop launcher runs it through pkexec)", root_program)
     if relocation_targets:
-        lines.append("# Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)")
+        if no_desktop:
+            # binpatch makes AppRun cd into usr/, so a file name typed at the program's own
+            # prompt (gnuplot's `load "x.gp"`, `set output "x.png"`) is looked up there.
+            lines.append("# binpatch_files makes AppRun cd into usr/: file names typed inside the program")
+            lines.append("# are then relative to usr/. If the program has environment variables for its")
+            lines.append("# data dirs, set them in env: and drop binpatch_files.")
+            log.info("Draft: binpatch_files on a command-line program; relative file names typed inside "
+                     "it resolve from usr/ (prefer its own data-dir variables in env:)")
+        lines.append("# Relocate hardcoded /usr paths in the app's own binaries/modules")
         lines.append("binpatch_files:")
         for target in relocation_targets:
             found_strings = _usr_strings_for(inspection, target)

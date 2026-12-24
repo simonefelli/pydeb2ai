@@ -3,6 +3,42 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.3 (2026-12-24)
+
+### Fixed
+* `.desktop` files whose program is quoted (GSmartControl's
+  `Exec="/usr/bin/gsmartcontrol-root"`) no longer stop the build with "contains
+  a quote which is not closed".
+* `Exec=sh -c "wesnoth-1.18 >/dev/null 2>&1"` is now `Exec=wesnoth-1.18`:
+  Wesnoth quit at once with exit code 127.
+* Programs in `usr/games` (Wesnoth) are found by native recipes' AppRun.
+* Absolute links to files the AppImage has (Wesnoth's fonts) now point inside
+  the AppImage instead of at the host.
+* GParted and GSmartControl ran the host's program through `pkexec` (or
+  nothing, where the app is not installed). The new `root_launcher:` key starts
+  the bundled program as root: `pkexec` runs the AppImage itself as root.
+  `--draft` writes the key for such apps.
+* `--draft` no longer bundles NVIDIA's driver libraries (`libcuda1`,
+  `libnvidia-encode1`, HandBrake): they must match the host's driver, so they
+  are now in both exclude lists.
+* `--draft` writes `binpatch_files:` for native recipes too, instead of
+  `binpatch: true`. The whole-tree patch broke Stellarium's time zones and hung
+  it on its splash screen, and made HandBrake's default "Save As" folder the
+  AppImage's read-only `usr/`. Files that only name translations or docs are no
+  longer relocated, and `usr/sbin`, `usr/games` and `usr/libexec` programs are
+  checked as well.
+* GTK 4 apps (HandBrake) abort without the host's `libgles2`; the build report's
+  "Host must provide" line now names it.
+
+### Added
+* The build relocates, by itself, bundled libraries that read a bundled data
+  dir the host lacks (Stellarium's `libindiclient` and `/usr/share/indi`), when
+  the recipe already uses `binpatch_files:` (`auto_binpatch_files: false` turns
+  it off).
+* Seven trixie recipes from plain drafts (93 verified recipes): GParted,
+  GSmartControl, HandBrake, SimpleScreenRecorder, Stellarium, Tux Paint and
+  Wesnoth. SimpleScreenRecorder needs the host's `libjack`.
+
 ## 1.1.2 (2026-12-24)
 
 ### Fixed

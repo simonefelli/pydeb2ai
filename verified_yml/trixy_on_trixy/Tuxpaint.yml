@@ -1,0 +1,21 @@
+# Tux Paint.
+# A plain `--draft tuxpaint` with v1.1.3; the window class is the one the smoke test saw.
+app: tuxpaint
+prune_docs: true
+startup_wm_class: TuxPaint.TuxPaint
+# Relocate hardcoded /usr paths in the app's own binaries/modules
+binpatch_files:
+  # has /usr/lib/tuxpaint, /usr/share/doc, /usr/share/feh, /usr/share/fonts, ...
+  - usr/bin/tuxpaint
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - tuxpaint
+    # Recommended by tuxpaint but not added; uncomment the ones you want:
+    # - tuxpaint-config

@@ -26,6 +26,8 @@ _DEFAULT_GRAPHICS_DEBS = frozenset({
     "libdrm2", "libegl1", "libegl-mesa0", "libgbm1", "libgl1", "libgl1-mesa-dri", "libgles2",
     "libglu1-mesa", "libglvnd0", "libglx0", "libglx-mesa0", "libopengl0", "mesa-libgallium",
     "mesa-vulkan-drivers",
+    # v1.1.3: NVIDIA's driver libraries.
+    "libcuda1", "libnvcuvid1", "libnvidia-encode1", "libnvidia-ptxjitcompiler1",
 })
 _DEFAULT_GLIBC_LIBS = frozenset({
     "ld-linux.so.2", "ld-linux-x86-64.so.2", "libanl.so.1", "libBrokenLocale.so.1", "libc.so.6",
@@ -38,6 +40,8 @@ _DEFAULT_HOST_ONLY_LIBS = frozenset({
     "libGL.so.1", "libEGL.so.1", "libGLdispatch.so.0", "libGLX.so.0", "libOpenGL.so.0",
     "libGLESv2.so.2", "libGLESv1_CM.so.1", "libdrm.so.2", "libglapi.so.0", "libgbm.so.1",
     "libjack.so.0", "libpipewire-0.3.so.0",
+    # v1.1.3: NVIDIA's driver libraries.
+    "libcuda.so.1", "libnvcuvid.so.1", "libnvidia-encode.so.1", "libnvidia-ptxjitcompiler.so.1",
 })
 
 

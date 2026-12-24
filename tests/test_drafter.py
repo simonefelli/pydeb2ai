@@ -211,7 +211,7 @@ class TestDrafter(unittest.TestCase):
             self.assertTrue(parsed_cross.prune_docs)
             self.assertEqual(parsed_cross.script, [])
 
-            # Native: sets binpatch: true
+            # Native: the same targeted binpatch_files since v1.1.3 (was binpatch: true)
             res_native = draft_recipe_from_index(
                 index=idx,
                 package_name="hardinfo",
@@ -221,7 +221,9 @@ class TestDrafter(unittest.TestCase):
                 inspection=insp,
             )
             parsed_native = load_recipe_text(res_native.yaml_text)
-            self.assertTrue(parsed_native.binpatch)
+            self.assertFalse(parsed_native.binpatch)
+            self.assertEqual(parsed_native.binpatch_files, parsed_cross.binpatch_files)
+            self.assertTrue(parsed_native.effective_chdir_usr)
 
 
 

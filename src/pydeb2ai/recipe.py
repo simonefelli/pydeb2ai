@@ -60,6 +60,8 @@ VALID_TOP_KEYS = {
     "restore_host_env",
     "smoke_test",
     "startup_wm_class",
+    "auto_binpatch_files",
+    "root_launcher",
     "ingredients",
     "env",
     "script",
@@ -554,6 +556,13 @@ class Recipe:
     # StartupWMClass= written into the root .desktop file, so docks match the app's
     # windows to it after integration renames the file (v1.0.63; the smoke test suggests it).
     startup_wm_class: str = ""
+    # When AppRun already cd's into usr/ (binpatch_files:/chdir_usr:), also relocate the
+    # bundled files that name a bundled /usr dir the host lacks (v1.1.3, Stellarium's
+    # libindiclient and /usr/share/indi).
+    auto_binpatch_files: bool = True
+    # AppDir-relative program that must run as root (GParted's usr/libexec/gpartedbin):
+    # the .desktop starts a launcher that asks pkexec to run the AppImage as root (v1.1.3).
+    root_launcher: str = ""
     ingredients: Ingredients = field(default_factory=Ingredients)
     env: Dict[str, str] = field(default_factory=dict)
     script: List[str] = field(default_factory=list)
@@ -688,6 +697,10 @@ def load_recipe_text(
         ),
         smoke_test=_parse_bool(data.get("smoke_test")) if "smoke_test" in data else True,
         startup_wm_class=str(data.get("startup_wm_class") or "").strip(),
+        auto_binpatch_files=(
+            _parse_bool(data.get("auto_binpatch_files")) if "auto_binpatch_files" in data else True
+        ),
+        root_launcher=str(data.get("root_launcher") or "").strip().lstrip("/"),
         ingredients=ingredients,
         env=env,
         script=_as_script_lines(data.get("script")),

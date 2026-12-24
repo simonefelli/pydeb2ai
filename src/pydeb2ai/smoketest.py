@@ -505,6 +505,9 @@ def smoke_env(base: Dict[str, str], appdir: Path, display: str, home: Path,
     })
     if appimage:
         env["APPIMAGE"] = str(appimage)
+    # A root_launcher: app runs as this user instead of asking pkexec for a password
+    # (v1.1.3); GParted then shows its "root privileges are required" window.
+    env["PYDEB2AI_ROOT_LAUNCHER_AS_USER"] = "1"
     if as_root:
         # Chromium-based views (QtWebEngine) refuse to start as root with their sandbox.
         flags = env.get("QTWEBENGINE_CHROMIUM_FLAGS", "")

@@ -48,6 +48,12 @@ libOpenGL.so.0
 libdrm.so.2
 libgbm.so.1
 libglapi.so.0 # Mesa before 25 (noble and older)
+# NVIDIA's driver libraries (non-free libcuda1, libnvidia-encode1, ...): they must match the
+# host's kernel driver, so the host's are used (v1.1.3; HandBrake names them for NVENC).
+libcuda.so.1
+libnvcuvid.so.1
+libnvidia-encode.so.1
+libnvidia-ptxjitcompiler.so.1
 
 [audio]
 # Clients of host daemons: must match the running JACK or PipeWire server.

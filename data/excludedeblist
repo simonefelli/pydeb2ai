@@ -65,6 +65,11 @@ libglx-mesa0
 libopengl0
 mesa-libgallium
 mesa-vulkan-drivers
+# NVIDIA's driver libraries (v1.1.3): the host's must match its kernel driver.
+libcuda1
+libnvcuvid1
+libnvidia-encode1
+libnvidia-ptxjitcompiler1
 
 [desktop]
 # Configuration, caches and services the desktop already provides.
