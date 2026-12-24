@@ -779,6 +779,36 @@ def fix_desktop_file(desktop_path: Path) -> None:
     desktop_path.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
+def add_missing_categories(desktop_path: Path) -> bool:
+    """Give a `Type=Application` entry without `Categories=` the key `Categories=Utility;`.
+
+    appimagetool refuses such a file (".desktop file is missing a Categories= key"); Wine's
+    only .desktop file, its "Windows Program Loader", has none (v1.1.4). Returns True when
+    the key was added.
+    """
+    lines = desktop_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    group = ""
+    insert_at = -1
+    for i, line in enumerate(lines):
+        st = line.strip()
+        if st.startswith("[") and st.endswith("]"):
+            group = st
+            continue
+        if group == "[Desktop Entry]":
+            insert_at = i + 1
+            if st.startswith("Categories=") and st != "Categories=":
+                return False
+    if insert_at < 0:
+        return False
+    lines = [ln for ln in lines if ln.strip() != "Categories="]
+    insert_at = min(insert_at, len(lines))
+    lines.insert(insert_at, "Categories=Utility;")
+    desktop_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    log.warning("%s has no Categories= key (appimagetool requires one): added Categories=Utility;",
+                desktop_path.name)
+    return True
+
+
 # `Exec=sh -c "prog args >/dev/null 2>&1"` (Wesnoth 1.18): the redirections that may
 # end the quoted command, and the characters that make it more than one plain command.
 _EXEC_SH_NAMES = frozenset({"sh", "bash", "dash"})
@@ -844,15 +874,53 @@ def clean_exec_value(value: str) -> str:
     return f"{cmd} {rest}".rstrip() if rest else cmd
 
 
-def normalize_and_validate_desktop(appdir: Path) -> Path:
+def _desktop_no_display(path: Path) -> bool:
+    """True when the .desktop file hides itself from menus (`NoDisplay=true`/`Hidden=true`)."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return any(line.strip().lower() in ("nodisplay=true", "hidden=true") for line in text.splitlines())
+
+
+def _desktop_rank(path: Path, lowerapp: str) -> Tuple[int, int, int, str]:
+    """Sort key choosing the app's main .desktop file among several (v1.1.4).
+
+    Up to v1.1.3 the first file in alphabetical order won: Emacs' `emacs-gtk` package
+    set got `emacs-mail.desktop` (the mail composer, `Exec=emacs -f message-mailto`)
+    instead of `emacs.desktop`. Preferred, in order: a file named after the app
+    (`<app>.desktop`, `org.example.<app>.desktop`), then after the app name without
+    its last `-part` (`emacs` for `emacs-gtk`, `display` stays below), files shown in
+    menus over `NoDisplay=true` ones, shorter names, then alphabetical order.
+    """
+    stem = path.name[:-len(".desktop")].lower()
+    app = (lowerapp or "").lower()
+    bases = []
+    if app:
+        bases.append(app)
+        while "-" in app:
+            app = app.rsplit("-", 1)[0]
+            if app:
+                bases.append(app)
+    name_rank = len(bases) + 1
+    for i, base in enumerate(bases):
+        if stem == base or stem.endswith("." + base):
+            name_rank = i
+            break
+    return (name_rank, 1 if _desktop_no_display(path) else 0, len(path.name), path.name)
+
+
+def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "") -> Path:
     """Locate, normalize, validate, and rewrite Exec= on the primary .desktop file."""
     # Prefer a .desktop already at the AppDir root (copy_desktop_files or the recipe's script:
-    # put it there); otherwise take the first one anywhere in the AppDir.
+    # put it there); otherwise take the best one anywhere in the AppDir (_desktop_rank).
+    # The root files keep their alphabetical order: AppRun reads the first one by name too.
     top_desktops = sorted(p for p in appdir.glob("*.desktop") if p.is_file())
     if top_desktops:
         desktop = top_desktops[0]
     else:
-        all_desktops = sorted(p for p in appdir.rglob("*.desktop") if p.is_file())
+        all_desktops = sorted((p for p in appdir.rglob("*.desktop") if p.is_file()),
+                              key=lambda p: _desktop_rank(p, lowerapp))
         if not all_desktops:
             raise RuntimeError("No .desktop file found in AppDir")
         src_desktop = all_desktops[0]
@@ -862,6 +930,7 @@ def normalize_and_validate_desktop(appdir: Path) -> Path:
             log.info("Copied fallback .desktop file to AppDir root: %s", desktop.name)
 
     fix_desktop_file(desktop)
+    add_missing_categories(desktop)
 
     if shutil.which("desktop-file-validate"):
         res = subprocess.run(
@@ -2232,12 +2301,44 @@ def delete_blacklisted(
         dp = appdir / dev_dir
         if dp.exists():
             shutil.rmtree(dp, ignore_errors=True)
+    kept_la = 0
     for la in appdir.rglob("*.la"):
-        if la.is_file() or la.is_symlink():
-            la.unlink(missing_ok=True)
+        if not (la.is_file() or la.is_symlink()):
+            continue
+        if not _is_plain_lib_dir(la.parent.relative_to(appdir).as_posix()):
+            # A libtool archive in a module directory is how libltdl finds the module:
+            # ImageMagick opens `coders/png.la`, and without the .la files it could read
+            # no image format at all ("no decode delegate", v1.1.4). Only the ones next to
+            # the shared libraries themselves are build-time leftovers. `installed=yes`
+            # makes libltdl try the compiled-in libdir first, which loaded the HOST's
+            # ImageMagick coders when the host had them; with `installed=no` it opens the
+            # module next to the .la file.
+            kept_la += 1
+            if la.is_file() and not la.is_symlink():
+                text = la.read_bytes()
+                fixed = re.sub(rb"(?m)^installed=yes$", b"installed=no", text)
+                if fixed != text:
+                    la.write_bytes(fixed)
+            continue
+        la.unlink(missing_ok=True)
+    if kept_la:
+        log.info("Kept %d libtool module file(s) (*.la outside the library dirs; libltdl loads "
+                 "modules through them)", kept_la)
 
     log.info("Removed %d blacklisted library file(s)/symlink(s)", removed)
     return removed
+
+
+def _is_plain_lib_dir(rel: str) -> bool:
+    """True for `usr/lib`, `usr/lib64`, `lib`, `lib64` and their `<triplet>` subdirs."""
+    parts = rel.split("/")
+    if parts and parts[0] == "usr":
+        parts = parts[1:]
+    if not parts or parts[0] not in ("lib", "lib64", "lib32"):
+        return False
+    if len(parts) == 1:
+        return True
+    return len(parts) == 2 and parts[1].endswith(("-linux-gnu", "-linux-gnueabihf", "-linux-gnuabi64"))
 
 
 def normalize_permissions(appdir: Path) -> None:

@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.1.3`  
+**Version:** `1.1.4`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -43,7 +43,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.1.3.zip -d pydeb2ai
+unzip pydeb2ai-v1.1.4.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -116,7 +116,7 @@ The exit code is 1 when any build failed. With several recipes `-o` must be a di
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.1.3` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.1.4` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -263,7 +263,7 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
    * Writes `qt.conf`: for Qt4/Qt5 `usr/bin/qt.conf`; for a bundled Qt6 (v1.0.59) in `usr/bin` and next to every bundled loader (see [Automatic Shims](#7-automatic-shims--appdir-polish)). Legacy `pulseaudio` aux dirs are flattened *before* `AppRun` is written (keeping `gstreamer-1.0/` plugins isolated), so `AppRun`'s library path never lists removed directories.
    * Applies `prune_docs: true` and `binpatch_files:` (declarative replacements for the usual first lines of `script:`).
 6. **Recipe `script:`:** Runs user commands with `cwd=<app>.AppDir`.
-7. **Desktop Normalization & Validation:** Strips CRLF, removes non-spec `Version=` lines (outside `1.0`–`1.5`), ensures trailing `;` on list keys, runs `desktop-file-validate`, and strips directory prefixes from `Exec=`.
+7. **Desktop Normalization & Validation:** Picks the main `.desktop` file: a file at the AppDir root wins (the first by name, which is also the one AppRun reads); otherwise, since v1.1.4, the file named after the app (`<app>.desktop`, `org.example.<app>.desktop`, or after the app name without its last `-part`, so `emacs.desktop` for `emacs-gtk`), then files shown in menus over `NoDisplay=true` ones, then the shortest name. Up to v1.1.3 it was the first by name, and Emacs got `emacs-mail.desktop` (the mail composer). Strips CRLF, removes non-spec `Version=` lines (outside `1.0`–`1.5`), ensures trailing `;` on list keys, adds `Categories=Utility;` with a WARNING when the file has no `Categories=` (v1.1.4: appimagetool refused Wine's only `.desktop` file), runs `desktop-file-validate`, and strips directory prefixes from `Exec=`.
 8. **Caches & Automatic Shims:**
    * Compiles GLib schemas (`glib-compile-schemas`) and MIME DB (`update-mime-database`).
    * Generates relocatable `gdk-pixbuf` `loaders.cache`.
@@ -272,7 +272,7 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
    * Detects app version from `VERSION` file or `<lowerapp>_*.deb`.
    * Applies optional `binpatch` / `union`.
    * **Host check, libraries (v1.0.48):** decides which `data/excludelist` libraries to keep: those from packages the host check bundled, and those whose host copy is missing or lacks symbols or symbol versions bundled files use.
-   * Strips blacklisted system libraries (`data/excludelist`), honoring `bundle_libc`, `include_libs` and the host check, and removes `usr/include`, `usr/lib/cmake`, `usr/lib/pkgconfig`, and `*.la`.
+   * Strips blacklisted system libraries (`data/excludelist`), honoring `bundle_libc`, `include_libs` and the host check, and removes `usr/include`, `usr/lib/cmake`, `usr/lib/pkgconfig`, and the `*.la` files in the library dirs (`usr/lib`, `usr/lib/<triplet>`, `lib/...`). Since v1.1.4 `*.la` files in other dirs are kept, with `installed=no`: they are libtool modules, and libltdl opens a module through its `.la` file. ImageMagick's 130+ format modules (`coders/png.la`) are loaded that way; without them the AppImage could read no image at all ("no decode delegate for this image format"), and with `installed=yes` libltdl tried the host's copy in the compiled-in `libdir` first.
 9b. **Command-line programs without a `.desktop` file (v1.1.2):** when no `.desktop` file exists anywhere in the AppDir after `script:` (gnuplot), the build writes `<app>.desktop` with `Exec=` the `usr/bin` program named after the app (else the shortest `usr/bin/<app>*`), `Terminal=true` and `Categories=Utility;`, plus a generic placeholder icon (a `>_` prompt) when no icon of that name is bundled. Both are INFO lines. A GUI app that lacks a `.desktop` file should put its own at the AppDir root in `script:`. Earlier, right after extraction, the links that the packages' `update-alternatives --install` calls would make (`usr/bin/gnuplot -> gnuplot-qt` and its `--slave` links) are created from their `postinst` text: the highest priority whose program is bundled wins, and an existing file is never replaced (INFO `Debian alternatives ...`).
 10. **Icon Finalization & `post_script:`:** Strips icon extensions in `.desktop`, ensures `.DirIcon` PNG (highest-res PNG or 256×256 SVG conversion; since v1.1.1 an XPM-only icon such as Links2's `usr/share/pixmaps/links2.xpm` is converted to PNG with `convert`, or copied as `<Icon>.xpm`, and an icon that is not in the AppDir at all is a WARNING; since v1.1.2 the build then writes a generic placeholder `<Icon>.png` instead of letting appimagetool stop), runs `post_script:`, and normalizes permissions (`chmod -R a+rX`). It also clears setuid/setgid bits: AppImages are mounted `nosuid`, so the bits never apply, and appimagetool warns about each such file (e.g. PAM's `usr/sbin/unix_chkpwd`, pulled in through polkit).
 11. **Type 2 Packaging:** Scans ELF binaries for highest `GLIBC_2.x` symbol, invokes cached `appimagetool`, and moves the final `.AppImage` (and any `.zsync`) to the resolved output target.
@@ -295,7 +295,7 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
 * Handles `Exec=env NAME=VALUE ... prog` launchers (Audacity: `env GDK_BACKEND=x11 audacity %F`). AppRun sets the variables itself and runs `prog` through the bundled loader; before v1.0.33, `env` started `prog` with the host's loader and the bundled libraries were never found. A variable that is already set (by the recipe's `env:` or the user) keeps its value. `env` with options (`-u`, `-i`, `-S`) is left as it is.
 * The loader is found by the name `ld-linux*.so.<digit>`, so an alias such as Audacity's `ld-linux-x86-64.so.2-h` symlink to AppRun is never picked by mistake.
 * **`loader_in_bin: true` (v1.0.43):** the kernel's idea of the running program is the loader, not the app, because AppRun runs `ld-linux --library-path ... app`. An app that builds paths from its executable's directory then looks under `usr/lib/<triplet>/`. With this key the build copies the loader to `usr/bin/ld-linux-*.so.<N>` (a real copy: `/proc/self/exe` resolves symlinks), and AppRun and every shim (`python3`, `wrap_bins:`, auto-wrapped helpers, glycin `bwrap`) prefer that copy, so `/proc/self/exe` is in `usr/bin`. Without the key nothing changes. It costs about 250 KB.
-* `--draft` also scans script launchers in `usr/bin/` for hardcoded `/usr/share` / `/usr/lib` paths (including a bare `'/usr/share'` prefix, as in Foliate) and lists them in `binpatch_files:`. Patching a launcher's shebang is safe: AppRun picks the interpreter by its basename.
+* `--draft` also scans script launchers in `usr/bin/` for hardcoded `/usr/share` / `/usr/lib` paths (including a bare `'/usr/share'` prefix, as in Foliate) and lists them in `binpatch_files:`. Since v1.1.4 it also scans the app's executable helper scripts under `usr/lib` (Wine's `usr/lib/wine/wineserver` runs `/usr/lib/wine/wineserver64`) for full paths the package itself ships, and ELF files for `/usr/libexec/<helper>` paths of helpers the package ships and for a NUL-terminated bare `/usr/libexec` when the package has a `usr/libexec` dir (Ptyxis builds `/usr/libexec` + `ptyxis-agent`; without the relocation it stopped at start with "Failed to spawn ptyxis-agent"). Patching a launcher's shebang is safe: AppRun picks the interpreter by its basename.
 
 ### Important Pairing Rules for `bundle_libc: true`
 * **Newer core libraries (C++ runtime, Pango, Fontconfig, HarfBuzz, Wayland, libgpg-error):** since v1.0.48 the build's [host check](#host-check-v1048) keeps the ones the building host has too old, so new recipes need no `include_debs:`/`include_libs:` for them, and `--draft` no longer writes them. Recipes made before v1.0.48 keep their lists; they still work, and the build log names the entries this host would not need. To build an AppImage for a host older than the one you build on, keep explicit lists (the check only knows the building host).
@@ -325,7 +325,7 @@ Once your host itself is upgraded to **stable Debian Forky**, the host already p
 3. Run `./pydeb2ai --dry-run YourRecipe.yml` to verify zero unresolved packages, then rebuild and test launch.
 4. Keep `bundle_libc: true` only if you still plan to copy and run that AppImage on older hosts (such as Debian Trixie or Bookworm).
 
-**Native recipe sets (v1.0.50):** `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes (no `bundle_libc`; the trixie set also has Dia since v1.0.56, Links2 since v1.1.1, Gnuplot, Genius and Gnome-genius since v1.1.2, and GParted, GSmartControl, HandBrake, SimpleScreenRecorder, Stellarium, Tux Paint and Wesnoth since v1.1.3), for building and running on trixie and on forky. The forky set was made from the trixie set and the earlier Forky-on-Trixie recipes with this checklist; what forky itself changed:
+**Native recipe sets (v1.0.50):** `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes (no `bundle_libc`; the trixie set also has Dia since v1.0.56, Links2 since v1.1.1, Gnuplot, Genius and Gnome-genius since v1.1.2, and GParted, GSmartControl, HandBrake, SimpleScreenRecorder, Stellarium, Tux Paint and Wesnoth since v1.1.3, and Emacs since v1.1.4), for building and running on trixie and on forky. The forky set was made from the trixie set and the earlier Forky-on-Trixie recipes with this checklist; what forky itself changed:
 * **Qt6 instead of Qt5:** forky's VLC (3.0.24-6) and QDirStat (2.0) are Qt6 builds, so their recipes point `QT_PLUGIN_PATH` at `qt6/plugins` and bundle `qt6-svg-plugins` and `qt6-image-formats-plugins` (with the Qt5 path VLC stops with "Could not find the Qt platform plugin xcb").
 * **Packages missing from forky:** HexChat is gone from Debian testing and unstable, and XSane is in unstable only. Their forky recipes add the trixie suite as a fallback source: pydeb2ai takes the highest version, so everything forky has still comes from forky.
 * **QGIS** comes from Debian forky itself (3.44); the trixie recipe keeps the qgis.org LTR repository.
@@ -688,6 +688,14 @@ Host side: OpenGL/Vulkan drivers and `libjack.so.0` come from the host. Ubuntu s
 
 `verified_yml/resolute_on_trixy/Shotcut-resolute.yml` runs Shotcut 26.01.30 (Qt6/QML, MLT 7) from Ubuntu 26.04 on trixie (about 250 MB). It is the plain `pydeb2ai --draft shotcut --dist resolute --host trixie` output with nothing added by hand (v1.0.62). The draft adds `loader_in_bin: true` (Shotcut runs `melt-7` and `ffmpeg` from its own directory), `binpatch_files:` for `usr/bin/shotcut`, the Qt SQLite driver for Shotcut's thumbnail database, and `ffmpeg`, which Shotcut needs for Convert, Reverse, screen capture and subtitles but does not depend on. The build wraps `melt-7`, `ffmpeg` and `ffprobe` and sets the MLT and frei0r variables itself. MLT's FFmpeg module (`libmltavformat.so`) also links `libjack.so.0`, which the host provides (`libjack-jackd2-0` or `pipewire-jack`): on a host without it Shotcut opens no media files, and since v1.0.62 the smoke test says so with a WARNING.
 
+### L. An App That Needs Absolute Data Paths (`Emacs.yml`, v1.1.4)
+`verified_yml/trixy_on_trixy/Emacs.yml` runs GNU Emacs 30.1 (GTK3) from trixie, native (about 130 MB). The plain `--draft emacs-gtk` relocates `usr/bin/emacs-gtk`, and the build works, but Emacs then knows its Lisp dir only as `././/share/emacs/30.1/lisp`: Emacs adds the subdirectories of a Lisp dir only when its name is absolute, so most packages could not load ("Cannot open load file: No such file or directory, message"). The recipe drops `binpatch_files:` and uses Emacs' own variables instead:
+* **`env:`** `EMACSLOADPATH`, `EMACSDATA`, `EMACSDOC` and `EMACSPATH` with `$HERE` paths to the bundled `share/emacs/30.1/{site-lisp,lisp,etc}` and `libexec/emacs/30.1/x86_64-linux-gnu`.
+* **The dump file:** unrelocated, Emacs looks for its `.pdmp` next to its executable; `script:` links `usr/bin/emacs-gtk.pdmp` to the fingerprinted `emacs-<hash>.pdmp` in `usr/libexec`.
+* **Native compilation:** packages without a bundled `.eln` file are compiled at run time by libgccjit, which links against `crti.o` (`libc6-dev`) and `crtbeginS.o` (`libgcc-14-dev`). A `site-start.el` turns this off (`native-comp-jit-compilation`) when the host lacks those files; the packages then load byte-compiled.
+* `startup_wm_class: Emacs`. Since v1.1.4 the build picks `emacs.desktop` itself (it took `emacs-mail.desktop` before, the mail composer).
+Checked in a `debian:trixie` container: the start screen, `message` and `org` load, and an Org file exports to HTML in `--batch` mode.
+
 ---
 
 ## 11. Debugging, Logging & Troubleshooting
@@ -779,4 +787,5 @@ All tests use Python's built-in `unittest` module and verify:
 * An XPM-only icon becomes `.DirIcon`, a missing icon is a WARNING, a bundled libcrypto gets `usr/lib/ssl` links to the host's `/etc/ssl`, a failing `appimagetool`/`uruntime` shows only its last 6 output lines as errors (all in the debug log) and names the cause in the `FAILED` line, and the Links2 recipe (v1.1.1, `tests/test_v111.py`, `tests/test_appdir.py`)
 * Packages without a `.desktop` file: `update-alternatives` links from `postinst` (priority, `--slave`, variables skipped, existing files kept), the terminal launcher and placeholder icon, the placeholder for a missing icon, numbered repack markers in versions (`6.0.2+dfsg1` is `6.0.2`), `--draft`'s list of `.desktop` files, and the Gnuplot, Genius and Gnome-genius recipes (v1.1.2, `tests/test_v112.py`)
 * The seven trixie apps of v1.1.3: `Exec=` clean-up (quoted program, `sh -c` wrappers), `usr/games` on the native AppRun's `PATH`, absolute links to bundled files, `root_launcher:` and its `--draft` detection, the automatic `binpatch_files`, libepoxy's GL libraries in the host report, NVIDIA driver libraries left to the host, and the seven recipes (`tests/test_v113.py`)
+* The v1.1.4 lessons from Emacs, Wine, ImageMagick and Ptyxis: libtool module files kept with `installed=no`, the main `.desktop` file chosen by the app's name, `Categories=` added when missing, bare `/usr/libexec` and helper scripts under `usr/lib` in `--draft`, and the Emacs recipe (`tests/test_v114.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

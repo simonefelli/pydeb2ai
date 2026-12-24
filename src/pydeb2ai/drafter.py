@@ -25,6 +25,7 @@ parsing it with the real recipe loader before it is returned.
 from collections import deque
 from dataclasses import dataclass, field
 import logging
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -243,7 +244,7 @@ _SHARED_LIB_DIRS = frozenset(
                                     "arm-linux-gnueabihf")]
 )
 
-_HARDCODED_USR_RE = re.compile(rb"/usr/(?:share/|lib/(?!debug/))[A-Za-z0-9._+-]+")
+_HARDCODED_USR_RE = re.compile(rb"/usr/(?:share/|lib/(?!debug/)|libexec/)[A-Za-z0-9._+-]+")
 
 # Host system data that a bundle never carries: relocating these strings would make the
 # app look for them inside the AppDir and find nothing. darktable 5.4.1's geotagging
@@ -256,6 +257,10 @@ _HOST_DATA_USR_RE = re.compile(r"/usr/(?:share|lib)/zonei")
 # v1.1.3: a NUL-terminated bare "/usr/share" in an ELF file, and the hits that alone do
 # not make a file worth relocating (see inspect_extracted_deb).
 _BARE_USR_SHARE_RE = re.compile(rb"(?<![A-Za-z0-9._/+-])/usr/share\x00")
+# v1.1.4: the same for "/usr/libexec": Ptyxis 48 starts its helper as
+# g_build_filename("/usr/libexec", "ptyxis-agent"), and the unrelocated path made it
+# stop at start ("Failed to spawn ptyxis-agent ... No such file or directory").
+_BARE_USR_LIBEXEC_RE = re.compile(rb"(?<![A-Za-z0-9._/+-])/usr/libexec\x00")
 _NO_RELOCATION_HITS = frozenset({"/usr/share/locale", "/usr/share/doc"})
 
 # Library sonames named as strings in the app's own ELF files. A library the app
@@ -363,6 +368,8 @@ def _runtime_library_packages(
 # from a bare `/usr/share` prefix, e.g. Foliate's `build_filenamev(['/usr/share',
 # pkg.name, ...])`, so for scripts any `/usr/share` or `/usr/lib` component counts.
 _HARDCODED_USR_SCRIPT_RE = re.compile(rb"/usr/(?:share|lib)(?![A-Za-z0-9._+-])|/usr/(?:share|lib)/[A-Za-z0-9._+-]+")
+# Helper scripts under usr/lib (Wine's usr/lib/wine/wineserver, v1.1.4): full paths only.
+_HARDCODED_USR_HELPER_SCRIPT_RE = re.compile(rb"/usr/(?:share|lib|libexec)/[A-Za-z0-9._+-]+")
 
 
 @dataclass
@@ -525,9 +532,18 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
                 continue
             try:
                 with p.open("rb") as fh:
-                    if fh.read(4) != b"\x7fELF":
-                        continue
+                    head = fh.read(4)
             except OSError:
+                continue
+            if head[:2] == b"#!":
+                # An executable helper script (Wine's usr/lib/wine/wineserver runs
+                # /usr/lib/wine/wineserver64, v1.1.4); Python modules are skipped.
+                if os.access(p, os.X_OK) and not any(
+                        part.startswith("python") or part.endswith("-packages")
+                        for part in p.relative_to(root_dir).parts):
+                    candidates.append(p)
+                continue
+            if head != b"\x7fELF":
                 continue
             candidates.append(p)
             if _is_helper_program(p) and "glycin-loaders" not in p.parts:
@@ -540,6 +556,9 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             continue
         if data.startswith(b"\x7fELF"):
             pattern = _HARDCODED_USR_RE
+        elif data.startswith(b"#!") and cand.parent != usr_bin and usr_lib in cand.parents:
+            # A helper script under usr/lib (v1.1.4): only full paths, checked below.
+            pattern = _HARDCODED_USR_HELPER_SCRIPT_RE
         elif data.startswith(b"#!") and cand.parent == usr_bin:
             # A script launcher such as Foliate's `#!/usr/bin/gjs -m` reads its
             # resources from compiled-in absolute paths just like an ELF binary
@@ -550,10 +569,21 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             continue
         hits = sorted({m.group().decode("ascii", "replace") for m in pattern.finditer(data)})
         hits = [h for h in hits if not _HOST_DATA_USR_RE.match(h)]
+        if pattern is _HARDCODED_USR_HELPER_SCRIPT_RE:
+            # A helper script outside usr/bin counts only for paths its own package ships.
+            hits = [h for h in hits if (root_dir / h.lstrip("/")).exists()]
+        # A /usr/libexec/<name> path counts only for a helper the package itself ships
+        # (v1.1.4); a host helper such as polkit's must keep its real path.
+        hits = [h for h in hits
+                if not h.startswith("/usr/libexec/") or (root_dir / h.lstrip("/")).exists()]
         if pattern is _HARDCODED_USR_RE and _BARE_USR_SHARE_RE.search(data):
             # A bare "/usr/share" the program joins its own name to (GSmartControl 2.0's
             # data dir, v1.1.3).
             hits = sorted(set(hits) | {"/usr/share"})
+        if (pattern is _HARDCODED_USR_RE and (root_dir / "usr/libexec").is_dir()
+                and _BARE_USR_LIBEXEC_RE.search(data)):
+            # A bare "/usr/libexec" joined to the name of a helper the package ships (v1.1.4).
+            hits = sorted(set(hits) | {"/usr/libexec"})
         if hits and all(h in _NO_RELOCATION_HITS for h in hits):
             # Only translations and docs (HandBrake's ghb, GParted's gpartedbin): relocating
             # would make AppRun cd into usr/, and that became HandBrake's default "Save As"
