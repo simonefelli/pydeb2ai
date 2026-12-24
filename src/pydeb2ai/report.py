@@ -798,7 +798,9 @@ def log_compiled_usr_paths(found: Dict[str, List[str]], host_root: Path = Path("
 
 # Driver dirs stay the host's even when the bundle has a copy: VDPAU and DRI drivers must
 # match the host's GPU (SimpleScreenRecorder bundles libvdpau's dir through FFmpeg).
-_NO_AUTO_RELOCATION_DIRS = frozenset({"vdpau", "dri", "va", "vulkan", "gbm"})
+# lv2 (v1.1.5): lilv makes file:// URIs of its dirs, which a relocated `././` path breaks;
+# AppRun sets LV2_PATH for a bundled usr/lib/lv2 instead.
+_NO_AUTO_RELOCATION_DIRS = frozenset({"vdpau", "dri", "va", "vulkan", "gbm", "lv2"})
 
 # Every `/usr/...` path a file names, to the end of the path.
 _USR_TOKEN_RE = re.compile(rb"/usr(?:/[A-Za-z0-9_.+-]+)+")

@@ -24,7 +24,7 @@ DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 _DEFAULT_GLIBC_DEBS = frozenset({"libc6", "libc-bin"})
 _DEFAULT_GRAPHICS_DEBS = frozenset({
     "libdrm2", "libegl1", "libegl-mesa0", "libgbm1", "libgl1", "libgl1-mesa-dri", "libgles2",
-    "libglu1-mesa", "libglvnd0", "libglx0", "libglx-mesa0", "libopengl0", "mesa-libgallium",
+    "libglvnd0", "libglx0", "libglx-mesa0", "libopengl0", "mesa-libgallium",
     "mesa-vulkan-drivers",
     # v1.1.3: NVIDIA's driver libraries.
     "libcuda1", "libnvcuvid1", "libnvidia-encode1", "libnvidia-ptxjitcompiler1",

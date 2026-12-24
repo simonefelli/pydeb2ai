@@ -1,0 +1,34 @@
+# EasyEffects 8.3 (Qt6/Kirigami, PipeWire) from Debian forky, run on trixie (bundle_libc).
+# The plain `pydeb2ai --draft easyeffects --dist forky --host trixie` (v1.1.5) plus the
+# window class. The draft adds the LV2 plugins EasyEffects only recommends (its effects
+# are LSP, Calf, MDA and ZAM plugins); AppRun points LV2_PATH at them. Needs a running
+# PipeWire on the host (EasyEffects quits without one).
+app: easyeffects
+bundle_libc: true
+prune_docs: true
+# The window's WM_CLASS is easyeffects, the .desktop id com.github.wwmm.easyeffects.
+startup_wm_class: easyeffects
+# Relocate hardcoded /usr paths in the app's own binaries/modules
+binpatch_files:
+  # has /usr/lib/ladspa, /usr/lib/lv2, /usr/lib/x86_64-linux-gnu
+  - usr/bin/easyeffects
+
+env:
+  QT_QPA_PLATFORMTHEME: "kde"
+
+ingredients:
+  dist: forky
+  sources:
+    - deb https://deb.debian.org/debian forky main contrib non-free non-free-firmware
+  packages:
+    - easyeffects
+    - qt6-svg-plugins
+    - qt6-image-formats-plugins
+    - plasma-integration
+    - sonnet6-plugins
+    - lsp-plugins-lv2
+    - calf-plugins
+    - mda-lv2
+    - zam-plugins
+    # Recommended by easyeffects but not added; uncomment the ones you want:
+    # - x42-plugins

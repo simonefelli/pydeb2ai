@@ -51,6 +51,8 @@ libc6-dev
 
 [graphics]
 # Drivers and the glvnd dispatch libraries: must match the host's kernel driver and GPU.
+# libglu1-mesa is bundled since v1.1.5: GLU is a utility library on top of libGL, not a
+# driver, and Octave failed on hosts without it ("libGLU.so.1: cannot open shared object file").
 libdrm2
 libegl1
 libegl-mesa0
@@ -58,7 +60,6 @@ libgbm1
 libgl1
 libgl1-mesa-dri
 libgles2
-libglu1-mesa
 libglvnd0
 libglx0
 libglx-mesa0

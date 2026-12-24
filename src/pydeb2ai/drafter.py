@@ -1043,19 +1043,26 @@ def draft_recipe_from_index(
     # (PostgreSQL, MySQL, ODBC, InterBase) only matter when the user points the app at a
     # server, so they are suggested as commented-out packages.
     sql_suggested: List[str] = []
-    if inspection and inspection.qt_sql_drivers:
+    sql_drivers: Dict[str, str] = dict(inspection.qt_sql_drivers) if inspection else {}
+    # Qt Help (v1.1.5) keeps its help collections (.qhc) in SQLite databases: without the
+    # driver Octave's documentation viewer said "Could not setup the data required for the
+    # documentation viewer. Maybe the Qt SQlite module is missing?".
+    help_lib = next((p for p in deps if p in ("libqt6help6", "libqt5help5", "libqt5help5t64")), None)
+    if help_lib and "QSQLITE" not in sql_drivers:
+        sql_drivers["QSQLITE"] = help_lib
+    if sql_drivers:
         sql_lib = "libqt6sql6" if has_qt6 else "libqt5sql5"
         if any(p == sql_lib or p == f"{sql_lib}t64" for p in deps):
-            for drv in sorted(inspection.qt_sql_drivers, key=lambda d: d != "QSQLITE"):
+            for drv in sorted(sql_drivers, key=lambda d: d != "QSQLITE"):
                 pkg = f"{sql_lib}-{_QT_SQL_DRIVERS[drv]}"
                 if pkg in deps or pkg in packages or not _in_index(pkg):
                     continue
                 if drv == "QSQLITE":
                     packages.append(pkg)
-                    log.info("Draft: added %s (Qt SQL driver %s named by %s)", pkg, drv, inspection.qt_sql_drivers[drv])
+                    log.info("Draft: added %s (Qt SQL driver %s named by %s)", pkg, drv, sql_drivers[drv])
                 else:
                     sql_suggested.append(pkg)
-                    log.info("Draft: suggested %s (Qt SQL driver %s named by %s)", pkg, drv, inspection.qt_sql_drivers[drv])
+                    log.info("Draft: suggested %s (Qt SQL driver %s named by %s)", pkg, drv, sql_drivers[drv])
 
     # Programs the app runs from its own directory (v1.0.62, Shotcut's ffmpeg/ffprobe).
     sibling_pkgs: List[str] = []
@@ -1086,6 +1093,25 @@ def draft_recipe_from_index(
         notes.append(
             f"Recommends built from the app's source package '{app_src}' added: " + ", ".join(same_source) + "."
         )
+
+    # LV2 hosts (v1.1.5): an app that loads LV2 plugins through lilv often only recommends
+    # the plugin packages, and they are its features: every EasyEffects effect is one of
+    # lsp-plugins-lv2, mda-lv2, zam-plugins. Recommends that provide `lv2-plugin` are added
+    # (AppRun points LV2_PATH at the bundled usr/lib/lv2). Every LV2 alternative of a `|`
+    # group is added, not only the first: the app loads plugins by URI, so the alternatives
+    # are different features (EasyEffects' Bass Enhancer is Calf's, in
+    # `lsp-plugins-lv2 | lsp-plugins | calf-plugins`).
+    lv2_plugins: List[str] = []
+    if any(d.startswith("liblilv-0") for d in deps):
+        for group in entry.recommends:
+            for alt in group:
+                alt_entry, _ = index.select_best(alt)
+                if alt_entry is not None and alt_entry.name == alt and "lv2-plugin" in alt_entry.provides:
+                    if alt not in packages and alt not in same_source and alt not in lv2_plugins:
+                        lv2_plugins.append(alt)
+    if lv2_plugins:
+        packages.extend(lv2_plugins)
+        notes.append("LV2 plugins recommended by the app added: " + ", ".join(lv2_plugins) + ".")
 
     # Python modules the app recommends are what its Python scripts import (Inkscape's
     # extensions need python3-lxml, -numpy, -scour, ...). The bundled Python cannot use

@@ -1,0 +1,23 @@
+# Catfish 4.20 (GTK3 file search, Python) from Debian trixie, native on trixie.
+# The plain `pydeb2ai --draft catfish` (v1.1.5) plus one script: line. Catfish's data dir
+# is set in a Python module, which the draft does not relocate; without the line it
+# stopped at start with `catfish_lib.catfishconfig.project_path_not_found`.
+app: catfish
+prune_docs: true
+script:
+  # catfish_lib/defs.py sets the data dir to /usr/share/catfish; the code joins it to the
+  # module's own dir, so point it there relative to the module.
+  - sed -i 's|^__catfish_data_directory__ = "/usr/share/catfish"|__catfish_data_directory__ = "../../../../share/catfish"|' usr/lib/python3/dist-packages/catfish_lib/defs.py
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - catfish
+    - librsvg2-common
+    # Recommended by catfish but not added; uncomment the ones you want:
+    # - plocate

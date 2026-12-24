@@ -1473,13 +1473,17 @@ def gtk4_env_defaults(appdir: Path) -> Dict[str, str]:
 
 
 def media_env_defaults(appdir: Path) -> Dict[str, str]:
-    """AppRun environment for bundled MLT, frei0r and LADSPA plugins; {} when none is bundled.
+    """AppRun environment for bundled MLT, frei0r, LADSPA and LV2 plugins; {} when none is bundled.
 
     MLT (the engine behind Kdenlive, Shotcut, Flowblade) loads its modules, profiles and
     presets from compiled-in `/usr` paths, and its frei0r/LADSPA modules read
     `FREI0R_PATH`/`LADSPA_PATH` or fall back to `/usr/lib/...`. Bundled under an AppImage
     they would be looked up on the host. Each variable is only set when the directory
     exists in the AppDir; a recipe's `env:` value wins (cli.py merges it on top).
+
+    LV2 (v1.1.5): lilv reads `LV2_PATH` or its compiled-in `/usr/lib/lv2`. It turns each
+    dir into a `file://` URI, so the dir must be absolute: EasyEffects aborted with
+    "attempt to map invalid URI '././/lib/lv2/...'" after the automatic relocation.
     """
     env: Dict[str, str] = {}
     # MLT 7 modules live in usr/lib/<triplet>/mlt-7, its data (profiles, presets) in
@@ -1497,8 +1501,11 @@ def media_env_defaults(appdir: Path) -> Dict[str, str]:
     for var, globs in (
         ("FREI0R_PATH", ("usr/lib/frei0r-1", "usr/lib/*/frei0r-1")),
         ("LADSPA_PATH", ("usr/lib/ladspa", "usr/lib/*/ladspa")),
+        ("LV2_PATH", ("usr/lib/lv2", "usr/lib/*/lv2")),
     ):
-        dirs = [d for g in globs for d in sorted(appdir.glob(g)) if d.is_dir() and any(d.glob("*.so"))]
+        # A LADSPA/frei0r dir holds the .so files; an LV2 dir holds one <name>.lv2 bundle each.
+        dirs = [d for g in globs for d in sorted(appdir.glob(g))
+                if d.is_dir() and (any(d.glob("*.so")) or any(d.glob("*.lv2/manifest.ttl")))]
         if dirs:
             env[var] = ":".join(f"$HERE/{d.relative_to(appdir).as_posix()}" for d in dirs)
     return env
