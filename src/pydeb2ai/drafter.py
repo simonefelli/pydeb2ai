@@ -1097,7 +1097,10 @@ def draft_recipe_from_index(
     # LV2 hosts (v1.1.5): an app that loads LV2 plugins through lilv often only recommends
     # the plugin packages, and they are its features: every EasyEffects effect is one of
     # lsp-plugins-lv2, mda-lv2, zam-plugins. Recommends that provide `lv2-plugin` are added
-    # (AppRun points LV2_PATH at the bundled usr/lib/lv2).
+    # (AppRun points LV2_PATH at the bundled usr/lib/lv2). Every LV2 alternative of a `|`
+    # group is added, not only the first: the app loads plugins by URI, so the alternatives
+    # are different features (EasyEffects' Bass Enhancer is Calf's, in
+    # `lsp-plugins-lv2 | lsp-plugins | calf-plugins`).
     lv2_plugins: List[str] = []
     if any(d.startswith("liblilv-0") for d in deps):
         for group in entry.recommends:
@@ -1106,7 +1109,6 @@ def draft_recipe_from_index(
                 if alt_entry is not None and alt_entry.name == alt and "lv2-plugin" in alt_entry.provides:
                     if alt not in packages and alt not in same_source and alt not in lv2_plugins:
                         lv2_plugins.append(alt)
-                    break
     if lv2_plugins:
         packages.extend(lv2_plugins)
         notes.append("LV2 plugins recommended by the app added: " + ", ".join(lv2_plugins) + ".")

@@ -80,9 +80,9 @@ class TestDraftLv2Plugins(unittest.TestCase):
 
     def test_plugins_added_for_lilv_hosts(self):
         pkgs = self._packages(self._index())
-        for p in ("lsp-plugins-lv2", "mda-lv2", "calf-plugins"):
+        # Every LV2 alternative: EasyEffects loads Calf's Bass Enhancer by its URI.
+        for p in ("lsp-plugins-lv2", "mda-lv2", "calf-plugins", "zam-plugins"):
             self.assertIn(p, pkgs)
-        self.assertNotIn("zam-plugins", pkgs)  # first alternative only
         self.assertNotIn("foo", pkgs)
 
     def test_not_added_without_lilv(self):
