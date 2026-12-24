@@ -1,0 +1,19 @@
+# Battle for Wesnoth 1.18 from trixie-backports.
+# A plain `--draft wesnoth` with v1.1.3; the window class is the one the smoke test saw.
+app: wesnoth
+prune_docs: true
+startup_wm_class: wesnoth-1.18
+# Relocate hardcoded /usr paths in the app's own binaries/modules
+binpatch_files:
+  # has /usr/lib/os-rele, /usr/share/games
+  - usr/games/wesnoth-1.18
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - wesnoth

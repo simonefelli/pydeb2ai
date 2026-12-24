@@ -171,6 +171,14 @@ class HostLibraryReport:
 # libGLU and freeglut (Kdenlive v1.0.45 warned about both through MLT's libcaca).
 _OPTIONAL_PLUGIN_RE = re.compile(r"/caca/libgl_plugin\.so")
 
+# Libraries a bundled library opens with dlopen() and cannot work without, so they count
+# as needed like DT_NEEDED ones (v1.1.3). libepoxy (GTK4's GL loader) aborts the app when
+# it cannot open the GL/EGL/GLES library the context needs: HandBrake 1.9 died with
+# SIGABRT on a trixie without libgles2, and the report never named it.
+_DLOPEN_NEEDS = {
+    "libepoxy.so.0": ("libEGL.so.1", "libGL.so.1", "libGLESv2.so.2"),
+}
+
 
 def host_library_report(
     appdir: Path,
@@ -196,7 +204,8 @@ def host_library_report(
         rel = path.relative_to(appdir).as_posix()
         # Needs of known optional plugins only get an INFO line (see _OPTIONAL_PLUGIN_RE).
         optional = bool(_OPTIONAL_PLUGIN_RE.search(rel))
-        for soname in info.needed:
+        needed = list(info.needed) + list(_DLOPEN_NEEDS.get(info.soname or path.name, ()))
+        for soname in needed:
             if soname in present or _GLIBC_SONAME_RE.match(soname):
                 continue
             # Each soname is reported once, for the first file that needs it.
@@ -221,6 +230,8 @@ _SONAME_PACKAGE_ALIASES = {
     "libnssutil3.so": "libnss3", "libsmime3.so": "libnss3", "libssl3.so": "libnss3",
     "libnspr4.so": "libnspr4", "libplc4.so": "libnspr4", "libplds4.so": "libnspr4",
     "libz.so.1": "zlib1g",
+    # glvnd's GLES libraries (v1.1.3, named for libepoxy).
+    "libGLESv2.so.2": "libgles2", "libGLESv1_CM.so.1": "libgles1",
 }
 
 
@@ -781,3 +792,68 @@ def log_compiled_usr_paths(found: Dict[str, List[str]], host_root: Path = Path("
     if on_host:
         log.info("%d bundled dir(s) are named only by their /usr path in bundled files, so the "
                  "host's copy is used: %s", len(on_host), _shorten(["/" + k for k in on_host], 20))
+
+
+# --- Automatic binpatch_files for dirs only the bundle has (v1.1.3) ---------------------
+
+# Driver dirs stay the host's even when the bundle has a copy: VDPAU and DRI drivers must
+# match the host's GPU (SimpleScreenRecorder bundles libvdpau's dir through FFmpeg).
+_NO_AUTO_RELOCATION_DIRS = frozenset({"vdpau", "dri", "va", "vulkan", "gbm"})
+
+# Every `/usr/...` path a file names, to the end of the path.
+_USR_TOKEN_RE = re.compile(rb"/usr(?:/[A-Za-z0-9_.+-]+)+")
+
+
+def _usr_tokens(data: bytes) -> Set[str]:
+    """The `/usr/...` paths in `data`, as ASCII and in UTF-16 (see utf16_usr_strings)."""
+    out: Set[str] = set()
+    for chunk in [data] + utf16_usr_strings(data):
+        for m in _USR_TOKEN_RE.finditer(chunk):
+            out.add(m.group().decode("ascii", "replace").rstrip("."))
+    return out
+
+
+def auto_relocation_files(
+    appdir: Path,
+    found: Dict[str, List[str]],
+    host_root: Path = Path("/"),
+) -> Dict[str, List[str]]:
+    """The bundled files to relocate (`/usr` -> `././`) automatically: {file: [dirs]}.
+
+    `found` is `compiled_usr_paths()`. A file is picked when it names a bundled dir the
+    host lacks (Stellarium 24.3's libindiclient reads /usr/share/indi/drivers.xml; on a
+    host without libindi-data the app hung on its splash screen) and relocating it loses
+    nothing: binpatch turns every `/usr` in the file into `././`, so each other `/usr`
+    path it names must also be in the bundle or missing on the host too. A path the host
+    has and the bundle lacks (`/usr/share/zoneinfo`, `/usr/share/X11/xkb`) keeps the file
+    as it is: a whole-tree binpatch of Stellarium broke its time zones that way.
+    `/usr/local/...` and `/usr/bin/env` are ignored (binpatch keeps `/usr/bin/env`).
+    """
+    missing = {k for k in found if not (host_root / k).exists()
+               and k.rsplit("/", 1)[-1] not in _NO_AUTO_RELOCATION_DIRS}
+    by_file: Dict[str, List[str]] = {}
+    for key in sorted(missing):
+        for rel in found[key]:
+            by_file.setdefault(rel, []).append(key)
+    out: Dict[str, List[str]] = {}
+    for rel, keys in sorted(by_file.items()):
+        path = appdir / rel
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        safe = True
+        for token in _usr_tokens(data):
+            if token.startswith("/usr/local") or token == "/usr/bin/env":
+                continue
+            inside = token.lstrip("/")
+            if (appdir / inside).exists() or (appdir / inside).is_symlink():
+                continue
+            if not (host_root / inside).exists():
+                continue
+            safe = False
+            log.debug("Not relocating %s: it also names %s, which only the host has", rel, token)
+            break
+        if safe:
+            out[rel] = keys
+    return out

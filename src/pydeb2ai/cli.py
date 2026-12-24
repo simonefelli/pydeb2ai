@@ -86,6 +86,8 @@ from .appdir import (
     relocate_webkitgtk,
     normalize_and_validate_desktop,
     set_startup_wm_class,
+    install_root_launcher,
+    relativize_bundled_links,
     normalize_permissions,
     prune_doc_dirs,
     run_recipe_script,
@@ -136,6 +138,7 @@ from .report import (
     log_missing_python_modules,
     log_compiled_usr_paths,
     compiled_usr_paths,
+    auto_relocation_files,
     env_covered_paths,
     log_outside_links,
     log_unwrapped_helpers,
@@ -732,6 +735,20 @@ def run_build(args: argparse.Namespace) -> int:
         if recipe.script:
             run_recipe_script(recipe.script, cwd=appdir, label="script")
 
+        # Absolute links to files the AppDir has (wesnoth-data's fonts) point inside it (v1.1.3).
+        relativize_bundled_links(appdir)
+        # AppRun already cd's into usr/: relocate, too, the bundled files that name a
+        # bundled /usr dir this host lacks (Stellarium's libindiclient, v1.1.3).
+        if chdir_usr and not recipe.binpatch and recipe.auto_binpatch_files:
+            auto_files = auto_relocation_files(
+                appdir, compiled_usr_paths(appdir, env_covered_paths(apprun_env)))
+            if auto_files:
+                log.info("binpatch_files (automatic): %s name bundled dirs this host lacks (%s); "
+                         "auto_binpatch_files: false turns this off",
+                         ", ".join(Path(f).name for f in auto_files),
+                         ", ".join(sorted({"/" + k for ks in auto_files.values() for k in ks})))
+                apply_binpatch_files(appdir, list(auto_files))
+
         # From here on the AppDir layout is final: build caches, then install the ld-linux shims
         # for every program that would otherwise start on the host's glibc.
         # A command-line program without a .desktop file gets a terminal launcher (v1.1.2).
@@ -741,6 +758,9 @@ def run_build(args: argparse.Namespace) -> int:
         # test suggests when the app's windows do not match the .desktop file.
         if recipe.startup_wm_class:
             set_startup_wm_class(desktop, recipe.startup_wm_class)
+        # A program that needs root (GParted, GSmartControl) starts through pkexec (v1.1.3).
+        if recipe.root_launcher:
+            install_root_launcher(appdir, desktop, recipe.root_launcher)
 
         compile_schemas_and_mime(appdir)
         generate_pixbuf_cache(appdir, bundle_libc=bundle_libc)

@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.1.2`  
+**Version:** `1.1.3`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -43,7 +43,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.1.2.zip -d pydeb2ai
+unzip pydeb2ai-v1.1.3.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -116,7 +116,7 @@ The exit code is 1 when any build failed. With several recipes `-o` must be a di
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.1.2` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.1.3` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -198,7 +198,9 @@ Since v1.0.44, under `bundle_libc`, `--draft` adds `loader_in_bin: true` when th
 | `include_debs` | list | `[]` | Top-level alias for `ingredients.include_debs`. |
 | `include_libs` | list | `[]` | Top-level alias for `ingredients.include_libs`. |
 | `binpatch` | bool | `false` | Replaces `/usr` with `././` across all files under `usr/` (preserving `/usr/bin/env`) and makes AppRun `cd "$HERE/usr"`. Use cautiously—under `bundle_libc: true` use `binpatch_files:` instead so the bundled `libc` is untouched. |
-| `binpatch_files` | list | `[]` | Targeted `binpatch`: relocates `/usr` → `././` only in the listed AppDir-relative files/globs (e.g. `usr/bin/smplayer`, `usr/lib/x86_64-linux-gnu/gthumb/extensions/*.so`), right after extraction and before `script:`. Safe with `bundle_libc: true`. A pattern matching nothing fails the build. Implies `chdir_usr: true`. |
+| `binpatch_files` | list | `[]` | Targeted `binpatch`: relocates `/usr` → `././` only in the listed AppDir-relative files/globs (e.g. `usr/bin/smplayer`, `usr/lib/x86_64-linux-gnu/gthumb/extensions/*.so`), right after extraction and before `script:`. Safe with `bundle_libc: true`. A pattern matching nothing fails the build. Implies `chdir_usr: true`. Since v1.1.3 `--draft` writes it for native recipes too, instead of `binpatch: true`. |
+| `auto_binpatch_files` | bool | `true` | When AppRun already works in `usr/` (`binpatch_files:`, `chdir_usr:`, a bundled WebKitGTK), also relocate the bundled files that name a bundled `/usr` dir this host lacks, if every other `/usr` path they name is bundled or missing on the host as well (v1.1.3, see [Automatic `binpatch_files`](#automatic-binpatch_files-v113)). Set `false` to relocate only what `binpatch_files:` lists. |
+| `root_launcher` | string | — | AppDir-relative program that must run as root (`usr/libexec/gpartedbin`). The `.desktop` file then starts `usr/bin/pydeb2ai-run-as-root`, which asks `pkexec` to run the AppImage as root (v1.1.3, see [Programs That Need Root](#programs-that-need-root-v113)). `--draft` writes it when the app's launcher script runs a bundled program through `pkexec`. |
 | `chdir_usr` | bool | `false` | AppRun runs `cd "$HERE/usr"` before launching so `././share/...` paths resolve inside the AppDir. Relative arguments naming existing files (and a relative `APPIMAGE_DEBUG_LOG`) are made absolute first. Implied by `binpatch` and `binpatch_files`. |
 | `prune_docs` | bool | `false` | Deletes `usr/share/{doc,man,info,lintian,bug}` right after extraction, before `script:`. Leave off for apps whose built-in help lives in `usr/share/doc` (e.g. htmldoc). |
 | `union` | bool | `false` | Legacy `libunionpreload.so` mode (not recommended on glibc 2.41 / Debian Trixie). |
@@ -323,7 +325,7 @@ Once your host itself is upgraded to **stable Debian Forky**, the host already p
 3. Run `./pydeb2ai --dry-run YourRecipe.yml` to verify zero unresolved packages, then rebuild and test launch.
 4. Keep `bundle_libc: true` only if you still plan to copy and run that AppImage on older hosts (such as Debian Trixie or Bookworm).
 
-**Native recipe sets (v1.0.50):** `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes (no `bundle_libc`; the trixie set also has Dia since v1.0.56 Links2 since v1.1.1, Gnuplot, Genius and Gnome-genius since v1.1.2), for building and running on trixie and on forky. The forky set was made from the trixie set and the earlier Forky-on-Trixie recipes with this checklist; what forky itself changed:
+**Native recipe sets (v1.0.50):** `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes (no `bundle_libc`; the trixie set also has Dia since v1.0.56, Links2 since v1.1.1, Gnuplot, Genius and Gnome-genius since v1.1.2, and GParted, GSmartControl, HandBrake, SimpleScreenRecorder, Stellarium, Tux Paint and Wesnoth since v1.1.3), for building and running on trixie and on forky. The forky set was made from the trixie set and the earlier Forky-on-Trixie recipes with this checklist; what forky itself changed:
 * **Qt6 instead of Qt5:** forky's VLC (3.0.24-6) and QDirStat (2.0) are Qt6 builds, so their recipes point `QT_PLUGIN_PATH` at `qt6/plugins` and bundle `qt6-svg-plugins` and `qt6-image-formats-plugins` (with the Qt5 path VLC stops with "Could not find the Qt platform plugin xcb").
 * **Packages missing from forky:** HexChat is gone from Debian testing and unstable, and XSane is in unstable only. Their forky recipes add the trixie suite as a fallback source: pydeb2ai takes the highest version, so everything forky has still comes from forky.
 * **QGIS** comes from Debian forky itself (3.44); the trixie recipe keeps the qgis.org LTR repository.
@@ -382,6 +384,17 @@ Then every process it started is stopped, including helpers that left its sessio
 * `Smoke test: host plugins/modules loaded into the app` (INFO): modules the bundled code found in the host's module dirs, such as the host's GIO modules (`gvfs`).
 
 The libraries come from `/proc/<pid>/maps` of every running app process, sampled twice a second. Anylinux uses `LD_DEBUG=libs`; the maps give the same answer without slowing the app or mixing the loader's output into the app's. The test is skipped, with an INFO line, when `Xvfb` is missing (`sudo apt install xvfb`), for `--arch` builds for another architecture, with `--no-smoke-test`, `--smoke-test-seconds 0` or `smoke_test: false`. Some apps refuse to run as root (VLC, HexChat); a build as root says so next to a failed start. The timing summary shows the test as its own phase (`smoke test 13.3s`).
+
+### Programs That Need Root (v1.1.3)
+GParted and GSmartControl start from a launcher script that runs `pkexec /usr/sbin/gparted` or `pkexec /usr/sbin/gsmartcontrol`: the host's paths, so the bundled program never ran (and nothing at all ran where the app is not installed). With `root_launcher: <program>` the build writes `usr/bin/pydeb2ai-run-as-root` and points every `Exec=` of the AppImage's `.desktop` file at it (arguments and field codes kept). The launcher:
+* runs the program directly when it is already root (`sudo -E ./GParted.AppImage` keeps working);
+* otherwise runs `pkexec env DISPLAY=... XAUTHORITY=... LANG=... "$APPIMAGE" --appimage-extract-and-run ARGS`: root cannot enter the user's FUSE mount of the AppImage, so the AppImage file itself is started again as root, unpacked to a temporary directory; run from an unpacked AppDir it starts the AppDir's `AppRun`;
+* without `pkexec` on the host, runs the program as the user with a message to start the AppImage as root.
+
+`--draft` writes `root_launcher:` when the `.desktop` file's program is a shell script in the app's packages that calls `pkexec` (or `su-to-root`, `gksu`, `kdesu`, `beesu`) and names a bundled ELF program by its `/usr` path. The smoke test sets `PYDEB2AI_ROOT_LAUNCHER_AS_USER=1`, so the app starts as the building user instead of asking for a password (GParted then shows its window and its "root privileges are required" message). GParted's own script also masks systemd mount units and udev rules while it runs; the bundled `gpartedbin` started this way does not.
+
+### Automatic `binpatch_files` (v1.1.3)
+`binpatch_files:` relocates the app's own files; a library from another package can still read its data by the host path. Stellarium 24.3's `libindiclient` reads `/usr/share/indi/drivers.xml`, which the bundle has (`libindi-data`), and on a host without that package the app hung on its splash screen. When AppRun already works in `usr/`, the build now relocates such files too: every bundled file the report would list under "named only by their /usr path ... and this host lacks them", provided each other `/usr` path in the file is bundled or missing on the host as well. A file that also names something only the host has (`/usr/share/zoneinfo`, `/usr/share/X11/xkb`) is left alone, because `binpatch` changes every `/usr` in it: a whole-tree `binpatch: true` broke Stellarium's time zones that way. Driver dirs (`vdpau`, `dri`, `va`, `vulkan`, `gbm`) always stay the host's. The INFO line `binpatch_files (automatic): ...` names the files and dirs; `auto_binpatch_files: false` turns it off. Since this depends on what the building host has, a build on a host that has the dir keeps the file as it is.
 
 ### Window and Icon Matching (v1.0.63)
 While the app runs, the smoke test asks the test display twice a second which top-level windows are visible, with their size, title, `WM_CLASS` and whether they set their own icon (`_NET_WM_ICON`). It uses a small X11 client written with the standard library (`src/pydeb2ai/x11.py`), so `x11-utils` or `python3-xlib` are not needed. The log says:
@@ -765,4 +778,5 @@ All tests use Python's built-in `unittest` module and verify:
 * The version number agrees in `src/pydeb2ai/__init__.py`, this manual, `ai_log.md` and `CHANGELOG.md` (v1.1.0, `tests/test_v110.py`)
 * An XPM-only icon becomes `.DirIcon`, a missing icon is a WARNING, a bundled libcrypto gets `usr/lib/ssl` links to the host's `/etc/ssl`, a failing `appimagetool`/`uruntime` shows only its last 6 output lines as errors (all in the debug log) and names the cause in the `FAILED` line, and the Links2 recipe (v1.1.1, `tests/test_v111.py`, `tests/test_appdir.py`)
 * Packages without a `.desktop` file: `update-alternatives` links from `postinst` (priority, `--slave`, variables skipped, existing files kept), the terminal launcher and placeholder icon, the placeholder for a missing icon, numbered repack markers in versions (`6.0.2+dfsg1` is `6.0.2`), `--draft`'s list of `.desktop` files, and the Gnuplot, Genius and Gnome-genius recipes (v1.1.2, `tests/test_v112.py`)
+* The seven trixie apps of v1.1.3: `Exec=` clean-up (quoted program, `sh -c` wrappers), `usr/games` on the native AppRun's `PATH`, absolute links to bundled files, `root_launcher:` and its `--draft` detection, the automatic `binpatch_files`, libepoxy's GL libraries in the host report, NVIDIA driver libraries left to the host, and the seven recipes (`tests/test_v113.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

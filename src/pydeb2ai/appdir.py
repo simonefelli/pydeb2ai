@@ -779,6 +779,71 @@ def fix_desktop_file(desktop_path: Path) -> None:
     desktop_path.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
+# `Exec=sh -c "prog args >/dev/null 2>&1"` (Wesnoth 1.18): the redirections that may
+# end the quoted command, and the characters that make it more than one plain command.
+_EXEC_SH_NAMES = frozenset({"sh", "bash", "dash"})
+_EXEC_REDIRECT_RE = re.compile(r"\s*(?:&>\s*/dev/null|[12]?>\s*/dev/null|[12]>&[12])\s*$")
+_EXEC_SHELL_CHARS = set(";|&$`<>()*?[]{}\\'\"~")
+
+
+def _exec_first_word(value: str) -> Tuple[str, str]:
+    """Split an Exec= value into its program and the rest, honouring a quoted program
+    (`"/usr/bin/gsmartcontrol-root"`, with the spec's `\\"` escapes)."""
+    value = value.strip()
+    if value.startswith('"'):
+        i, word = 1, []
+        while i < len(value):
+            ch = value[i]
+            if ch == "\\" and i + 1 < len(value):
+                word.append(value[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                return "".join(word), value[i + 1:].lstrip()
+            word.append(ch)
+            i += 1
+        return value, ""  # unbalanced quote: leave it to desktop-file-validate
+    parts = value.split(" ", 1)
+    return parts[0], (parts[1].lstrip() if len(parts) > 1 else "")
+
+
+def _unwrap_sh_c(prog: str, rest: str) -> Optional[str]:
+    """`sh -c "cmd args >/dev/null 2>&1"` -> `cmd args` when the quoted command is one
+    plain command; None otherwise. AppRun splits Exec= at spaces without the quoting, so
+    sh got `"wesnoth-1.18` as its command and Wesnoth 1.18 never started (v1.1.3)."""
+    if os.path.basename(prog) not in _EXEC_SH_NAMES or not rest.startswith("-c "):
+        return None
+    inner, tail = _exec_first_word(rest[3:])
+    if tail or not rest[3:].lstrip().startswith('"'):
+        return None
+    cmd = inner
+    while True:
+        stripped = _EXEC_REDIRECT_RE.sub("", cmd)
+        if stripped == cmd:
+            break
+        cmd = stripped
+    cmd = cmd.strip()
+    if not cmd or any(ch in _EXEC_SHELL_CHARS for ch in cmd):
+        return None
+    return cmd
+
+
+def clean_exec_value(value: str) -> str:
+    """The Exec= value AppRun can start: the program as a bare name (`/usr/bin/foo` ->
+    `foo`, also when quoted: GSmartControl's `"/usr/bin/gsmartcontrol-root"` became
+    `gsmartcontrol-root"` before v1.1.3), and a `sh -c "..."` wrapper replaced by the one
+    command it runs."""
+    prog, rest = _exec_first_word(value)
+    unwrapped = _unwrap_sh_c(prog, rest)
+    if unwrapped is not None:
+        prog, rest = _exec_first_word(unwrapped)
+    if " " in prog or '"' in prog:
+        # A quoted program with a space in its name, or an unbalanced quote: keep as is.
+        return value.strip()
+    cmd = os.path.basename(prog)
+    return f"{cmd} {rest}".rstrip() if rest else cmd
+
+
 def normalize_and_validate_desktop(appdir: Path) -> Path:
     """Locate, normalize, validate, and rewrite Exec= on the primary .desktop file."""
     # Prefer a .desktop already at the AppDir root (copy_desktop_files or the recipe's script:
@@ -820,11 +885,10 @@ def normalize_and_validate_desktop(appdir: Path) -> Path:
     new_lines: List[str] = []
     for line in text.splitlines():
         if line.startswith("Exec="):
-            rhs = line[5:]
-            parts = rhs.split(" ", 1)
-            cmd = os.path.basename(parts[0])
-            rest = (" " + parts[1]) if len(parts) > 1 else ""
-            new_lines.append(f"Exec={cmd}{rest}")
+            cleaned = clean_exec_value(line[5:])
+            if cleaned != line[5:]:
+                log.debug("Desktop file %s: Exec=%s -> Exec=%s", desktop.name, line[5:], cleaned)
+            new_lines.append(f"Exec={cleaned}")
         else:
             new_lines.append(line)
     desktop.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
@@ -2213,3 +2277,108 @@ def normalize_permissions(appdir: Path) -> None:
                 pass
     if cleared:
         log.info("Cleared setuid/setgid bits (AppImages mount nosuid): %s", ", ".join(sorted(cleared)))
+
+
+# --- Absolute links to bundled files (v1.1.3) ---------------------------------------------
+
+def relativize_bundled_links(appdir: Path) -> List[str]:
+    """Make symlinks whose absolute `/usr/...` target is bundled point at the bundled copy.
+
+    Debian packages link shared files by their installed path: wesnoth-data's
+    `usr/share/games/wesnoth/1.18/fonts/Lato-Black.ttf -> /usr/share/fonts/truetype/lato/
+    Lato-Black.ttf`. In an AppImage such a link resolves on the host, which may not have
+    the font; the AppDir has it (fonts-lato is bundled). Only `/usr` targets are changed:
+    the `usr/lib/ssl -> /etc/ssl` links point at the host on purpose. Returns the
+    AppDir-relative links changed.
+    """
+    changed: List[str] = []
+    root = appdir.resolve()
+    for path in sorted(appdir.rglob("*")):
+        if not path.is_symlink():
+            continue
+        try:
+            target = os.readlink(path)
+        except OSError:
+            continue
+        if not target.startswith("/usr/"):
+            continue
+        inside = appdir / target.lstrip("/")
+        if not (inside.exists() or inside.is_symlink()):
+            continue
+        try:
+            inside.resolve().relative_to(root)
+        except (OSError, ValueError):
+            continue
+        new_target = os.path.relpath(inside, path.parent)
+        path.unlink()
+        path.symlink_to(new_target)
+        changed.append(path.relative_to(appdir).as_posix())
+    if changed:
+        shown = changed[:6] + (["..."] if len(changed) > 6 else [])
+        log.info("%d absolute link(s) to bundled files now point inside the AppImage: %s",
+                 len(changed), ", ".join(shown))
+    return changed
+
+
+# --- Programs that must run as root (v1.1.3) ----------------------------------------------
+
+ROOT_LAUNCHER_NAME = "pydeb2ai-run-as-root"
+
+
+def render_root_launcher(program: str) -> str:
+    """POSIX sh launcher that starts AppDir-relative `program` as root.
+
+    GParted's and GSmartControl's own launchers run `pkexec /usr/sbin/<app>`, the host's
+    path, so the bundled program never ran. Root cannot enter the user's FUSE mount of
+    the AppImage, so pkexec starts the AppImage file itself with
+    `--appimage-extract-and-run` (or the AppDir's AppRun when run unpacked), and the
+    launcher, now root, runs the program with AppRun's environment.
+    """
+    prog = program.strip().lstrip("/")
+    return (
+        "#!/bin/sh\n"
+        f"# pydeb2ai root launcher (recipe root_launcher: {prog}, v1.1.3).\n"
+        "# As root: run the program. Otherwise ask pkexec to start the AppImage as root.\n"
+        "# PYDEB2AI_ROOT_LAUNCHER_AS_USER=1 runs it as the user (the build's smoke test).\n"
+        'HERE="$(dirname "$(readlink -f "$0")")/../.."\n'
+        f'PROG="$HERE/{prog}"\n'
+        'if [ "$(id -u)" = 0 ] || [ -n "${PYDEB2AI_ROOT_LAUNCHER_AS_USER:-}" ]; then exec "$PROG" "$@"; fi\n'
+        "if ! command -v pkexec >/dev/null 2>&1; then\n"
+        '  echo "pkexec not found: start this AppImage as root (sudo -E) to use all of it" >&2\n'
+        '  exec "$PROG" "$@"\n'
+        "fi\n"
+        'if [ -n "${APPIMAGE:-}" ]; then\n'
+        '  set -- "$APPIMAGE" --appimage-extract-and-run "$@"\n'
+        "else\n"
+        '  set -- "$HERE/AppRun" "$@"\n'
+        "fi\n"
+        'exec pkexec --disable-internal-agent env DISPLAY="${DISPLAY:-}" '
+        'XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" LANG="${LANG:-C.UTF-8}" "$@"\n'
+    )
+
+
+def install_root_launcher(appdir: Path, desktop: Path, program: str) -> bool:
+    """Write usr/bin/pydeb2ai-run-as-root for `program` and start it from every `Exec=`
+    of the root .desktop file (field codes and arguments are kept). Returns True when
+    installed; a program missing from the AppDir is an error (recipe typo)."""
+    prog = program.strip().lstrip("/")
+    if not prog:
+        return False
+    target = appdir / prog
+    if not target.is_file():
+        raise RuntimeError(f"root_launcher: {prog} is not a file in the AppDir")
+    launcher = appdir / "usr/bin" / ROOT_LAUNCHER_NAME
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_text(render_root_launcher(prog), encoding="utf-8")
+    launcher.chmod(0o755)
+    lines = desktop.read_text(encoding="utf-8", errors="replace").splitlines()
+    out: List[str] = []
+    for line in lines:
+        if line.startswith("Exec="):
+            _prog, rest = _exec_first_word(line[5:])
+            line = f"Exec={ROOT_LAUNCHER_NAME} {rest}".rstrip()
+        out.append(line)
+    desktop.write_text("\n".join(out) + "\n", encoding="utf-8")
+    log.info("root_launcher: %s starts %s as root (pkexec asks for the password)",
+             desktop.name, prog)
+    return True

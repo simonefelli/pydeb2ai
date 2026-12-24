@@ -921,7 +921,9 @@ def render_native_apprun(
         'export APPDIR="$HERE"\n'
         + save_env +
         f'export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/usr/lib/x86_64-linux-gnu:$HERE/usr/lib/aarch64-linux-gnu:$HERE/usr/lib/i386-linux-gnu{_format_extra_lib_suffix(extra_lib_dirs, "$HERE")}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}"\n'
-        'export PATH="$HERE/usr/bin:$HERE/usr/sbin:$PATH"\n'
+        # usr/games too (v1.1.3): Wesnoth's wesnoth-1.18 lives there, and the upstream
+        # AppRun and the bundle_libc AppRun already list it.
+        'export PATH="$HERE/usr/bin:$HERE/usr/sbin:$HERE/usr/games:$PATH"\n'
         'export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"\n'
         + _SH_NOFILE
         + _SH_GSETTINGS
