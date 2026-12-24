@@ -89,6 +89,30 @@ class TestDraftLv2Plugins(unittest.TestCase):
         self.assertNotIn("mda-lv2", self._packages(self._index(with_lilv=False)))
 
 
+class TestDraftQtHelpSqlite(unittest.TestCase):
+    def _packages(self, with_help=True):
+        text = (
+            "Package: octave\nVersion: 9.4.0-1\nFilename: pool/main/o/octave/o_amd64.deb\n"
+            "Depends: libqt6core6t64, libqt6sql6" + (", libqt6help6" if with_help else "") + "\n\n"
+            "Package: libqt6core6t64\nVersion: 6.8.2-1\nFilename: pool/main/q/qt6-base/c_amd64.deb\n\n"
+            "Package: libqt6sql6\nVersion: 6.8.2-1\nFilename: pool/main/q/qt6-base/s_amd64.deb\n\n"
+            "Package: libqt6sql6-sqlite\nVersion: 6.8.2-1\nFilename: pool/main/q/qt6-base/q_amd64.deb\n\n"
+            "Package: libqt6help6\nVersion: 6.8.2-1\nFilename: pool/main/q/qt6-tools/h_amd64.deb\n"
+        )
+        idx = AptIndex()
+        idx.add_entries(parse_packages_text(text, base_url="http://deb.debian.org/debian"))
+        res = draft_recipe_from_index(index=idx, package_name="octave", dist="trixie",
+                                      host_dist="trixie", sources=default_sources_for_dist("trixie"))
+        return load_recipe_text(res.yaml_text).ingredients.packages
+
+    def test_sqlite_driver_for_qt_help(self):
+        # Octave's documentation viewer: "Maybe the Qt SQlite module is missing?"
+        self.assertIn("libqt6sql6-sqlite", self._packages())
+
+    def test_no_driver_without_qt_help(self):
+        self.assertNotIn("libqt6sql6-sqlite", self._packages(with_help=False))
+
+
 class TestRecipes(unittest.TestCase):
     def test_octave(self):
         r = load_recipe_file(ROOT / "verified_yml/trixy_on_trixy/Octave.yml")
@@ -96,6 +120,7 @@ class TestRecipes(unittest.TestCase):
         self.assertEqual(r.env["OCTAVE_HOME"], "$HERE/usr")
         self.assertFalse(r.binpatch_files)
         self.assertEqual(r.startup_wm_class, "octave-gui")
+        self.assertIn("libqt6sql6-sqlite", r.ingredients.packages)
 
     def test_catfish(self):
         r = load_recipe_file(ROOT / "verified_yml/trixy_on_trixy/Catfish.yml")

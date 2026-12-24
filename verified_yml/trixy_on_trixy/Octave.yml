@@ -24,6 +24,8 @@ ingredients:
   packages:
     - octave
     - qt6-svg-plugins
+    # Qt Help keeps the documentation index in SQLite (v1.1.5 --draft adds it)
+    - libqt6sql6-sqlite
     - qt6-image-formats-plugins
     - octave-doc
     # Recommended by octave but not added; uncomment the ones you want:

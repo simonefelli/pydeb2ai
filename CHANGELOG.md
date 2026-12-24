@@ -22,6 +22,9 @@ Octave, Catfish, Kid3), tried trixie on trixie from plain drafts.
   `usr/lib/<triplet>/octave/9.4.0`) are now on the AppImage's library path, so
   Octave needs no relocation (which also made AppRun change into `usr/` and
   `save` write inside the AppImage).
+* Octave's documentation viewer said "Maybe the Qt SQlite module is missing?":
+  Qt Help keeps its index in SQLite. `--draft` now adds the Qt SQLite driver
+  for apps that use Qt Help.
 
 ### Added
 * GNU Octave 9.4 and Catfish 4.20 recipes (`verified_yml/trixy_on_trixy/`,

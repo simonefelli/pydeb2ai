@@ -1043,19 +1043,26 @@ def draft_recipe_from_index(
     # (PostgreSQL, MySQL, ODBC, InterBase) only matter when the user points the app at a
     # server, so they are suggested as commented-out packages.
     sql_suggested: List[str] = []
-    if inspection and inspection.qt_sql_drivers:
+    sql_drivers: Dict[str, str] = dict(inspection.qt_sql_drivers) if inspection else {}
+    # Qt Help (v1.1.5) keeps its help collections (.qhc) in SQLite databases: without the
+    # driver Octave's documentation viewer said "Could not setup the data required for the
+    # documentation viewer. Maybe the Qt SQlite module is missing?".
+    help_lib = next((p for p in deps if p in ("libqt6help6", "libqt5help5", "libqt5help5t64")), None)
+    if help_lib and "QSQLITE" not in sql_drivers:
+        sql_drivers["QSQLITE"] = help_lib
+    if sql_drivers:
         sql_lib = "libqt6sql6" if has_qt6 else "libqt5sql5"
         if any(p == sql_lib or p == f"{sql_lib}t64" for p in deps):
-            for drv in sorted(inspection.qt_sql_drivers, key=lambda d: d != "QSQLITE"):
+            for drv in sorted(sql_drivers, key=lambda d: d != "QSQLITE"):
                 pkg = f"{sql_lib}-{_QT_SQL_DRIVERS[drv]}"
                 if pkg in deps or pkg in packages or not _in_index(pkg):
                     continue
                 if drv == "QSQLITE":
                     packages.append(pkg)
-                    log.info("Draft: added %s (Qt SQL driver %s named by %s)", pkg, drv, inspection.qt_sql_drivers[drv])
+                    log.info("Draft: added %s (Qt SQL driver %s named by %s)", pkg, drv, sql_drivers[drv])
                 else:
                     sql_suggested.append(pkg)
-                    log.info("Draft: suggested %s (Qt SQL driver %s named by %s)", pkg, drv, inspection.qt_sql_drivers[drv])
+                    log.info("Draft: suggested %s (Qt SQL driver %s named by %s)", pkg, drv, sql_drivers[drv])
 
     # Programs the app runs from its own directory (v1.0.62, Shotcut's ffmpeg/ffprobe).
     sibling_pkgs: List[str] = []
