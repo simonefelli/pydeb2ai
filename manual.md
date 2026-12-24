@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.1.5`  
+**Version:** `1.1.6`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -43,7 +43,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.1.5.zip -d pydeb2ai
+unzip pydeb2ai-v1.1.6.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -67,7 +67,7 @@ The launcher script `./pydeb2ai` is executable (`0755`) and automatically adds `
 | `convert` | `imagemagick` | Converts SVG icons to 256×256 PNG (and, since v1.1.1, XPM-only icons to PNG) for `.DirIcon` fallback |
 | `glib-compile-schemas` | `libglib2.0-bin` | Compiles bundled GSettings XML schemas |
 | `update-mime-database` | `shared-mime-info` | Compiles bundled MIME databases |
-| `gdk-pixbuf-query-loaders` | `libgdk-pixbuf2.0-bin` | Generates `loaders.cache` for native (non-`bundle_libc`) builds |
+| `gdk-pixbuf-query-loaders` | `libgdk-pixbuf-2.0-0` | Generates `loaders.cache` for native (non-`bundle_libc`) builds. Since v1.1.6 the bundled copy is used first, then one in `PATH` or `/usr/lib/<triplet>/gdk-pixbuf-2.0/` (where Debian keeps it) |
 | `Xvfb`, `dbus-run-session` | `xvfb`, `dbus-bin` | The smoke test after each build (v1.0.55): a private X display and session bus for the app. Without `Xvfb` the test is skipped with an INFO line |
 | `sqv` or `gpgv` | `sqv` / `gpgv` | Check each source's signed `InRelease` (v1.0.65). One of them comes with APT on every Debian or Ubuntu system. Without either, the indexes are used unverified, with an INFO line |
 | APT keyrings | `debian-archive-keyring`, `ubuntu-keyring` | The keys `sqv`/`gpgv` check against. Building from Ubuntu sources on Debian needs `ubuntu-keyring`; a PPA needs its key in `/etc/apt/keyrings` and `[signed-by=...]` on its `sources:` line |
@@ -121,7 +121,7 @@ The exit code is 1 when any build failed. With several recipes `-o` must be a di
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.1.5` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.1.6` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -277,7 +277,7 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
 7. **Desktop Normalization & Validation:** Picks the main `.desktop` file: a file at the AppDir root wins (the first by name, which is also the one AppRun reads); otherwise, since v1.1.4, the file named after the app (`<app>.desktop`, `org.example.<app>.desktop`, or after the app name without its last `-part`, so `emacs.desktop` for `emacs-gtk`), then files shown in menus over `NoDisplay=true` ones, then the shortest name. Up to v1.1.3 it was the first by name, and Emacs got `emacs-mail.desktop` (the mail composer). Strips CRLF, removes non-spec `Version=` lines (outside `1.0`–`1.5`), ensures trailing `;` on list keys, adds `Categories=Utility;` with a WARNING when the file has no `Categories=` (v1.1.4: appimagetool refused Wine's only `.desktop` file), runs `desktop-file-validate`, and strips directory prefixes from `Exec=`.
 8. **Caches & Automatic Shims:**
    * Compiles GLib schemas (`glib-compile-schemas`) and MIME DB (`update-mime-database`).
-   * Generates relocatable `gdk-pixbuf` `loaders.cache`.
+   * Generates relocatable `gdk-pixbuf` `loaders.cache`. Since v1.1.6 native builds do too (with the bundled `gdk-pixbuf-query-loaders`), and the native AppRun uses it: before, native AppImages used the host's loader list, and Xiphos' SVG icons were missing on a host without `librsvg2-common` ("Could not load a pixbuf from .../bullet-symbolic.svg").
    * Under `bundle_libc: true`, installs shims for `glycin` (`usr/bin/bwrap`), `python3` (`--argv0`), `QtWebEngineProcess`, GStreamer's `gst-plugin-scanner` and WebKitGTK's `WebKitWebProcess`/`WebKitNetworkProcess`/`WebKitGPUProcess` when present.
 9. **Version Detection & Library Pruning:**
    * Detects app version from `VERSION` file or `<lowerapp>_*.deb`.
@@ -307,6 +307,8 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
 * The loader is found by the name `ld-linux*.so.<digit>`, so an alias such as Audacity's `ld-linux-x86-64.so.2-h` symlink to AppRun is never picked by mistake.
 * **`loader_in_bin: true` (v1.0.43):** the kernel's idea of the running program is the loader, not the app, because AppRun runs `ld-linux --library-path ... app`. An app that builds paths from its executable's directory then looks under `usr/lib/<triplet>/`. With this key the build copies the loader to `usr/bin/ld-linux-*.so.<N>` (a real copy: `/proc/self/exe` resolves symlinks), and AppRun and every shim (`python3`, `wrap_bins:`, auto-wrapped helpers, glycin `bwrap`) prefer that copy, so `/proc/self/exe` is in `usr/bin`. Without the key nothing changes. It costs about 250 KB.
 * `--draft` also scans script launchers in `usr/bin/` for hardcoded `/usr/share` / `/usr/lib` paths (including a bare `'/usr/share'` prefix, as in Foliate) and lists them in `binpatch_files:`. Since v1.1.4 it also scans the app's executable helper scripts under `usr/lib` (Wine's `usr/lib/wine/wineserver` runs `/usr/lib/wine/wineserver64`) for full paths the package itself ships, and ELF files for `/usr/libexec/<helper>` paths of helpers the package ships and for a NUL-terminated bare `/usr/libexec` when the package has a `usr/libexec` dir (Ptyxis builds `/usr/libexec` + `ptyxis-agent`; without the relocation it stopped at start with "Failed to spawn ptyxis-agent"). Patching a launcher's shebang is safe: AppRun picks the interpreter by its basename.
+* Since v1.1.6 `--draft` writes no `binpatch_files:` for apps that find their files by themselves or through their own variables, and sets those variables: Neovim (finds its runtime from its own path), LMMS (`LMMS_PLUGIN_DIR`), GNU Octave (`OCTAVE_HOME`). Relocated, AppRun changed into `usr/` and relative file names broke (`lmms -r song.mmpz -o song.wav` wrote `AppDir/usr/song.wav`).
+* Since v1.1.6 relocation keeps `/usr/bin/<prog>` and `/usr/sbin/<prog>` strings whose program the AppDir does not bundle: they are host commands. Claws Mail's default "local sendmail" command had become `././/sbin/sendmail -t -i`.
 * Since v1.1.5, when the app depends on lilv (`liblilv-0-0`), `--draft` adds the app's Recommends that provide `lv2-plugin` (every one in a `|` group, because the app loads each plugin by its URI: EasyEffects' Bass Enhancer is Calf's), with a note: EasyEffects' effects are all LV2 plugins it only recommends (`lsp-plugins-lv2`, `mda-lv2`, `zam-plugins`).
 
 ### Important Pairing Rules for `bundle_libc: true`
@@ -337,14 +339,14 @@ Once your host itself is upgraded to **stable Debian Forky**, the host already p
 3. Run `./pydeb2ai --dry-run YourRecipe.yml` to verify zero unresolved packages, then rebuild and test launch.
 4. Keep `bundle_libc: true` only if you still plan to copy and run that AppImage on older hosts (such as Debian Trixie or Bookworm).
 
-**Native recipe sets (v1.0.50):** `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes (no `bundle_libc`; the trixie set also has Dia since v1.0.56, Links2 since v1.1.1, Gnuplot, Genius and Gnome-genius since v1.1.2, and GParted, GSmartControl, HandBrake, SimpleScreenRecorder, Stellarium, Tux Paint and Wesnoth since v1.1.3, Emacs since v1.1.4, and Catfish and GNU Octave since v1.1.5), for building and running on trixie and on forky. The forky set was made from the trixie set and the earlier Forky-on-Trixie recipes with this checklist; what forky itself changed:
+**Native recipe sets (v1.0.50):** `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes (no `bundle_libc`; the trixie set also has Dia since v1.0.56, Links2 since v1.1.1, Gnuplot, Genius and Gnome-genius since v1.1.2, and GParted, GSmartControl, HandBrake, SimpleScreenRecorder, Stellarium, Tux Paint and Wesnoth since v1.1.3, Emacs since v1.1.4, Catfish and GNU Octave since v1.1.5, and LMMS and Neovim since v1.1.6), for building and running on trixie and on forky. The forky set was made from the trixie set and the earlier Forky-on-Trixie recipes with this checklist; what forky itself changed:
 * **Qt6 instead of Qt5:** forky's VLC (3.0.24-6) and QDirStat (2.0) are Qt6 builds, so their recipes point `QT_PLUGIN_PATH` at `qt6/plugins` and bundle `qt6-svg-plugins` and `qt6-image-formats-plugins` (with the Qt5 path VLC stops with "Could not find the Qt platform plugin xcb").
 * **Packages missing from forky:** HexChat is gone from Debian testing and unstable, and XSane is in unstable only. Their forky recipes add the trixie suite as a fallback source: pydeb2ai takes the highest version, so everything forky has still comes from forky.
 * **QGIS** comes from Debian forky itself (3.44); the trixie recipe keeps the qgis.org LTR repository.
 * **SMPlayer:** forky's mpv 0.42 no longer accepts `--input-x11-keyboard`, which SMPlayer 25.6 passes, so the forky recipe keeps the mpv wrapper that drops it (without the bundled loader). trixie's mpv 0.40 needs none.
 * Pdfbooklet, Weasis and Zoom still take the local `.deb` files named in `debs:`.
 
-A native recipe with no `env:`, `binpatch:` or private library directories gets the upstream AppRun binary, which does not set `GI_TYPELIB_PATH`. Since v1.0.50 an AppDir with bundled GObject typelibs gets the generated native script instead, so PyGObject apps such as PDF Arranger find their bundled `Gtk-3.0.typelib` (before, they stopped with "Namespace Gtk not available").
+Since v1.1.6 every native AppDir gets the generated native script. Up to v1.1.5 a native recipe with no `env:`, `binpatch:`, private library directories or bundled typelibs got the upstream AppRun binary, which always changes into `AppDir/usr` before starting the program: `nvim notes.txt` opened an empty `AppDir/usr/notes.txt`, and `:w` wrote there. The script changes folder only when `chdir_usr` (or `binpatch`/`binpatch_files`) asks for it. It also sets `GI_TYPELIB_PATH` (v1.0.50: PDF Arranger stopped with "Namespace Gtk not available" under the upstream binary).
 
 ### Host Check (v1.0.48)
 
@@ -376,7 +378,7 @@ Since v1.0.52 (the idea comes from Anylinux-AppImages' `anylinux.so`, done here 
 * `usr/bin/xdg-open`, first on the app's `PATH`, runs the host's `xdg-open` with those values back (variables the host did not have are unset). A bundled `xdg-open` is kept as `usr/lib/pydeb2ai/xdg-open.bundled` and only used when the host has none.
 * GTK/GLib apps launch `.desktop` applications through `gio-launch-desktop`; AppRun points GLib at `usr/lib/pydeb2ai/gio-launch-desktop` (`GIO_LAUNCH_DESKTOP`), which does the same for programs outside the AppDir.
 * Programs the app starts directly (KDE's KIO on a Plasma desktop, a plain `fork`+`exec`) still inherit the AppImage's environment.
-* Only AppImages with a generated AppRun get this; minimal native recipes that use the upstream AppRun binary do not.
+* Only AppImages with a generated AppRun get this; up to v1.1.5 minimal native recipes used the upstream AppRun binary and did not.
 
 Turn it off with `restore_host_env: false` in the recipe, or with `PYDEB2AI_KEEP_ENV=1` when starting the AppImage.
 
@@ -411,7 +413,7 @@ GParted and GSmartControl start from a launcher script that runs `pkexec /usr/sb
 ### Window and Icon Matching (v1.0.63)
 While the app runs, the smoke test asks the test display twice a second which top-level windows are visible, with their size, title, `WM_CLASS` and whether they set their own icon (`_NET_WM_ICON`). It uses a small X11 client written with the standard library (`src/pydeb2ai/x11.py`), so `x11-utils` or `python3-xlib` are not needed. The log says:
 * `Smoke test: window(s) shown after 1.0 s: "Font Manager" 950x700 WM_CLASS=font-manager/font-manager` (INFO): what appeared, biggest window first.
-* `WARNING Smoke test: the app kept running for 10 s but showed no window`: the app hangs before its window (a dialog it waits for would show), or needs longer to start (`--smoke-test-seconds 30`). Tray-only apps show this too.
+* `WARNING Smoke test: the app kept running for 10 s but showed no window`: the app hangs before its window (a dialog it waits for would show), or needs longer to start (`--smoke-test-seconds 30`). Tray-only apps show this too. Since v1.1.6 a program whose `.desktop` file says `Terminal=true` (Neovim) gets an INFO line instead: it runs in the terminal its launcher opens, so it has no window of its own.
 * `Smoke test: the window matches <id>.desktop (StartupWMClass=...)` (INFO): docks will show the launcher's icon for the window and group it with the launcher.
 * `Smoke test: the window matches <id>.desktop only by file name` (INFO): fine on a normal install, but integrators (AppImageLauncher, appimaged) install the `.desktop` file under a new name, and then the window gets a generic icon. The line gives the `startup_wm_class:` value to add.
 * `WARNING Smoke test: no window matches <id>.desktop (...)`: the window's class matches neither `StartupWMClass=` nor the file name (Qt apps on X11 often use the binary name: qpwgraph's window is `qpwgraph`, its file `org.rncbc.qpwgraph.desktop`). Add the `startup_wm_class: <Class>` line the warning gives; the class of the biggest window is suggested, so a splash screen does not count.
@@ -751,6 +753,9 @@ Checked in a `debian:trixie` container: the start screen, `message` and `org` lo
 
 ---
 
+### R. Apps That Find Their Own Files (`Lmms.yml`, `Neovim.yml`, v1.1.6)
+`verified_yml/trixy_on_trixy/Lmms.yml` (LMMS 1.2.2, Qt5) and `Neovim.yml` (Neovim 0.10.4) are plain v1.1.6 drafts (LMMS plus `startup_wm_class: lmms`). Neither relocates anything, so AppRun stays in the caller's folder: LMMS finds its data from its own path and its instrument and effect plugins through `LMMS_PLUGIN_DIR`, which the draft sets; Neovim finds `$VIM`/`$VIMRUNTIME`, its syntax files and tree-sitter parsers from its own path. Neovim's package has no `.desktop` file, so the build writes one with `Terminal=true`. Checked in a `debian:trixie` container: `lmms -r demo.mmpz -o song.wav` renders all instruments into `./song.wav`; `nvim notes.txt` opens and writes `./notes.txt`.
+
 ## 11. Debugging, Logging & Troubleshooting
 
 
@@ -845,4 +850,5 @@ All tests use Python's built-in `unittest` module and verify:
 * The seven trixie apps of v1.1.3: `Exec=` clean-up (quoted program, `sh -c` wrappers), `usr/games` on the native AppRun's `PATH`, absolute links to bundled files, `root_launcher:` and its `--draft` detection, the automatic `binpatch_files`, libepoxy's GL libraries in the host report, NVIDIA driver libraries left to the host, and the seven recipes (`tests/test_v113.py`)
 * The v1.1.4 lessons from Emacs, Wine, ImageMagick and Ptyxis: libtool module files kept with `installed=no`, the main `.desktop` file chosen by the app's name, `Categories=` added when missing, bare `/usr/libexec` and helper scripts under `usr/lib` in `--draft`, and the Emacs recipe (`tests/test_v114.py`)
 * The v1.1.5 lessons from EasyEffects, Octave and Catfish: `LV2_PATH`, LV2 dirs never relocated automatically, `libglu1-mesa` bundled, versioned private library dirs, `--draft` adding LV2 plugin Recommends and the Qt SQLite driver for Qt Help, and the Octave and Catfish recipes (`tests/test_v115.py`)
+* The v1.1.6 lessons from LMMS, Xiphos, Claws Mail and Neovim: the native AppRun for every native AppDir, native `loaders.cache` from the bundled query tool, host commands left unrelocated, self-locating apps in `--draft`, the terminal-program smoke test line, and the LMMS and Neovim recipes (`tests/test_v116.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

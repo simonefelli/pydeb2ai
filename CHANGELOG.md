@@ -3,6 +3,29 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.6 (2026-12-24)
+
+Lessons from four more apps on the Anylinux-AppImages list (LMMS, Xiphos, Claws Mail,
+Neovim), tried trixie on trixie from plain drafts.
+
+### Fixed
+* Native AppImages without `env:` or relocation ran the app inside the AppImage's
+  `usr/` folder: `nvim notes.txt` opened an empty file there. Every native AppImage
+  now gets pydeb2ai's own launcher, which keeps your folder.
+* Native AppImages used the system's image loaders, so SVG icons were missing on a
+  system without `librsvg2-common` (Xiphos). They now bring their own loader list.
+* Relocation no longer rewrites commands the AppImage doesn't bundle (Claws Mail's
+  "local sendmail" became `././/sbin/sendmail`).
+* `--draft` doesn't relocate apps that find their own files, and sets their
+  variables instead: Neovim, LMMS (`LMMS_PLUGIN_DIR`), GNU Octave (`OCTAVE_HOME`).
+  LMMS' `-o song.wav` landed inside the AppImage before.
+* The smoke test no longer warns that a terminal program (`Terminal=true`) shows
+  no window.
+
+### Added
+* LMMS 1.2.2 and Neovim 0.10.4 recipes (`verified_yml/trixy_on_trixy/`, 99 verified
+  recipes).
+
 ## 1.1.5 (2026-12-24)
 
 Lessons from the next apps on the Anylinux-AppImages list (EasyEffects, GNU

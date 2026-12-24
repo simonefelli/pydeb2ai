@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.1.5, 2026-12-24)
+## Current State (v1.1.6, 2026-12-24)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 97 verified recipes, 452 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 460 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -37,8 +37,8 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 97 verified recipes, 452 `unitte
 4. **Package:** `appimagetool` or `uruntime` into `./out/` or the `-o`/`output:` target.
 5. **Smoke test (v1.0.55):** the AppDir's `AppRun` under Xvfb for 10 s (`--no-smoke-test`, `--smoke-test-seconds`, `smoke_test: false`); only logs. Then the timing summary and warning recap.
 
-### Verified recipes (`verified_yml/`, 97)
-* `trixy_on_trixy/` (43) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50), plus Dia (v1.0.56), Links2 (v1.1.1), Gnuplot, Genius and Gnome-genius (v1.1.2), GParted, GSmartControl, HandBrake, SimpleScreenRecorder, Stellarium, Tux Paint and Wesnoth (v1.1.3), Emacs (v1.1.4), Catfish and GNU Octave (v1.1.5) in trixie.
+### Verified recipes (`verified_yml/`, 99)
+* `trixy_on_trixy/` (45) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50), plus Dia (v1.0.56), Links2 (v1.1.1), Gnuplot, Genius and Gnome-genius (v1.1.2), GParted, GSmartControl, HandBrake, SimpleScreenRecorder, Stellarium, Tux Paint and Wesnoth (v1.1.3), Emacs (v1.1.4), Catfish and GNU Octave (v1.1.5), LMMS and Neovim (v1.1.6) in trixie.
 * `forky_on_trixy/` (12, Dia since v1.0.56, EasyEffects since v1.1.5), `resolute_on_trixy/` (12: Audacity, Blender, darktable, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio, Shotcut), `stonking_on_trixy/` (2): cross-release, `bundle_libc: true`.
 
 ### Known caveats
@@ -852,3 +852,14 @@ The user asked for the next four apps from the Anylinux-AppImages list. Catfish,
 * **Left for later:** Python modules with hardcoded data dirs are not detected by `--draft`; Octave's launcher prefix needs a recipe `env:`.
 * **Docs & Tests:** `README.md`, `manual.md` (LV2 env, draft LV2, recipe patterns M and N, test list), `CHANGELOG.md`, this file (also the trixie recipe count, which v1.1.4 left at 40). Added 10 tests (451 total) in `tests/test_v115.py`; recipe counts 96.
 * **Forky EasyEffects (user's request after the trixie checks):** `forky_on_trixy/Easyeffects-forky.yml`, the plain `--draft easyeffects --dist forky --host trixie` (EasyEffects 8.3.3, now Qt6/Kirigami; the draft adds the four LV2 plugin packages and `QT_QPA_PLATFORMTHEME=kde`) plus `startup_wm_class: easyeffects`. Checked in a trixie container with PipeWire: window "Easy Effects", 21 LV2 bundles, lilv unpatched, no "Could not find the plugin". Recipe count 97, 452 tests.
+
+## v1.1.6 (2026-12-24)
+The user asked for four more apps from the Anylinux-AppImages list. LMMS, Xiphos, Claws Mail and Neovim were tried trixie on trixie from plain v1.1.5 drafts in `debian:trixie` containers: all four built and started, three had real-use problems (findings in the project files). The user then asked for the fixes below plus the LMMS recipe; no tag or release.
+* **Native AppRun always generated (`apprun.write_apprun`):** the upstream `AppRun-<arch>` binary is no longer used. It changes into `AppDir/usr` unconditionally; Neovim's AppImage (no `env:`, no relocation) ran with `getcwd()` = `AppDir/usr`, `nvim t.txt` opened an empty `AppDir/usr/t.txt` and `:w` wrote there. The native script changes folder only with `chdir_usr`/`binpatch`. `cache_dir` stays as an unused parameter; `tools.py` keeps the pinned entry.
+* **Native gdk-pixbuf cache (`appdir.generate_pixbuf_cache`, `apprun._SH_PIXBUF_CACHE`):** native builds run the bundled `gdk-pixbuf-query-loaders` (host loader, bundled `LD_LIBRARY_PATH`), then one in `PATH`, then `/usr/lib/<triplet>/gdk-pixbuf-2.0/` (Debian's place; it is not in `PATH`, so up to v1.1.5 no cache was made). The native AppRun now materialises the bundled cache with absolute paths like the bundle_libc one; the host-cache fallback for `binpatch` stays for AppDirs without a cache. Xiphos logged "Could not load a pixbuf from /org/gtk/libgtk/theme/Adwaita/assets/bullet-symbolic.svg" in a container without host librsvg; after: 6 SVG entries in the bundled cache, no message.
+* **Host commands not relocated (`appdir._binpatch_bytes(data, appdir)`):** in `binpatch_files`, a `/usr/bin/<prog>` or `/usr/sbin/<prog>` whose program the AppDir lacks keeps `/usr` (same length, per match). Claws Mail 4.4: `/usr/sbin/sendmail -t -i` stays. Whole-tree `binpatch: true` is unchanged.
+* **Self-locating apps (`drafter._SELF_LOCATING_APPS`):** `neovim` (runtime from `v:progpath`), `lmms` (`LMMS_PLUGIN_DIR` = `$HERE/usr/lib/<triplet>/lmms/`; data from its own path), `octave` (`OCTAVE_HOME`): no `binpatch_files`, env set, comment line. LMMS: `-r demo.mmpz -o song.wav` wrote `AppDir/usr/song.wav` with relocation; without it the render is byte-for-byte the same size and lands in the caller's folder.
+* **Smoke test (`smoketest.desktop_is_terminal_app`):** `Terminal=true` programs that run without a window are an INFO line, not a WARNING.
+* **Recipes:** `trixy_on_trixy/Lmms.yml` (draft + `startup_wm_class: lmms`), `trixy_on_trixy/Neovim.yml` (draft).
+* **Left for later:** Claws Mail plugins (separate Debian packages, none added by the draft); Xiphos module downloads (CrossWire unreachable from the sandbox); file dialogs of relocated apps still start in `AppDir/usr`.
+* **Docs & Tests:** `README.md`, `manual.md` (native AppRun, pixbuf cache, draft, smoke test, pattern R, test list), `CHANGELOG.md`, this file. Built on the docs branch `claude/project-thread-czhask`. Added 8 tests (460 total) in `tests/test_v116.py`; `test_apprun` upstream-binary test replaced; recipe counts 99.

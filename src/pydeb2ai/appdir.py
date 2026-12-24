@@ -5,6 +5,7 @@ AppDir that already went through it (shims detect themselves, copies skip
 existing targets), which keeps `script:` workarounds composable.
 """
 
+import glob
 import logging
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ import tempfile
 import zlib
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .apprun import LOADER_BIN_DIR, bundled_lib_path, detect_private_lib_dirs, render_ld_shim, sh_find_loader
+from .apprun import BUNDLED_LIB_DIRS, LOADER_BIN_DIR, bundled_lib_path, detect_private_lib_dirs, render_ld_shim, sh_find_loader
 from .apt import download_file, read_list_file
 from .debver import version_sort_key
 from .lists import glibc_libs
@@ -1325,18 +1326,30 @@ def generate_pixbuf_cache(appdir: Path, bundle_libc: bool) -> None:
             if res.returncode == 0 and res.stdout:
                 cache_file.write_bytes(res.stdout)
                 log.info("Generated gdk-pixbuf loaders.cache via bundled ld-linux")
-    # Without bundle_libc the host's query tool can load the bundled loaders (same glibc).
-    elif shutil.which("gdk-pixbuf-query-loaders"):
-        res = subprocess.run(
-            ["gdk-pixbuf-query-loaders"],
-            cwd=str(appdir),
-            env=env,
-            capture_output=True,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout:
-            cache_file.write_bytes(res.stdout)
-            log.info("Generated gdk-pixbuf loaders.cache")
+    else:
+        # Without bundle_libc a query tool runs on the host loader (same glibc). Debian keeps
+        # it in usr/lib/<triplet>/gdk-pixbuf-2.0/, not in PATH, so up to v1.1.5 native builds
+        # on Debian made no cache and the AppImage used the host's loaders: Xiphos' SVG
+        # icons failed on a host without librsvg2-common. Since v1.1.6 the bundled tool
+        # (with the bundled libraries) comes first, then the host's.
+        tools = [p for p in usr_lib.rglob("gdk-pixbuf-query-loaders") if p.is_file() and os.access(p, os.X_OK)]
+        host_tool = shutil.which("gdk-pixbuf-query-loaders")
+        if host_tool:
+            tools.append(Path(host_tool))
+        tools.extend(Path(p) for p in sorted(glob.glob("/usr/lib/*-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders")))
+        env["LD_LIBRARY_PATH"] = ":".join(
+            [str(appdir / d) for d in BUNDLED_LIB_DIRS] + ([env["LD_LIBRARY_PATH"]] if env.get("LD_LIBRARY_PATH") else []))
+        for tool in tools:
+            try:
+                res = subprocess.run([str(tool)], cwd=str(appdir), env=env, capture_output=True, check=False)
+            except OSError:
+                continue
+            if res.returncode == 0 and res.stdout and b"usr/lib" in res.stdout:
+                cache_file.write_bytes(res.stdout)
+                log.info("Generated gdk-pixbuf loaders.cache with %s", tool)
+                break
+        else:
+            log.info("No gdk-pixbuf-query-loaders found: the AppImage uses the host's image loaders")
 
 
 def _is_shell_script(path: Path) -> bool:
@@ -2059,9 +2072,27 @@ def _describe_usr_strings(data: bytes, limit: int = 4) -> str:
     return ", ".join(found[:limit]) + (f" and {len(found) - limit} more" if len(found) > limit else "")
 
 
-def _binpatch_bytes(data: bytes) -> bytes:
-    """Replace `/usr` with the same-length `././`, keeping `/usr/bin/env` shebangs intact."""
-    return data.replace(b"/usr", b"././").replace(b"././/bin/env", b"/usr/bin/env")
+# `/usr` plus, when it names a program in usr/bin or usr/sbin, that program's name.
+_BINPATCH_USR_RE = re.compile(rb"/usr(/s?bin/([A-Za-z0-9._+-]+))?")
+
+
+def _binpatch_bytes(data: bytes, appdir: Optional[Path] = None) -> bytes:
+    """Replace `/usr` with the same-length `././`, keeping `/usr/bin/env` shebangs intact.
+
+    With `appdir` (v1.1.6), a `/usr/bin/<prog>` or `/usr/sbin/<prog>` string whose
+    program the AppDir does not bundle is kept too: it is a host command. Claws Mail's
+    default "local sendmail" command became `././/sbin/sendmail -t -i` before.
+    """
+    def repl(m: "re.Match[bytes]") -> bytes:
+        """Relocate one `/usr` match, or keep it for an unbundled program or env."""
+        if m.group(1):
+            prog = m.group(2)
+            if prog == b"env":
+                return m.group(0)
+            if appdir is not None and not (appdir / ("usr" + m.group(1).decode("ascii"))).exists():
+                return m.group(0)
+        return b"././" + (m.group(1) or b"")
+    return _BINPATCH_USR_RE.sub(repl, data)
 
 
 # Documentation-only trees removed by `prune_docs: true` (never needed at runtime by
@@ -2134,7 +2165,7 @@ def apply_binpatch_files(appdir: Path, patterns: Sequence[str]) -> int:
             if appdir_resolved not in p.resolve().parents:
                 raise RuntimeError(f"binpatch_files: refusing to patch outside AppDir: {p}")
             data = p.read_bytes()
-            patched = _binpatch_bytes(data)
+            patched = _binpatch_bytes(data, appdir)
             if patched != data:
                 p.write_bytes(patched)
                 count += 1

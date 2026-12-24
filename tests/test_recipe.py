@@ -122,7 +122,7 @@ script:
         from pathlib import Path
         verified_dir = Path(__file__).resolve().parent.parent / "verified_yml"
         ymls = sorted(verified_dir.rglob("*.yml"))
-        self.assertEqual(len(ymls), 97)
+        self.assertEqual(len(ymls), 99)
         for yml in ymls:
             recipe = load_recipe_text(yml.read_text(encoding="utf-8"))
             self.assertTrue(recipe.app, f"Missing app in {yml}")
@@ -581,7 +581,7 @@ class TestVerifiedNativeRecipesV1050(unittest.TestCase):
     # v1.1.3: the seven plain drafts the user asked to test on trixie; v1.1.4: Emacs).
     EXTRA = {"trixy_on_trixy": {"Dia", "Links2", "Gnuplot", "Genius", "Gnome-genius", "Gparted",
                                 "Gsmartcontrol", "Handbrake", "Simplescreenrecorder", "Stellarium",
-                                "Tuxpaint", "Wesnoth", "Emacs", "Catfish", "Octave"},
+                                "Tuxpaint", "Wesnoth", "Emacs", "Catfish", "Octave", "Lmms", "Neovim"},
              "forky_on_forky": set()}
 
     def test_both_directories_hold_the_same_apps(self):

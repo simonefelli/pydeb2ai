@@ -1,0 +1,22 @@
+# Neovim 0.10.4 (terminal editor) from Debian trixie, native on trixie.
+# The plain `pydeb2ai --draft neovim` (v1.1.6). No relocation: Neovim finds its runtime from
+# its own path. Up to v1.1.5 this AppImage got the upstream AppRun binary, which changes into
+# AppDir/usr, and `nvim notes.txt` opened an empty AppDir/usr/notes.txt. The package has no
+# .desktop file, so the build writes one with Terminal=true.
+app: neovim
+prune_docs: true
+# No binpatch_files: Neovim finds its runtime from its own path ($VIM, $VIMRUNTIME), so AppRun keeps the caller's folder.
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - neovim
+    # Recommended by neovim but not added; uncomment the ones you want:
+    # - python3-pynvim
+    # - xclip
+    # - xxd

@@ -296,6 +296,16 @@ _SIBLING_PROGRAM_RE = re.compile(
     rb"(?<=\x00)(" + b"|".join(re.escape(n.encode()) for n in _SIBLING_PROGRAM_PACKAGES) + rb")(?=\x00)"
 )
 
+# Apps whose hardcoded /usr paths need no relocation (v1.1.6): they find their files from
+# their own executable's path, or read them from their own variables, which the draft sets.
+# Relocating them made AppRun change into usr/, and relative file names broke.
+_SELF_LOCATING_APPS: Dict[str, "tuple[Dict[str, str], str]"] = {
+    "neovim": ({}, "Neovim finds its runtime from its own path ($VIM, $VIMRUNTIME)"),
+    "lmms": ({"LMMS_PLUGIN_DIR": "$HERE/usr/lib/{triplet}/lmms/"},
+             "LMMS finds its data from its own path and its plugins through LMMS_PLUGIN_DIR"),
+    "octave": ({"OCTAVE_HOME": "$HERE/usr"}, "Octave reads its install prefix from OCTAVE_HOME"),
+}
+
 # Qt SQL drivers the app asks for by name (`QSqlDatabase::addDatabase("QSQLITE")`). The
 # drivers are plugins in their own packages that libqt6sql6 only recommends, so without
 # them Qt logs "QSqlDatabase: can not load requested driver 'QSQLITE', available
@@ -1213,6 +1223,18 @@ def draft_recipe_from_index(
     relocation_targets: List[str] = []
     if inspection and inspection.hardcoded_usr_paths:
         relocation_targets = _collapse_relocation_targets(inspection.hardcoded_usr_paths)
+    # Apps that find their files by themselves, or through their own variables (v1.1.6):
+    # no relocation, so AppRun stays in the caller's folder and relative file names work
+    # (`nvim notes.txt`, `lmms -r song.mmpz -o song.wav`, Octave's `save`).
+    self_locating = _SELF_LOCATING_APPS.get(target_pkg)
+    self_locating_note = ""
+    if self_locating and relocation_targets:
+        app_env, why = self_locating
+        relocation_targets = []
+        for key, value in app_env.items():
+            env.setdefault(key, value.format(triplet=triplet))
+        self_locating_note = f"# No binpatch_files: {why}, so AppRun keeps the caller's folder."
+        log.info("Draft: no binpatch_files for %s (%s)", target_pkg, why)
 
     lines.append(f"app: {target_pkg}")
     if bundle_libc:
@@ -1236,6 +1258,8 @@ def draft_recipe_from_index(
         lines.append("# that way (pkexec runs the AppImage file itself as root)")
         lines.append(f"root_launcher: {root_program}")
         log.info("Draft: root_launcher %s (the .desktop launcher runs it through pkexec)", root_program)
+    if self_locating_note:
+        lines.append(self_locating_note)
     if relocation_targets:
         if no_desktop:
             # binpatch makes AppRun cd into usr/, so a file name typed at the program's own
