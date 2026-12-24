@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.1.4, 2026-12-24)
+## Current State (v1.1.5, 2026-12-24)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 94 verified recipes, 441 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 96 verified recipes, 449 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -37,8 +37,8 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 94 verified recipes, 441 `unitte
 4. **Package:** `appimagetool` or `uruntime` into `./out/` or the `-o`/`output:` target.
 5. **Smoke test (v1.0.55):** the AppDir's `AppRun` under Xvfb for 10 s (`--no-smoke-test`, `--smoke-test-seconds`, `smoke_test: false`); only logs. Then the timing summary and warning recap.
 
-### Verified recipes (`verified_yml/`, 94)
-* `trixy_on_trixy/` (40) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50), plus Dia (v1.0.56), Links2 (v1.1.1), Gnuplot, Genius and Gnome-genius (v1.1.2), GParted, GSmartControl, HandBrake, SimpleScreenRecorder, Stellarium, Tux Paint and Wesnoth (v1.1.3) in trixie.
+### Verified recipes (`verified_yml/`, 96)
+* `trixy_on_trixy/` (43) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50), plus Dia (v1.0.56), Links2 (v1.1.1), Gnuplot, Genius and Gnome-genius (v1.1.2), GParted, GSmartControl, HandBrake, SimpleScreenRecorder, Stellarium, Tux Paint and Wesnoth (v1.1.3), Emacs (v1.1.4), Catfish and GNU Octave (v1.1.5) in trixie.
 * `forky_on_trixy/` (11, Dia since v1.0.56), `resolute_on_trixy/` (12: Audacity, Blender, darktable, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio, Shotcut), `stonking_on_trixy/` (2): cross-release, `bundle_libc: true`.
 
 ### Known caveats
@@ -839,3 +839,14 @@ The user asked to scan the build scripts of the apps listed in pkgforge-dev/Anyl
 * **Recipe:** `verified_yml/trixy_on_trixy/Emacs.yml`: no `binpatch_files:` (Emacs adds Lisp subdirs from `subdirs.el` only for absolute dirs, so with `././/share/emacs/30.1/lisp` the `load-path` had one entry and "Cannot open load file: message"), `env:` `EMACSLOADPATH`/`EMACSDATA`/`EMACSDOC`/`EMACSPATH` with `$HERE`, `usr/bin/emacs-gtk.pdmp` link to the fingerprinted dump, a `site-start.el` that sets `native-comp-jit-compilation` to nil when the host lacks `crti.o`/`crtbeginS.o` (libgccjit failed "error invoking gcc driver"), `startup_wm_class: Emacs`. Checked: smoke test window "*GNU Emacs*" matching `emacs.desktop`, start screen in the screenshot, `--batch` loads `message` and `org` and exports Org to HTML, `load-path` 27 dirs.
 * **Plain drafts after the fix:** ImageMagick builds and `display` runs (window shown); Ptyxis' draft now lists `usr/bin/ptyxis` and the AppImage starts with a terminal window; Wine's draft now builds (packaging no longer stops) but does not run. Left for later (in the project's findings): `/etc/ImageMagick-7` (policy.xml) is still read from the host, CLI suites have only the `.desktop` program as entry point, and a terminal's shell inherits the AppImage's `LD_LIBRARY_PATH`/`PATH`.
 * **Docs & Tests:** `README.md`, `manual.md` (desktop choice, `Categories=`, `.la` files, draft scan, recipe pattern L, test list), `CHANGELOG.md`, this file. Added 12 tests (441 total) in `tests/test_v114.py`; recipe counts 94.
+
+## v1.1.5 (2026-12-24)
+The user asked for the next four apps from the Anylinux-AppImages list. Catfish, Kid3, EasyEffects and GNU Octave were tried trixie on trixie from plain v1.1.4 drafts in `debian:trixie` containers: all four build, only Kid3 worked. The user then asked for the fixes below; no tag or release.
+* **`LV2_PATH` (`appdir.media_env_defaults`):** set to `$HERE/usr/lib/lv2` (and `usr/lib/<triplet>/lv2`) when it holds `*.lv2/manifest.ttl` bundles. lilv otherwise searches `~/.lv2:/usr/local/lib/lv2:/usr/lib/<triplet>/lv2:/usr/lib/lv2` on the host.
+* **No automatic relocation of `lv2` (`report._NO_AUTO_RELOCATION_DIRS`):** EasyEffects with its plugins crashed at start: `auto_binpatch_files` (v1.1.3) had rewritten liblilv's default path to `././/lib/lv2`, and lilv aborted with "attempt to map invalid URI". `lv2` joins vdpau/dri/va/vulkan/gbm. Checked: liblilv keeps its `/usr/lib/lv2` strings, EasyEffects runs with PipeWire, window "Easy Effects", no "Could not find the plugin".
+* **`--draft` LV2 plugins (`drafter.draft_recipe_from_index`):** with `liblilv-0*` among the dependencies, the Recommends providing `lv2-plugin` (first match of each group) are added with a note. EasyEffects 7.2.3 gets `lsp-plugins-lv2`, `mda-lv2`, `zam-plugins`.
+* **libGLU bundled (`data/excludedeblist`, `lists._DEFAULT_GRAPHICS_DEBS`):** `libglu1-mesa` left the `[graphics]` section; `libGLU.so.1` was never in `excludelist`, so hosts without the package lacked it (Octave's CLI: "error while loading shared libraries: libGLU.so.1").
+* **Versioned private lib dirs (`apprun.detect_private_lib_dirs`, `_holds_private_so`):** a subdir starting with a digit under a private dir counts when it holds `lib*.so*` (Octave: `usr/lib/<triplet>/octave/9.4.0`). Octave found these through its RUNPATH; unpatched it needs them on the library path.
+* **Recipes:** `trixy_on_trixy/Octave.yml` (no `binpatch_files:`, `env: OCTAVE_HOME: "$HERE/usr"` because `usr/bin/octave` builds `/usr` + `libexec/...`, `startup_wm_class: octave-gui`; checked: GUI welcome window matching `org.octave.Octave.desktop`, CLI `pwd` stays the caller's dir, `inv(magic(3))(1)` 0.1472, `save`; `help` needs the host's full Perl for the bundled `makeinfo`) and `trixy_on_trixy/Catfish.yml` (plain draft plus a `sed` of `__catfish_data_directory__` in `catfish_lib/defs.py`, which the code joins to the module dir; checked: window "Catfish" matching `org.xfce.Catfish.desktop`).
+* **Left for later:** Python modules with hardcoded data dirs are not detected by `--draft`; Octave's launcher prefix needs a recipe `env:`.
+* **Docs & Tests:** `README.md`, `manual.md` (LV2 env, draft LV2, recipe patterns M and N, test list), `CHANGELOG.md`, this file (also the trixie recipe count, which v1.1.4 left at 40). Added 8 tests (449 total) in `tests/test_v115.py`; recipe counts 96.

@@ -1,0 +1,34 @@
+# GNU Octave 9.4 (Qt6 GUI and CLI) from Debian trixie, native on trixie.
+# The plain `pydeb2ai --draft octave` (v1.1.5) plus OCTAVE_HOME and the window class the
+# smoke test saw, and WITHOUT the draft's binpatch_files: those make AppRun cd into usr/,
+# so Octave's working dir (and `save`) landed inside the AppImage. Unpatched, Octave finds
+# liboctinterp/liboctgui through the private lib dir v1.1.5 detects (octave/9.4.0).
+# Since v1.1.5 libGLU (libglu1-mesa) is bundled: octave-cli needs it, and it was left to
+# the host before. `help` runs the bundled makeinfo, a Perl script that needs the host's
+# full perl (Encode); the rest works with perl-base.
+app: octave
+prune_docs: true
+startup_wm_class: octave-gui
+# usr/bin/octave starts the GUI as "/usr" + "libexec/octave/...": Octave reads its
+# install prefix from OCTAVE_HOME instead (without it: "failed to exec '/usr/libexec/...octave-gui'").
+env:
+  OCTAVE_HOME: "$HERE/usr"
+# Relocate hardcoded /usr paths in the app's own binaries/modules
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - octave
+    - qt6-svg-plugins
+    - qt6-image-formats-plugins
+    - octave-doc
+    # Recommended by octave but not added; uncomment the ones you want:
+    # - gnuplot-qt
+    # - libopenblas0
+    # - pstoedit
+    # - epstool
+    # - default-jre-headless

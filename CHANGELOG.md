@@ -3,6 +3,31 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.5 (2026-12-24)
+
+Lessons from the next apps on the Anylinux-AppImages list (EasyEffects, GNU
+Octave, Catfish, Kid3), tried trixie on trixie from plain drafts.
+
+### Fixed
+* EasyEffects opened with no effects: they are all LV2 plugins, which it only
+  recommends. `--draft` now adds the recommended LV2 plugin packages of an app
+  that uses lilv, and AppRun sets `LV2_PATH` to the bundled `usr/lib/lv2`.
+* With the plugins bundled, EasyEffects crashed at start ("attempt to map
+  invalid URI"): the automatic relocation of v1.1.3 had rewritten lilv's
+  plugin path. LV2 dirs are now never relocated automatically, like driver dirs.
+* GNU Octave's command line failed on hosts without `libGLU.so.1`: the package
+  `libglu1-mesa` was left to the host, although GLU is a utility library on top
+  of libGL, not a driver. It is now bundled.
+* Libraries in a versioned private dir (Octave's
+  `usr/lib/<triplet>/octave/9.4.0`) are now on the AppImage's library path, so
+  Octave needs no relocation (which also made AppRun change into `usr/` and
+  `save` write inside the AppImage).
+
+### Added
+* GNU Octave 9.4 and Catfish 4.20 recipes (`verified_yml/trixy_on_trixy/`,
+  96 verified recipes). Octave sets `OCTAVE_HOME`; Catfish fixes the data path
+  in its Python module with one `script:` line.
+
 ## 1.1.4 (2026-12-24)
 
 Lessons from four apps on the Anylinux-AppImages list (Emacs, Wine, ImageMagick,

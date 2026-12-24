@@ -1087,6 +1087,23 @@ def draft_recipe_from_index(
             f"Recommends built from the app's source package '{app_src}' added: " + ", ".join(same_source) + "."
         )
 
+    # LV2 hosts (v1.1.5): an app that loads LV2 plugins through lilv often only recommends
+    # the plugin packages, and they are its features: every EasyEffects effect is one of
+    # lsp-plugins-lv2, mda-lv2, zam-plugins. Recommends that provide `lv2-plugin` are added
+    # (AppRun points LV2_PATH at the bundled usr/lib/lv2).
+    lv2_plugins: List[str] = []
+    if any(d.startswith("liblilv-0") for d in deps):
+        for group in entry.recommends:
+            for alt in group:
+                alt_entry, _ = index.select_best(alt)
+                if alt_entry is not None and alt_entry.name == alt and "lv2-plugin" in alt_entry.provides:
+                    if alt not in packages and alt not in same_source and alt not in lv2_plugins:
+                        lv2_plugins.append(alt)
+                    break
+    if lv2_plugins:
+        packages.extend(lv2_plugins)
+        notes.append("LV2 plugins recommended by the app added: " + ", ".join(lv2_plugins) + ".")
+
     # Python modules the app recommends are what its Python scripts import (Inkscape's
     # extensions need python3-lxml, -numpy, -scour, ...). The bundled Python cannot use
     # the host's modules, so add them.

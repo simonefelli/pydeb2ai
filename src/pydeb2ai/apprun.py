@@ -119,7 +119,8 @@ def detect_private_lib_dirs(appdir: Path) -> List[str]:
 
     Returns sorted AppDir-relative POSIX paths (e.g. `usr/lib/x86_64-linux-gnu/pulseaudio`,
     `usr/lib/x86_64-linux-gnu/font-manager`) for immediate subdirectories of standard
-    library bases that directly contain `lib*.so*` files, excluding known plugin dirs.
+    library bases that directly contain `lib*.so*` files, excluding known plugin dirs,
+    and (v1.1.5) their versioned subdirectories that do (`usr/lib/<triplet>/octave/9.4.0`).
     """
     found: List[str] = []
     seen = set()
@@ -141,18 +142,33 @@ def detect_private_lib_dirs(appdir: Path) -> List[str]:
                 continue
             # A directory counts only when it directly holds a lib*.so* file; data-only dirs
             # named after the package are skipped.
-            has_so = False
-            try:
-                for entry in child.iterdir():
-                    if _PRIVATE_SO_RE.match(entry.name) and (entry.is_file() or entry.is_symlink()):
-                        has_so = True
-                        break
-            except OSError:
-                continue
-            if has_so and rel not in seen:
+            if _holds_private_so(child) and rel not in seen:
                 seen.add(rel)
                 found.append(rel)
+            # A versioned subdir (v1.1.5): GNU Octave keeps liboctinterp and liboctgui in
+            # usr/lib/<triplet>/octave/9.4.0 and finds them by its RUNPATH, which names /usr.
+            try:
+                subdirs = sorted(c for c in child.iterdir()
+                                 if c.is_dir() and not c.is_symlink() and c.name[:1].isdigit())
+            except OSError:
+                continue
+            for sub in subdirs:
+                sub_rel = f"{rel}/{sub.name}"
+                if _holds_private_so(sub) and sub_rel not in seen:
+                    seen.add(sub_rel)
+                    found.append(sub_rel)
     return found
+
+
+def _holds_private_so(directory: Path) -> bool:
+    """True when `directory` directly holds a `lib*.so*` file or link."""
+    try:
+        for entry in directory.iterdir():
+            if _PRIVATE_SO_RE.match(entry.name) and (entry.is_file() or entry.is_symlink()):
+                return True
+    except OSError:
+        return False
+    return False
 
 
 def _format_extra_lib_suffix(extra_lib_dirs: Optional[Sequence[str]], var_ref: str = "$HERE") -> str:
