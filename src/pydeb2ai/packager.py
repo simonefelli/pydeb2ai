@@ -71,7 +71,9 @@ def extract_version_from_deb_name(deb_name: str) -> str:
     ver = ver.split("~", 1)[0]
     ver = ver.split("-", 1)[0]
     ver = re.sub(r"^[0-9]+%3a", "", ver)
-    ver = ver.replace(".dfsg", "").replace("+dfsg", "")
+    # A repack marker can carry a number (gnuplot 6.0.2+dfsg1, Shotcut 26.1.30+ds): before
+    # v1.1.2 only the letters went, so gnuplot became "6.0.21".
+    ver = re.sub(r"[.+](?:dfsg|ds|repack)[0-9]*(?![A-Za-z])", "", ver)
     return ver
 
 

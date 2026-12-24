@@ -366,6 +366,8 @@ class DebInspection:
 
     hardcoded_usr_paths: List[str] = field(default_factory=list)
     desktop_icons: List[str] = field(default_factory=list)
+    # The packages' usr/share/applications/*.desktop files (none: a command-line program, v1.1.2).
+    desktop_files: List[str] = field(default_factory=list)
     # ELF helper programs under usr/libexec/ that the app starts as separate processes.
     libexec_helpers: List[str] = field(default_factory=list)
     # Library sonames named in the app's ELF files (dlopen() candidates), e.g.
@@ -394,7 +396,8 @@ class DebInspection:
 
     def merge(self, other: "DebInspection") -> None:
         """Add another package's findings (the app's sibling packages) to this one."""
-        for name in ("hardcoded_usr_paths", "desktop_icons", "libexec_helpers", "other_helpers", "self_exe_files"):
+        for name in ("hardcoded_usr_paths", "desktop_icons", "desktop_files", "libexec_helpers", "other_helpers",
+                     "self_exe_files"):
             mine = getattr(self, name)
             mine.extend(x for x in getattr(other, name) if x not in mine)
         self.sonames = sorted(set(self.sonames) | set(other.sonames))
@@ -423,6 +426,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
     matched_paths: List[str] = []
     usr_strings: Dict[str, List[str]] = {}
     desktop_icons: List[str] = []
+    desktop_files: List[str] = []
     found: Set[str] = set()
     self_exe_files: List[str] = []
     sibling_programs: Dict[str, str] = {}
@@ -495,6 +499,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         for desk in sorted(apps_dir.rglob("*.desktop")):
             if not desk.is_file():
                 continue
+            desktop_files.append(desk.relative_to(root_dir).as_posix())
             for line in desk.read_text(encoding="utf-8", errors="replace").splitlines():
                 if line.startswith("Icon="):
                     icon = line.split("=", 1)[1].strip()
@@ -530,6 +535,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
     return DebInspection(
         hardcoded_usr_paths=matched_paths,
         desktop_icons=desktop_icons,
+        desktop_files=desktop_files,
         libexec_helpers=libexec_helpers,
         sonames=sorted(found),
         other_helpers=other_helpers,
@@ -1039,6 +1045,12 @@ def draft_recipe_from_index(
         f"# Mode     : {mode_label}",
         f"# Toolkits : {', '.join(detected) if detected else 'CLI / generic'}",
     ]
+    # v1.1.2 (gnuplot): no .desktop file means a command-line program; the build writes a
+    # terminal launcher and a placeholder icon for it.
+    no_desktop = bool(inspection and not inspection.desktop_files)
+    if no_desktop:
+        notes.append("No .desktop file in the app's packages (a command-line program): the build "
+                     "writes one with Terminal=true and a placeholder icon.")
     for note in notes:
         lines.append(f"# Note     : {note}")
         log.info("Draft: %s", note)
@@ -1068,6 +1080,14 @@ def draft_recipe_from_index(
         lines.append("loader_in_bin: true")
         log.info("Draft: loader_in_bin (own executable looked up by %s)", ", ".join(inspection.self_exe_files))
     if needs_binpatch:
+        if no_desktop:
+            # binpatch makes AppRun cd into usr/, so a file name typed at the program's own
+            # prompt (gnuplot's `load "x.gp"`, `set output "x.png"`) is looked up there.
+            lines.append("# binpatch makes AppRun cd into usr/: file names typed inside the program are then")
+            lines.append("# relative to usr/. If the program has environment variables for its data dirs,")
+            lines.append("# set them in env: and drop binpatch.")
+            log.info("Draft: binpatch on a command-line program; relative file names typed inside it "
+                     "resolve from usr/ (prefer its own data-dir variables in env:)")
         lines.append("binpatch: true")
     # Drop docs/man/info/lintian/bug trees (switch off if the app reads its help from usr/share/doc).
     lines.append("prune_docs: true")

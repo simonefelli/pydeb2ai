@@ -3,6 +3,29 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.2 (2026-12-24)
+
+### Fixed
+* Command-line programs without a `.desktop` file (gnuplot) no longer stop
+  the build with "No .desktop file found in AppDir": the build writes a
+  launcher with `Terminal=true` and a generic placeholder icon.
+* Commands that Debian makes with `update-alternatives` are now in the
+  AppImage: gnuplot's `usr/bin/gnuplot` (a link to `gnuplot-qt`) and its
+  help file link were missing, because package scripts never run in an
+  AppDir. The build now reads them from the packages.
+* A `.desktop` file whose icon is missing gets the placeholder icon (with a
+  warning) instead of stopping in `appimagetool`.
+* Version numbers with a numbered repack marker: gnuplot `6.0.2+dfsg1` was
+  named `6.0.21`, now `6.0.2` (Shotcut's `26.1.30+ds` is now `26.1.30`).
+
+### Added
+* `verified_yml/trixy_on_trixy/Gnuplot.yml` (84 verified recipes), with
+  the Qt, wxWidgets and X11 plot windows working. It uses gnuplot's own
+  path variables instead of `binpatch`, so file names typed at the gnuplot
+  prompt stay relative to your own directory.
+* `--draft` notes when a package has no `.desktop` file, and warns that
+  `binpatch` makes such a program work in the AppImage's `usr/`.
+
 ## 1.1.1 (2026-12-23)
 
 ### Fixed
