@@ -753,7 +753,7 @@ def run_build(args: argparse.Namespace) -> int:
         # for every program that would otherwise start on the host's glibc.
         # A command-line program without a .desktop file gets a terminal launcher (v1.1.2).
         write_fallback_desktop(appdir, recipe.app, recipe.lowerapp)
-        desktop = normalize_and_validate_desktop(appdir)
+        desktop = normalize_and_validate_desktop(appdir, recipe.lowerapp)
         # Window and icon matching (v1.0.63): the recipe's StartupWMClass, which the smoke
         # test suggests when the app's windows do not match the .desktop file.
         if recipe.startup_wm_class:

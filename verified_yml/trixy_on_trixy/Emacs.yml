@@ -1,0 +1,39 @@
+# GNU Emacs 30 (GTK3) from Debian trixie, native on trixie.
+# Starts from `pydeb2ai --draft emacs-gtk` (v1.1.4) with these changes:
+# * no binpatch_files: Emacs adds the subdirectories of its Lisp dirs only when the
+#   dir names are absolute, so the relocated `././/share/emacs/...` paths left most
+#   packages unloadable ("Cannot open load file: ... message"). The env: paths below
+#   point Emacs at the bundled Lisp, data and helper dirs instead.
+# * Emacs finds its dump file next to its executable: usr/bin/emacs-gtk.pdmp links to
+#   the fingerprinted .pdmp in usr/libexec.
+# * site-start.el turns off native compilation of packages that have no .eln file
+#   when the host lacks the C toolchain files libgccjit links against (crti.o from
+#   libc6-dev, crtbeginS.o from libgcc-14-dev); such packages load byte-compiled.
+app: emacs-gtk
+prune_docs: true
+startup_wm_class: Emacs
+env:
+  EMACSLOADPATH: "$HERE/usr/share/emacs/30.1/site-lisp:$HERE/usr/share/emacs/site-lisp:$HERE/usr/share/emacs/30.1/lisp"
+  EMACSDATA: "$HERE/usr/share/emacs/30.1/etc"
+  EMACSDOC: "$HERE/usr/share/emacs/30.1/etc"
+  EMACSPATH: "$HERE/usr/libexec/emacs/30.1/x86_64-linux-gnu"
+script:
+  - ln -s "$(cd usr/bin && ls ../libexec/emacs/30.1/x86_64-linux-gnu/emacs-*.pdmp)" usr/bin/emacs-gtk.pdmp
+  - |
+    cat > usr/share/emacs/site-lisp/site-start.el <<'EOD'
+    ;; pydeb2ai: compile packages natively only when the host has the toolchain files.
+    (unless (and (file-exists-p "/usr/lib/x86_64-linux-gnu/crti.o")
+                 (file-exists-p "/usr/lib/gcc/x86_64-linux-gnu/14/crtbeginS.o"))
+      (setq native-comp-jit-compilation nil))
+    EOD
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - emacs-gtk
+    - librsvg2-common

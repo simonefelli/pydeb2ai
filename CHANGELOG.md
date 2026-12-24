@@ -3,6 +3,33 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.4 (2026-12-24)
+
+Lessons from four apps on the Anylinux-AppImages list (Emacs, Wine, ImageMagick,
+Ptyxis), tried trixie on trixie from plain drafts.
+
+### Fixed
+* ImageMagick could read no image format at all ("no decode delegate for this
+  image format"): the build deleted every `*.la` file, and ImageMagick loads its
+  format modules through them. `.la` files outside the library dirs are now
+  kept, and set up so the bundled module is opened, not the host's.
+* When the app's packages have several `.desktop` files and none is at the
+  AppDir root, the one named after the app is used (`emacs.desktop` for
+  `emacs-gtk`). Before, the first by name won, and the Emacs AppImage opened the
+  mail composer. Entries hidden from menus (`NoDisplay=true`) come last.
+* A `.desktop` file without `Categories=` (Wine's) no longer stops the build:
+  the build adds `Categories=Utility;` and says so with a WARNING.
+* `--draft` now relocates programs that build a helper's path from a bare
+  `/usr/libexec` (Ptyxis stopped at start with "Failed to spawn ptyxis-agent"),
+  or that name `/usr/libexec/<helper>` for a helper the package ships, and the
+  app's helper scripts under `usr/lib` (Wine's `wineserver`).
+
+### Added
+* Emacs 30.1 recipe (`verified_yml/trixy_on_trixy/Emacs.yml`, 94 verified
+  recipes): Emacs' own path variables instead of relocation, so all its
+  packages load; native compilation is turned off on hosts without the C
+  toolchain files it needs.
+
 ## 1.1.3 (2026-12-24)
 
 ### Fixed
