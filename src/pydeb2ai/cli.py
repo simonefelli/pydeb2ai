@@ -50,6 +50,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import __app_name__, __version__
 from .appdir import (
+    apply_debian_alternatives,
+    write_fallback_desktop,
     apply_binpatch,
     apply_binpatch_files,
     build_union_preload,
@@ -636,10 +638,12 @@ def run_build(args: argparse.Namespace) -> int:
         if active_debs:
             # Extract strictly the deduplicated active set resolved for this build.
             log.info("Extracting %d active .deb package(s) into %s...", len(active_debs), appdir.name)
+            extracted_debs = []
             for deb_name in dict.fromkeys(active_debs):
                 deb_path = work_dir / deb_name
                 if deb_path.is_file():
                     extract_deb(deb_path, appdir)
+                    extracted_debs.append(deb_path)
         else:
             # No APT step (no dist:): extract whatever the recipe put in work_dir, as
             # pkg2appimage did.
@@ -647,6 +651,9 @@ def run_build(args: argparse.Namespace) -> int:
             log.info("Extracting %d local .deb package(s) into %s...", len(all_debs), appdir.name)
             for deb_path in all_debs:
                 extract_deb(deb_path, appdir)
+            extracted_debs = all_debs
+        # The links the packages' `update-alternatives` calls make (gnuplot -> gnuplot-qt, v1.1.2).
+        apply_debian_alternatives(appdir, extracted_debs)
         extract_sec = time.monotonic() - t_extract_start
 
         # --- Phase 3: AppDir assembly, recipe script, shims & library pruning ---
@@ -727,6 +734,8 @@ def run_build(args: argparse.Namespace) -> int:
 
         # From here on the AppDir layout is final: build caches, then install the ld-linux shims
         # for every program that would otherwise start on the host's glibc.
+        # A command-line program without a .desktop file gets a terminal launcher (v1.1.2).
+        write_fallback_desktop(appdir, recipe.app, recipe.lowerapp)
         desktop = normalize_and_validate_desktop(appdir)
         # Window and icon matching (v1.0.63): the recipe's StartupWMClass, which the smoke
         # test suggests when the app's windows do not match the .desktop file.

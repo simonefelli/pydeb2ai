@@ -9,10 +9,13 @@ import logging
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
+import struct
 import subprocess
 import tempfile
+import zlib
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .apprun import LOADER_BIN_DIR, bundled_lib_path, detect_private_lib_dirs, render_ld_shim, sh_find_loader
@@ -124,6 +127,238 @@ def extract_deb(deb_path: Path, target_dir: Path) -> None:
         if p_ar.stdout:
             p_ar.stdout.close()
         p_ar.wait()
+
+
+# --- Debian alternatives (v1.1.2) ---------------------------------------------------------
+# Some packages never ship the command users type: gnuplot-qt has usr/bin/gnuplot-qt, and
+# its postinst runs `update-alternatives --install /usr/bin/gnuplot gnuplot
+# /usr/bin/gnuplot-qt 100 --slave /usr/share/gnuplot/gnuplot.gih gnuplot.gih ...`.
+# Maintainer scripts never run in an AppDir, so the links are made from their text.
+
+
+def read_deb_control_member(deb_path: Path, name: str) -> str:
+    """Return the text of control member `name` (`postinst`) of a .deb, or "" if absent.
+
+    `dpkg-deb --info DEB NAME` first; without dpkg-deb, `ar` + `tar` as in `extract_deb`.
+    """
+    if shutil.which("dpkg-deb"):
+        res = subprocess.run(["dpkg-deb", "--info", str(deb_path), name], capture_output=True, check=False)
+        return res.stdout.decode("utf-8", "replace") if res.returncode == 0 else ""
+    try:
+        ar_list = subprocess.run(["ar", "t", str(deb_path)], capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+    member = next((m.strip() for m in ar_list.stdout.splitlines()
+                   if re.match(r"^control\.tar(?:\.(?:zst|xz|gz))?$", m.strip())), "")
+    if not member:
+        return ""
+    flag = {"control.tar.zst": ["--zstd"], "control.tar.xz": ["-J"], "control.tar.gz": ["-z"]}.get(member, [])
+    p_ar = subprocess.Popen(["ar", "p", str(deb_path), member], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        res = subprocess.run(["tar", *flag, "-xOf", "-", f"./{name}"], stdin=p_ar.stdout,
+                             capture_output=True, check=False)
+    finally:
+        if p_ar.stdout:
+            p_ar.stdout.close()
+        p_ar.wait()
+    return res.stdout.decode("utf-8", "replace") if res.returncode == 0 else ""
+
+
+def _literal_path(value: str) -> bool:
+    """True for an absolute path with no shell expansion left in it."""
+    return value.startswith("/") and not any(c in value for c in "$`*?")
+
+
+def parse_alternatives(script: str) -> List[Tuple[str, str, int, List[Tuple[str, str]]]]:
+    """Find `update-alternatives --install LINK NAME PATH PRIO [--slave LINK NAME PATH]...`.
+
+    Returns (link, path, priority, [(slave link, slave path), ...]) for each call whose
+    paths are literal; calls that build a path from a shell variable are skipped.
+    """
+    text = script.replace("\\\n", " ")
+    found: List[Tuple[str, str, int, List[Tuple[str, str]]]] = []
+    for line in text.splitlines():
+        if "update-alternatives" not in line or "--install" not in line:
+            continue
+        try:
+            lex = shlex.shlex(line, posix=True, punctuation_chars=";&|")
+            lex.whitespace_split = True
+            lex.commenters = "#"
+            tokens = list(lex)
+        except ValueError:
+            continue
+        for i, tok in enumerate(tokens):
+            if tok != "--install" or not any(t.endswith("update-alternatives") for t in tokens[:i]):
+                continue
+            args = tokens[i + 1:i + 5]
+            if len(args) < 4:
+                continue
+            link, _name, path, prio = args
+            slaves: List[Tuple[str, str]] = []
+            k = i + 5
+            while k < len(tokens) and tokens[k] == "--slave" and k + 3 < len(tokens):
+                slaves.append((tokens[k + 1], tokens[k + 3]))
+                k += 4
+            if not (prio.lstrip("-").isdigit() and _literal_path(link) and _literal_path(path)):
+                continue
+            slaves = [(sl, sp) for sl, sp in slaves if _literal_path(sl) and _literal_path(sp)]
+            found.append((link, path, int(prio), slaves))
+    return found
+
+
+def _exists_in_appdir(appdir: Path, abs_path: str) -> bool:
+    """True when `abs_path` (a host-style /usr/... path) is a file or link in the AppDir."""
+    p = appdir / abs_path.lstrip("/")
+    return p.exists() or p.is_symlink()
+
+
+def _make_relative_link(appdir: Path, link: str, target: str) -> bool:
+    """Link AppDir `link` to AppDir `target` (relative); False when `link` already exists."""
+    link_p = appdir / link.lstrip("/")
+    if link_p.exists() or link_p.is_symlink():
+        return False
+    link_p.parent.mkdir(parents=True, exist_ok=True)
+    rel = os.path.relpath(appdir / target.lstrip("/"), link_p.parent)
+    os.symlink(rel, link_p)
+    return True
+
+
+def apply_debian_alternatives(appdir: Path, debs: Sequence[Path]) -> List[str]:
+    """Create the links that the bundled packages' `update-alternatives` calls would make.
+
+    For each link, the highest-priority choice whose program is in the AppDir wins (as
+    in dpkg's automatic mode), with its `--slave` links. A link that already exists in
+    the AppDir is never replaced. Returns "link -> target" strings (AppDir-relative).
+    """
+    choices: Dict[str, Tuple[int, str, List[Tuple[str, str]]]] = {}
+    for deb in debs:
+        script = read_deb_control_member(deb, "postinst")
+        if "update-alternatives" not in script:
+            continue
+        for link, path, prio, slaves in parse_alternatives(script):
+            if not _exists_in_appdir(appdir, path):
+                continue
+            best = choices.get(link)
+            if best is None or prio > best[0]:
+                choices[link] = (prio, path, slaves)
+    made: List[str] = []
+    for link in sorted(choices):
+        _prio, path, slaves = choices[link]
+        pairs = [(link, path)] + [(sl, sp) for sl, sp in slaves if _exists_in_appdir(appdir, sp)]
+        for lk, tg in pairs:
+            if _make_relative_link(appdir, lk, tg):
+                made.append(f"{lk.lstrip('/')} -> {tg.lstrip('/')}")
+    if made:
+        log.info("Debian alternatives (from the packages' postinst): %s", ", ".join(made))
+    return made
+
+
+# --- Packages without a .desktop file (v1.1.2) --------------------------------------------
+# Command-line programs (gnuplot) ship no .desktop file and no icon, but appimagetool needs
+# both. The build writes a terminal launcher and a placeholder icon instead of stopping
+# with "No .desktop file found in AppDir".
+
+
+def _placeholder_icon_png(size: int = 256) -> bytes:
+    """A generic program icon: a dark rounded square with a green `>_` prompt (RGBA PNG)."""
+    radius = size // 8
+    bg = (46, 52, 54, 255)
+    fg = (138, 226, 52, 255)
+    unit = size // 16
+    rows: List[bytes] = []
+    for y in range(size):
+        row = bytearray()
+        for x in range(size):
+            # Rounded corners: outside the corner circles is transparent.
+            cx = radius if x < radius else (size - 1 - radius if x > size - 1 - radius else x)
+            cy = radius if y < radius else (size - 1 - radius if y > size - 1 - radius else y)
+            if (x - cx) ** 2 + (y - cy) ** 2 > radius * radius:
+                row += b"\0\0\0\0"
+                continue
+            px = bg
+            # `>`: two thick diagonal strokes meeting at the middle-left of the square.
+            u, v = x / unit, y / unit
+            if 3 <= u <= 8 and 4 <= v <= 12 and abs((u - 3) - (4 - abs(v - 8))) <= 0.9:
+                px = fg
+            # `_`: a bar to the right of it.
+            if 9 <= u <= 13 and 11 <= v <= 12:
+                px = fg
+            row += bytes(px)
+        rows.append(b"\0" + bytes(row))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        """One PNG chunk: length, type, data, CRC32 of type + data."""
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b""))
+
+
+def write_placeholder_icon(path: Path) -> None:
+    """Write the generic program icon (256 px PNG) to `path`."""
+    path.write_bytes(_placeholder_icon_png())
+
+
+def _icon_in_appdir(appdir: Path, name: str) -> bool:
+    """True when an icon file `<name>.png/.svg/.xpm` is at the root or in usr/share/{icons,pixmaps}."""
+    names = {f"{name}{ext}".lower() for ext in (".png", ".svg", ".xpm")}
+    if any((appdir / n).is_file() for n in names):
+        return True
+    for root in (appdir / "usr/share/icons", appdir / "usr/share/pixmaps"):
+        if root.is_dir() and any(p.name.lower() in names for p in root.rglob("*") if p.is_file()):
+            return True
+    return False
+
+
+def _fallback_program(appdir: Path, app: str, lowerapp: str) -> Optional[str]:
+    """The usr/bin program a generated launcher starts: `<app>`, or the shortest `<app>*`."""
+    bin_dir = appdir / "usr/bin"
+    if not bin_dir.is_dir():
+        return None
+    progs = sorted(p.name for p in bin_dir.iterdir()
+                   if (p.is_file() or p.is_symlink()) and os.access(p, os.X_OK))
+    for want in (app, lowerapp):
+        if want in progs:
+            return want
+    prefixed = sorted((n for n in progs if n.lower().startswith(lowerapp)), key=lambda n: (len(n), n))
+    return prefixed[0] if prefixed else None
+
+
+def write_fallback_desktop(appdir: Path, app: str, lowerapp: str) -> Optional[Path]:
+    """Write `<lowerapp>.desktop` (Terminal=true) when the AppDir has no .desktop file at all.
+
+    Returns the new file, or None when a .desktop file exists. Raises RuntimeError when
+    there is no usr/bin program named after the app either. Also writes a placeholder
+    `<lowerapp>.png` when the AppDir has no icon of that name.
+    """
+    if any(p.is_file() for p in appdir.rglob("*.desktop")):
+        return None
+    prog = _fallback_program(appdir, app, lowerapp)
+    if not prog:
+        raise RuntimeError(
+            f"No .desktop file found in AppDir, and no usr/bin/{lowerapp}* program to write one for; "
+            "put a .desktop file at the AppDir root in script:")
+    desktop = appdir / f"{lowerapp}.desktop"
+    desktop.write_text(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        f"Name={app}\n"
+        f"Comment={app} (command-line program; launcher written by pydeb2ai)\n"
+        f"Exec={prog}\n"
+        f"Icon={lowerapp}\n"
+        "Terminal=true\n"
+        "Categories=Utility;\n",
+        encoding="utf-8",
+    )
+    log.info("No .desktop file in the bundled packages (a command-line program): wrote %s for "
+             "usr/bin/%s with Terminal=true; put your own at the AppDir root in script: for a GUI app",
+             desktop.name, prog)
+    if not _icon_in_appdir(appdir, lowerapp):
+        write_placeholder_icon(appdir / f"{lowerapp}.png")
+        log.info("No icon named %s in the bundled packages: wrote a generic placeholder %s.png",
+                 lowerapp, lowerapp)
+    return desktop
 
 
 def copy_hicolor_icons(appdir: Path, lowerapp: str) -> None:
@@ -826,9 +1061,12 @@ def ensure_diricon(appdir: Path, desktop: Path) -> None:
             log.info("Selected .DirIcon XPM: %s -> %s.xpm", xpms[0].relative_to(appdir), icon_name)
             return
 
-    log.warning("No icon named %s (.png, .svg or .xpm) in the AppDir: appimagetool stops unless "
-                "post_script: puts one at the AppDir root; add the package that ships it or copy "
-                "one there in script:", icon_name)
+    # v1.1.2: a generic placeholder instead of letting appimagetool stop; still a WARNING,
+    # because the app's real icon is missing.
+    write_placeholder_icon(appdir / f"{icon_name}.png")
+    log.warning("No icon named %s (.png, .svg or .xpm) in the AppDir: wrote a generic placeholder "
+                "%s.png; add the package that ships the real one, or copy it to the AppDir root in "
+                "script: or post_script:", icon_name, icon_name)
 
 
 def compile_schemas_and_mime(appdir: Path) -> None:

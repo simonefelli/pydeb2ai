@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.1.1`  
+**Version:** `1.1.2`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -43,7 +43,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.1.1.zip -d pydeb2ai
+unzip pydeb2ai-v1.1.2.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -116,7 +116,7 @@ The exit code is 1 when any build failed. With several recipes `-o` must be a di
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.1.1` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.1.2` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -271,7 +271,8 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
    * Applies optional `binpatch` / `union`.
    * **Host check, libraries (v1.0.48):** decides which `data/excludelist` libraries to keep: those from packages the host check bundled, and those whose host copy is missing or lacks symbols or symbol versions bundled files use.
    * Strips blacklisted system libraries (`data/excludelist`), honoring `bundle_libc`, `include_libs` and the host check, and removes `usr/include`, `usr/lib/cmake`, `usr/lib/pkgconfig`, and `*.la`.
-10. **Icon Finalization & `post_script:`:** Strips icon extensions in `.desktop`, ensures `.DirIcon` PNG (highest-res PNG or 256×256 SVG conversion; since v1.1.1 an XPM-only icon such as Links2's `usr/share/pixmaps/links2.xpm` is converted to PNG with `convert`, or copied as `<Icon>.xpm`, and a WARNING names an icon that is not in the AppDir at all), runs `post_script:`, and normalizes permissions (`chmod -R a+rX`). It also clears setuid/setgid bits: AppImages are mounted `nosuid`, so the bits never apply, and appimagetool warns about each such file (e.g. PAM's `usr/sbin/unix_chkpwd`, pulled in through polkit).
+9b. **Command-line programs without a `.desktop` file (v1.1.2):** when no `.desktop` file exists anywhere in the AppDir after `script:` (gnuplot), the build writes `<app>.desktop` with `Exec=` the `usr/bin` program named after the app (else the shortest `usr/bin/<app>*`), `Terminal=true` and `Categories=Utility;`, plus a generic placeholder icon (a `>_` prompt) when no icon of that name is bundled. Both are INFO lines. A GUI app that lacks a `.desktop` file should put its own at the AppDir root in `script:`. Earlier, right after extraction, the links that the packages' `update-alternatives --install` calls would make (`usr/bin/gnuplot -> gnuplot-qt` and its `--slave` links) are created from their `postinst` text: the highest priority whose program is bundled wins, and an existing file is never replaced (INFO `Debian alternatives ...`).
+10. **Icon Finalization & `post_script:`:** Strips icon extensions in `.desktop`, ensures `.DirIcon` PNG (highest-res PNG or 256×256 SVG conversion; since v1.1.1 an XPM-only icon such as Links2's `usr/share/pixmaps/links2.xpm` is converted to PNG with `convert`, or copied as `<Icon>.xpm`, and an icon that is not in the AppDir at all is a WARNING; since v1.1.2 the build then writes a generic placeholder `<Icon>.png` instead of letting appimagetool stop), runs `post_script:`, and normalizes permissions (`chmod -R a+rX`). It also clears setuid/setgid bits: AppImages are mounted `nosuid`, so the bits never apply, and appimagetool warns about each such file (e.g. PAM's `usr/sbin/unix_chkpwd`, pulled in through polkit).
 11. **Type 2 Packaging:** Scans ELF binaries for highest `GLIBC_2.x` symbol, invokes cached `appimagetool`, and moves the final `.AppImage` (and any `.zsync`) to the resolved output target.
 12. **Smoke Test (v1.0.55):** starts the AppDir's `AppRun` under `Xvfb` for 10 seconds and logs what went wrong (see [Smoke Test After Each Build](#smoke-test-after-each-build-v1055)). It runs after packaging, so nothing the app writes can end up in the AppImage, and it never fails the build.
 
@@ -322,7 +323,7 @@ Once your host itself is upgraded to **stable Debian Forky**, the host already p
 3. Run `./pydeb2ai --dry-run YourRecipe.yml` to verify zero unresolved packages, then rebuild and test launch.
 4. Keep `bundle_libc: true` only if you still plan to copy and run that AppImage on older hosts (such as Debian Trixie or Bookworm).
 
-**Native recipe sets (v1.0.50):** `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes (no `bundle_libc`; the trixie set also has Dia since v1.0.56 and Links2 since v1.1.1), for building and running on trixie and on forky. The forky set was made from the trixie set and the earlier Forky-on-Trixie recipes with this checklist; what forky itself changed:
+**Native recipe sets (v1.0.50):** `verified_yml/trixy_on_trixy/` and `verified_yml/forky_on_forky/` hold the same 28 apps as native recipes (no `bundle_libc`; the trixie set also has Dia since v1.0.56 Links2 since v1.1.1, Gnuplot, Genius and Gnome-genius since v1.1.2), for building and running on trixie and on forky. The forky set was made from the trixie set and the earlier Forky-on-Trixie recipes with this checklist; what forky itself changed:
 * **Qt6 instead of Qt5:** forky's VLC (3.0.24-6) and QDirStat (2.0) are Qt6 builds, so their recipes point `QT_PLUGIN_PATH` at `qt6/plugins` and bundle `qt6-svg-plugins` and `qt6-image-formats-plugins` (with the Qt5 path VLC stops with "Could not find the Qt platform plugin xcb").
 * **Packages missing from forky:** HexChat is gone from Debian testing and unstable, and XSane is in unstable only. Their forky recipes add the trixie suite as a fallback source: pydeb2ai takes the highest version, so everything forky has still comes from forky.
 * **QGIS** comes from Debian forky itself (3.44); the trixie recipe keeps the qgis.org LTR repository.
@@ -763,4 +764,5 @@ All tests use Python's built-in `unittest` module and verify:
 * Host programs the app opens get the host's environment back: the AppRun save snippet in every generated mode, `host-run`, the `xdg-open` and `gio-launch-desktop` helpers run against a small AppDir, `PYDEB2AI_KEEP_ENV`, a second AppRun keeping the first saved values, the `restore_host_env:` key; pinned tool downloads with SHA256 checks of cached and downloaded files (v1.0.52, `tests/test_v1052.py`)
 * The version number agrees in `src/pydeb2ai/__init__.py`, this manual, `ai_log.md` and `CHANGELOG.md` (v1.1.0, `tests/test_v110.py`)
 * An XPM-only icon becomes `.DirIcon`, a missing icon is a WARNING, a bundled libcrypto gets `usr/lib/ssl` links to the host's `/etc/ssl`, a failing `appimagetool`/`uruntime` shows only its last 6 output lines as errors (all in the debug log) and names the cause in the `FAILED` line, and the Links2 recipe (v1.1.1, `tests/test_v111.py`, `tests/test_appdir.py`)
+* Packages without a `.desktop` file: `update-alternatives` links from `postinst` (priority, `--slave`, variables skipped, existing files kept), the terminal launcher and placeholder icon, the placeholder for a missing icon, numbered repack markers in versions (`6.0.2+dfsg1` is `6.0.2`), `--draft`'s list of `.desktop` files, and the Gnuplot, Genius and Gnome-genius recipes (v1.1.2, `tests/test_v112.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

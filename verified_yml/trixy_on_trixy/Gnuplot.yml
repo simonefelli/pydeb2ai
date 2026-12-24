@@ -1,0 +1,29 @@
+# gnuplot 6 with the Qt, wxWidgets and X11 terminals (run the AppImage in a terminal).
+# From a plain `--draft gnuplot`; v1.1.2 writes its terminal launcher and placeholder icon (the package has
+# neither) and makes usr/bin/gnuplot from the package's update-alternatives call. No binpatch: it would make
+# AppRun cd into usr/, so file names typed at the gnuplot prompt (`load "x.gp"`, `set output "x.png"`) would
+# point there. gnuplot's own variables find its helpers and data instead.
+app: gnuplot
+prune_docs: true
+
+env:
+  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt5/plugins"
+  # gnuplot_qt and gnuplot_x11, started by the qt and x11 terminals
+  GNUPLOT_DRIVER_DIR: "$HERE/usr/lib/gnuplot"
+  # `help`, PostScript prologues, the lua/tikz terminal, and load paths for the bundled .gp files
+  GNUHELP: "$HERE/usr/share/gnuplot/gnuplot.gih"
+  GNUPLOT_PS_DIR: "$HERE/usr/share/gnuplot/gnuplot/6.0/PostScript"
+  GNUPLOT_LUA_DIR: "$HERE/usr/share/gnuplot/gnuplot/6.0/lua"
+  GNUPLOT_LIB: "$HERE/usr/share/gnuplot/gnuplot/6.0"
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - gnuplot
+    - libqt5svg5
+    - librsvg2-common
