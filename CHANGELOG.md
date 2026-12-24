@@ -3,6 +3,27 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.7 (2026-12-24)
+
+Lessons from 30 trixie apps picked at random and built from plain drafts. With v1.1.6,
+24 built and 18 of the 28 that could be tested worked; with v1.1.7 all 30 build and 26
+of the 28 work (the same apps, so this figure flatters).
+
+### Fixed
+* Apps whose `.desktop` file gives `Icon=` as an absolute path, or has no `Icon=` at
+  all, no longer stop the build (6 of the 30). The icon is copied to where
+  appimagetool looks for it, or a placeholder is written.
+* A Qt5 app that gets Qt6 through one of its libraries is drafted as Qt5, and the
+  build lists both plugin folders. k4dirstat stopped with "Could not find the Qt
+  platform plugin xcb".
+* Perl apps use the bundled Perl and its modules (`PERL5LIB`), and `--draft`
+  relocates paths in the app's own Perl modules. Frozen Bubble now starts.
+* `--draft` adds the plugins of an engine the app depends on when the app only
+  recommends them (lxmusic's XMMS2 output plugin), and the build relocates bundled
+  programs that other programs start by their `/usr/bin` path (`xmms2d`). lxmusic
+  now starts.
+* vifm opens in your folder, not inside the AppImage (`VIFM_APPDIR_ROOT`).
+
 ## 1.1.6 (2026-12-24)
 
 Lessons from four more apps on the Anylinux-AppImages list (LMMS, Xiphos, Claws Mail,

@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.1.6`  
+**Version:** `1.1.7`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -43,7 +43,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.1.6.zip -d pydeb2ai
+unzip pydeb2ai-v1.1.7.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -121,7 +121,7 @@ The exit code is 1 when any build failed. With several recipes `-o` must be a di
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.1.6` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.1.7` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -308,6 +308,9 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
 * **`loader_in_bin: true` (v1.0.43):** the kernel's idea of the running program is the loader, not the app, because AppRun runs `ld-linux --library-path ... app`. An app that builds paths from its executable's directory then looks under `usr/lib/<triplet>/`. With this key the build copies the loader to `usr/bin/ld-linux-*.so.<N>` (a real copy: `/proc/self/exe` resolves symlinks), and AppRun and every shim (`python3`, `wrap_bins:`, auto-wrapped helpers, glycin `bwrap`) prefer that copy, so `/proc/self/exe` is in `usr/bin`. Without the key nothing changes. It costs about 250 KB.
 * `--draft` also scans script launchers in `usr/bin/` for hardcoded `/usr/share` / `/usr/lib` paths (including a bare `'/usr/share'` prefix, as in Foliate) and lists them in `binpatch_files:`. Since v1.1.4 it also scans the app's executable helper scripts under `usr/lib` (Wine's `usr/lib/wine/wineserver` runs `/usr/lib/wine/wineserver64`) for full paths the package itself ships, and ELF files for `/usr/libexec/<helper>` paths of helpers the package ships and for a NUL-terminated bare `/usr/libexec` when the package has a `usr/libexec` dir (Ptyxis builds `/usr/libexec` + `ptyxis-agent`; without the relocation it stopped at start with "Failed to spawn ptyxis-agent"). Patching a launcher's shebang is safe: AppRun picks the interpreter by its basename.
 * Since v1.1.6 `--draft` writes no `binpatch_files:` for apps that find their files by themselves or through their own variables, and sets those variables: Neovim (finds its runtime from its own path), LMMS (`LMMS_PLUGIN_DIR`), GNU Octave (`OCTAVE_HOME`). Relocated, AppRun changed into `usr/` and relative file names broke (`lmms -r song.mmpz -o song.wav` wrote `AppDir/usr/song.wav`).
+* Since v1.1.7 `--draft` treats an app as Qt5 when it depends on Qt5 directly and gets Qt6 only through a library (k4dirstat via polkit-qt6), and the build lists the bundled `qt5/plugins` after `qt6/plugins` in `QT_PLUGIN_PATH` when both are bundled (each Qt skips the other's plugins). Before, k4dirstat stopped with "Could not find the Qt platform plugin xcb".
+* Since v1.1.7 `--draft` adds Recommends with `-plugin` in their name that are built from the same source package as one of the app's direct dependencies: lxmusic depends on `xmms2-core` and only recommends `xmms2-plugin-alsa` (and the MP3/Vorbis decoders), and without an output plugin the XMMS2 daemon quit at once. The draft also checks the app's own Perl modules (`usr/share/perl5`, `usr/lib/<triplet>/perl5`) for full `/usr` paths the package ships and lists them in `binpatch_files:` (Frozen Bubble's `Games/FrozenBubble/Config.pm` names `/usr/share/games/frozen-bubble`). `vifm` is a self-locating app since v1.1.7 (`VIFM_APPDIR_ROOT`), so it opens in your folder, not in `AppDir/usr`.
+* Since v1.1.7 the automatic `binpatch_files` also counts a bundled program named by its full path (`/usr/bin/xmms2d` in `xmms2-launcher`) when the host lacks it.
 * Since v1.1.6 relocation keeps `/usr/bin/<prog>` and `/usr/sbin/<prog>` strings whose program the AppDir does not bundle: they are host commands. Claws Mail's default "local sendmail" command had become `././/sbin/sendmail -t -i`.
 * Since v1.1.5, when the app depends on lilv (`liblilv-0-0`), `--draft` adds the app's Recommends that provide `lv2-plugin` (every one in a `|` group, because the app loads each plugin by its URI: EasyEffects' Bass Enhancer is Calf's), with a note: EasyEffects' effects are all LV2 plugins it only recommends (`lsp-plugins-lv2`, `mda-lv2`, `zam-plugins`).
 
@@ -346,7 +349,7 @@ Once your host itself is upgraded to **stable Debian Forky**, the host already p
 * **SMPlayer:** forky's mpv 0.42 no longer accepts `--input-x11-keyboard`, which SMPlayer 25.6 passes, so the forky recipe keeps the mpv wrapper that drops it (without the bundled loader). trixie's mpv 0.40 needs none.
 * Pdfbooklet, Weasis and Zoom still take the local `.deb` files named in `debs:`.
 
-Since v1.1.6 every native AppDir gets the generated native script. Up to v1.1.5 a native recipe with no `env:`, `binpatch:`, private library directories or bundled typelibs got the upstream AppRun binary, which always changes into `AppDir/usr` before starting the program: `nvim notes.txt` opened an empty `AppDir/usr/notes.txt`, and `:w` wrote there. The script changes folder only when `chdir_usr` (or `binpatch`/`binpatch_files`) asks for it. It also sets `GI_TYPELIB_PATH` (v1.0.50: PDF Arranger stopped with "Namespace Gtk not available" under the upstream binary).
+Since v1.1.6 every native AppDir gets the generated native script. Up to v1.1.5 a native recipe with no `env:`, `binpatch:`, private library directories or bundled typelibs got the upstream AppRun binary, which always changes into `AppDir/usr` before starting the program: `nvim notes.txt` opened an empty `AppDir/usr/notes.txt`, and `:w` wrote there. The script changes folder only when `chdir_usr` (or `binpatch`/`binpatch_files`) asks for it. It also sets `GI_TYPELIB_PATH` (v1.0.50: PDF Arranger stopped with "Namespace Gtk not available" under the upstream binary). Since v1.1.7, when the AppDir bundles `usr/bin/perl`, both AppRun kinds set `PERL5LIB` to the bundled Perl module dirs (in the order of Debian's `@INC`), and the native one runs a bundled `#!/usr/bin/perl` script with the bundled perl (its `#!` switches still apply). Before, Frozen Bubble ran on the host's perl and stopped with "Can't locate Data/Dumper.pm".
 
 ### Host Check (v1.0.48)
 
@@ -421,7 +424,7 @@ While the app runs, the smoke test asks the test display twice a second which to
 
 Matching ignores case, as KDE's task manager does. Wayland compositors match the window's app id against the `.desktop` file name and also read `StartupWMClass=`; the test display is X11 only, so a Wayland-only problem is not seen. The display check is skipped, with an INFO line, if the display cannot be asked (the smoke test still runs).
 
-The build itself checks the `.desktop` file's `Icon=` after `.DirIcon` is chosen: a missing `Icon=` or an absolute path (it does not exist once the AppImage is integrated) is a WARNING; no copy in `usr/share/icons/hicolor` (integrators then fall back to `.DirIcon`) and only bitmaps smaller than 128 px with no SVG (blurry on large docks) are INFO lines starting `Desktop icon:`.
+Since v1.1.7 the build first repairs two kinds of `Icon=` that stopped it: an absolute path (`Icon=/usr/share/pixmaps/xastir/icon.png`) becomes `Icon=<app>`, with the file copied from the AppDir to the AppDir root (and into `usr/share/icons/hicolor` when its size is known); a `.desktop` file with no `Icon=` gets `Icon=<app>`. When the AppDir has no such icon the usual placeholder is written. Only the root `.desktop` file changes. Before, appimagetool failed ("(null){.png,.svg,.xpm} defined in desktop file but not found") or the build stopped writing the placeholder to the absolute path. The build itself checks the `.desktop` file's `Icon=` after `.DirIcon` is chosen: a missing `Icon=` or an absolute path (it does not exist once the AppImage is integrated) is a WARNING; no copy in `usr/share/icons/hicolor` (integrators then fall back to `.DirIcon`) and only bitmaps smaller than 128 px with no SVG (blurry on large docks) are INFO lines starting `Desktop icon:`.
 
 ### Bundle Manifest and `--outdated` (v1.0.64)
 Every build writes `usr/share/pydeb2ai/manifest.json` into the AppDir, so each AppImage records how it was made: the pydeb2ai version, the build time and host, the recipe's path and full text, the architecture, the APT source lines (PPAs expanded), and every bundled package with its version, source package, the SHA256 of its `.deb` and its download URL (`"local"` for a recipe's own `.deb`). `.deb`s that came from no APT index (GitHub releases, `ingredients.debs` without `dist:`) are listed by file name. The file is plain JSON, about 100 bytes per package. Since v1.0.65 credentials in URLs (`https://user:token@host/...` in `sources:` or the recipe text) are written as `https://***@host/...`, because the AppImage is meant to be passed around.
@@ -851,4 +854,5 @@ All tests use Python's built-in `unittest` module and verify:
 * The v1.1.4 lessons from Emacs, Wine, ImageMagick and Ptyxis: libtool module files kept with `installed=no`, the main `.desktop` file chosen by the app's name, `Categories=` added when missing, bare `/usr/libexec` and helper scripts under `usr/lib` in `--draft`, and the Emacs recipe (`tests/test_v114.py`)
 * The v1.1.5 lessons from EasyEffects, Octave and Catfish: `LV2_PATH`, LV2 dirs never relocated automatically, `libglu1-mesa` bundled, versioned private library dirs, `--draft` adding LV2 plugin Recommends and the Qt SQLite driver for Qt Help, and the Octave and Catfish recipes (`tests/test_v115.py`)
 * The v1.1.6 lessons from LMMS, Xiphos, Claws Mail and Neovim: the native AppRun for every native AppDir, native `loaders.cache` from the bundled query tool, host commands left unrelocated, self-locating apps in `--draft`, the terminal-program smoke test line, and the LMMS and Neovim recipes (`tests/test_v116.py`)
+* The v1.1.7 lessons from 30 random trixie apps: absolute and missing `Icon=` repaired, a Qt5 app with Qt6 in its tree, `PERL5LIB` and the bundled perl for Perl scripts, the app's Perl modules relocated, engine plugins in `--draft`, bundled programs named by `/usr/bin` path relocated automatically, vifm (`tests/test_v117.py`)
 * The whole build pipeline end to end, offline (`tests/test_pipeline.py`): a synthetic `.deb` built with `dpkg-deb` goes through `cli.main()` with only the final packaging tool mocked, checking step order and the finished AppDir (AppRun, `prune_docs`, `binpatch_files`, `wrap_bins`, `script:`/`post_script:`), clean rebuilds, `--dry-run`, failing scripts and invalid recipes

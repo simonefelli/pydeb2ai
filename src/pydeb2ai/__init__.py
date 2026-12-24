@@ -3,4 +3,4 @@
 __app_name__ = "pydeb2ai"
 # Bumped with every release; also printed by `-V` and in each build log header.
 # The version appears in README.md, manual.md and ai_log.md too.
-__version__ = "1.1.6"
+__version__ = "1.1.7"

@@ -91,6 +91,7 @@ from .appdir import (
     normalize_permissions,
     prune_doc_dirs,
     run_recipe_script,
+    fix_desktop_icon_entry,
     strip_desktop_icon_extensions,
 )
 from .lint import run_lint
@@ -830,6 +831,7 @@ def run_build(args: argparse.Namespace) -> int:
         if host_check:
             log_host_version_gaps(appdir, host_libs, lambda lib: bool(_GLIBC_SONAME_RE.match(lib)))
 
+        fix_desktop_icon_entry(appdir, desktop, recipe.app)
         strip_desktop_icon_extensions(appdir)
         ensure_diricon(appdir, desktop)
         for level, message in desktop_icon_report(appdir, desktop):

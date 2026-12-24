@@ -609,6 +609,12 @@ def qt6_env_defaults(appdir: Path) -> Dict[str, str]:
     base = f"usr/lib/{triplet}/qt6"
     if (appdir / base / "plugins").is_dir():
         env["QT_PLUGIN_PATH"] = f"$HERE/{base}/plugins"
+        # v1.1.7 (k4dirstat): a Qt5 app whose libraries pull in Qt6 bundles both trees;
+        # with only the qt6 dir its Qt5 found no xcb platform plugin. Each Qt skips the
+        # other major version's plugins, so both dirs can be listed.
+        qt5_plugins = f"usr/lib/{triplet}/qt5/plugins"
+        if (appdir / qt5_plugins / "platforms").is_dir():
+            env["QT_PLUGIN_PATH"] += f":$HERE/{qt5_plugins}"
     if (appdir / base / "qml").is_dir():
         env["QML_IMPORT_PATH"] = f"$HERE/{base}/qml"
     if (appdir / "usr/share/qt6/translations/qtwebengine_locales").is_dir():
@@ -1049,6 +1055,73 @@ def desktop_icon_report(appdir: Path, desktop: Path) -> List[Tuple[str, str]]:
     return []
 
 
+def fix_desktop_icon_entry(appdir: Path, desktop: Path, app: str) -> None:
+    """Give the root .desktop file an `Icon=` theme name appimagetool can use (v1.1.7).
+
+    appimagetool needs `Icon=<name>` and `<name>.png|.svg|.xpm` at the AppDir root.
+    Two kinds of .desktop files broke the build before (6 of 30 random trixie apps):
+      * `Icon=` is an absolute path (littlewizard, monsterz, vite, xastir:
+        `Icon=/usr/share/pixmaps/xastir/icon.png`). The icon is copied from the AppDir
+        (`AppDir/usr/share/...`) to the AppDir root as `<app>.<ext>` and `Icon=` becomes
+        `<app>`; a file name such as `icon.png` is too generic to keep. When the AppDir
+        has no such file (vite names `/usr/share/pixmap/vite.png`, which no package
+        ships), `Icon=<app>` still lets `ensure_diricon()` find a theme icon or write
+        the placeholder. Before, `ensure_diricon()` joined the absolute path to the
+        AppDir, which yields the absolute path itself, and failed writing to the host.
+      * No `Icon=` key at all (yapet, qviaggiatreno): `Icon=<app>` is added to
+        `[Desktop Entry]`.
+    Only the root .desktop file is changed; the copy in usr/share/applications stays as
+    the package ships it.
+    """
+    lines = desktop.read_text(encoding="utf-8", errors="replace").splitlines()
+    name = re.sub(r"[^A-Za-z0-9._+-]", "-", app.lower()) or "app"
+    in_entry = False
+    entry_idx = -1
+    icon_idx = -1
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith("["):
+            in_entry = s == "[Desktop Entry]"
+            if in_entry:
+                entry_idx = i
+        elif in_entry and s.startswith("Icon="):
+            icon_idx = i
+            break
+    if icon_idx < 0:
+        if entry_idx < 0:
+            return
+        lines.insert(entry_idx + 1, f"Icon={name}")
+        desktop.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        log.info("Desktop file %s has no Icon= line: added Icon=%s", desktop.name, name)
+        return
+    value = lines[icon_idx].split("=", 1)[1].strip()
+    if not value.startswith("/"):
+        return
+    src = appdir / value.lstrip("/")
+    ext = src.suffix.lower()
+    if src.is_file() and ext in _ICON_EXTS:
+        dest = appdir / f"{name}{'.svg' if ext == '.svgz' else ext}"
+        if ext != ".svgz" and not dest.exists():
+            shutil.copy2(src, dest)
+            log.info("Desktop file %s: Icon=%s is an absolute path; copied %s to %s and set Icon=%s",
+                     desktop.name, value, src.relative_to(appdir), dest.name, name)
+        else:
+            log.info("Desktop file %s: Icon=%s is an absolute path; set Icon=%s", desktop.name, value, name)
+        # A copy in the theme too, so integrators that install hicolor icons find it.
+        size = _icon_png_size(src) if ext == ".png" else 0
+        sub = "scalable" if ext in (".svg", ".svgz") else (f"{size}x{size}" if size else "")
+        hicolor = appdir / "usr/share/icons/hicolor"
+        theme_dir = hicolor / sub / "apps"
+        if sub and not any(hicolor.glob(f"*/apps/{name}.*")):
+            theme_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, theme_dir / f"{name}{ext}")
+    else:
+        log.info("Desktop file %s: Icon=%s is an absolute path the AppDir lacks; set Icon=%s",
+                 desktop.name, value, name)
+    lines[icon_idx] = f"Icon={name}"
+    desktop.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def strip_desktop_icon_extensions(appdir: Path) -> None:
     """Remove .png/.svg/.svgz/.xpm suffixes from Icon= lines in root .desktop files.
 
@@ -1099,6 +1172,9 @@ def ensure_diricon(appdir: Path, desktop: Path) -> None:
         if line.startswith("Icon="):
             icon_name = line.split("=", 1)[1].strip()
             break
+    # An absolute or relative path would join outside the AppDir root (v1.1.7);
+    # fix_desktop_icon_entry() normally rewrites it first.
+    icon_name = _strip_icon_extension(icon_name.rsplit("/", 1)[-1])
     if not icon_name:
         return
     if (

@@ -304,6 +304,9 @@ _SELF_LOCATING_APPS: Dict[str, "tuple[Dict[str, str], str]"] = {
     "lmms": ({"LMMS_PLUGIN_DIR": "$HERE/usr/lib/{triplet}/lmms/"},
              "LMMS finds its data from its own path and its plugins through LMMS_PLUGIN_DIR"),
     "octave": ({"OCTAVE_HOME": "$HERE/usr"}, "Octave reads its install prefix from OCTAVE_HOME"),
+    # v1.1.7: relocated, vifm opened its panes in AppDir/usr (its start folder is the
+    # current one); VIFM_APPDIR_ROOT is vifm's own AppImage support for its data dir.
+    "vifm": ({"VIFM_APPDIR_ROOT": "$HERE"}, "vifm reads its data dir from VIFM_APPDIR_ROOT"),
 }
 
 # Qt SQL drivers the app asks for by name (`QSqlDatabase::addDatabase("QSQLITE")`). The
@@ -559,12 +562,25 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             if _is_helper_program(p) and "glycin-loaders" not in p.parts:
                 other_helpers.append(rel)
 
+    # The app's own Perl modules (v1.1.7, frozen-bubble): Games/FrozenBubble/Config.pm has
+    # `$FPATH = '/usr/share/games/frozen-bubble'`, and the game stopped with "the
+    # datafiles seem to be missing!". Checked like helper scripts: full paths only, and
+    # only paths the package itself ships.
+    perl_modules: List[Path] = []
+    for perl_dir in [root_dir / "usr/share/perl5", *sorted(root_dir.glob("usr/lib/*/perl5"))]:
+        if perl_dir.is_dir():
+            perl_modules.extend(p for p in sorted(perl_dir.rglob("*.pm"))
+                                if p.is_file() and not p.is_symlink())
+    candidates.extend(perl_modules)
+
     for cand in candidates:
         try:
             data = cand.read_bytes()
         except OSError:
             continue
-        if data.startswith(b"\x7fELF"):
+        if cand in perl_modules:
+            pattern = _HARDCODED_USR_HELPER_SCRIPT_RE
+        elif data.startswith(b"\x7fELF"):
             pattern = _HARDCODED_USR_RE
         elif data.startswith(b"#!") and cand.parent != usr_bin and usr_lib in cand.parents:
             # A helper script under usr/lib (v1.1.4): only full paths, checked below.
@@ -580,7 +596,8 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         hits = sorted({m.group().decode("ascii", "replace") for m in pattern.finditer(data)})
         hits = [h for h in hits if not _HOST_DATA_USR_RE.match(h)]
         if pattern is _HARDCODED_USR_HELPER_SCRIPT_RE:
-            # A helper script outside usr/bin counts only for paths its own package ships.
+            # A helper script outside usr/bin (or a Perl module) counts only for paths its
+            # own package ships.
             hits = [h for h in hits if (root_dir / h.lstrip("/")).exists()]
         # A /usr/libexec/<name> path counts only for a helper the package itself ships
         # (v1.1.4); a host helper such as polkit's must keep its real path.
@@ -855,6 +872,19 @@ def draft_recipe_from_index(
     has_qt6_webengine = any(p.startswith("libqt6webenginecore") for p in deps)
     has_qt5 = any(p.startswith(("libqt5core5", "libqt5gui5", "libqt5widgets5")) for p in deps)
     has_qt5_svg = any(p.startswith("libqt5svg5") for p in deps)
+    if has_qt6 and has_qt5:
+        # v1.1.7 (k4dirstat): a Qt5 app can pull in Qt6 through a library (polkit-qt6,
+        # QCA) and was then drafted as a Qt6 app, so AppRun pointed QT_PLUGIN_PATH at the
+        # qt6 plugins only and Qt5 stopped with "Could not find the Qt platform plugin
+        # xcb". The app's own direct dependencies decide.
+        direct = {alt for group in entry.depends for alt in group}
+        qt5_direct = any(d.startswith(("libqt5core5", "libqt5gui5", "libqt5widgets5")) for d in direct)
+        qt6_direct = any(d.startswith(("libqt6core6", "libqt6gui6", "libqt6widgets6")) for d in direct)
+        if qt5_direct and not qt6_direct:
+            has_qt6 = False
+            has_qt6_webengine = False
+            notes.append("Qt5 app: Qt6 is in the dependency tree only through libraries, "
+                         "so the draft treats it as Qt5.")
     has_gtk4 = any(p.startswith("libgtk-4-") for p in deps)
     has_gtk3 = any(p.startswith("libgtk-3-") for p in deps)
     has_gtk2 = any(p.startswith("libgtk2.0-") for p in deps)
@@ -1122,6 +1152,38 @@ def draft_recipe_from_index(
     if lv2_plugins:
         packages.extend(lv2_plugins)
         notes.append("LV2 plugins recommended by the app added: " + ", ".join(lv2_plugins) + ".")
+
+    # Engine plugins (v1.1.7, lxmusic): an app built on a separate engine it depends on
+    # may only recommend the engine's plugins, and some are not optional. lxmusic starts
+    # the XMMS2 daemon (xmms2-core), which quits without an output plugin
+    # (xmms2-plugin-alsa is a Recommends), and lxmusic with it. Recommends with "-plugin"
+    # in the name that are built from the same source package as one of the app's direct
+    # dependencies (xmms2-plugin-* and xmms2-core both come from xmms2) are added.
+    engine_plugins: List[str] = []
+    direct_srcs: Set[str] = set()
+    for group in entry.depends:
+        for alt in group:
+            dep_entry, _ = index.select_best(alt)
+            if dep_entry is not None:
+                if (dep_entry.source or dep_entry.name) != app_src:
+                    direct_srcs.add(dep_entry.source or dep_entry.name)
+                break
+    if direct_srcs:
+        for group in entry.recommends:
+            for alt in group:
+                if "-plugin" not in alt:
+                    continue
+                alt_entry, _ = index.select_best(alt)
+                if (alt_entry is not None and alt_entry.name == alt
+                        and (alt_entry.source or alt) in direct_srcs
+                        and alt not in packages and alt not in same_source
+                        and alt not in lv2_plugins and alt not in engine_plugins):
+                    engine_plugins.append(alt)
+                    break
+    if engine_plugins:
+        packages.extend(engine_plugins)
+        notes.append("Plugins of an engine the app depends on, which it only recommends, added: "
+                     + ", ".join(engine_plugins) + ".")
 
     # Python modules the app recommends are what its Python scripts import (Inkscape's
     # extensions need python3-lxml, -numpy, -scour, ...). The bundled Python cannot use

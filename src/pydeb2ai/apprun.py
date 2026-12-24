@@ -324,6 +324,7 @@ HOST_ENV_BASE_VARS = (
     "GIO_LAUNCH_DESKTOP",
     "LIBHEIF_PLUGIN_PATH",
     "PERLLIB",
+    "PERL5LIB",
     "PYTHONHOME",
     "PYTHONPATH",
     "PYTHONDONTWRITEBYTECODE",
@@ -554,6 +555,42 @@ _SH_PYTHON = (
     "fi\n"
 )
 
+# Bundled Perl modules (v1.1.7, frozen-bubble). Debian's perl has its module dirs
+# compiled in as /usr/..., so a bundled perl or the host's sees only the host's modules
+# ("Can't locate Data/Dumper.pm", "Compress/Bzip2.pm"). PERL5LIB lists the bundled dirs
+# in the order of Debian's @INC; the host's dirs stay after them.
+_SH_PERL5LIB = (
+    'if [ -x "$HERE/usr/bin/perl" ]; then\n'
+    '  _PERL_DIRS=""\n'
+    '  for _PERL_DIR in "$HERE"/usr/lib/*/perl5/[0-9]* "$HERE"/usr/share/perl5 "$HERE"/usr/lib/*/perl-base \\\n'
+    '      "$HERE"/usr/lib/*/perl/[0-9]* "$HERE"/usr/share/perl/[0-9]*; do\n'
+    '    if [ -d "$_PERL_DIR" ]; then _PERL_DIRS="${_PERL_DIRS:+$_PERL_DIRS:}$_PERL_DIR"; fi\n'
+    '  done\n'
+    '  if [ -n "$_PERL_DIRS" ]; then export PERL5LIB="$_PERL_DIRS${PERL5LIB:+:$PERL5LIB}"; fi\n'
+    '  unset _PERL_DIRS _PERL_DIR\n'
+    'fi\n'
+)
+
+# Native AppRun only (v1.1.7): a bundled Perl script whose #! names /usr/bin/perl
+# would run with the host's perl, which may lack the version the bundled XS modules
+# were built for or be only perl-base. Run it with the bundled perl; perl still reads
+# the switches on the script's #! line (`-w`).
+_SH_PERL_SCRIPT = (
+    'if [ -x "$HERE/usr/bin/perl" ]; then\n'
+    '  case "$TARGET_BIN" in */*) _PERL_SCRIPT="$TARGET_BIN" ;; *) _PERL_SCRIPT="$(command -v "$TARGET_BIN" 2>/dev/null || true)" ;; esac\n'
+    '  case "$_PERL_SCRIPT" in\n'
+    '    "$HERE"/*)\n'
+    '      if [ -f "$_PERL_SCRIPT" ] && head -n 1 "$_PERL_SCRIPT" 2>/dev/null | grep -q \'^#![[:space:]]*\\(/usr/bin/perl\\|/usr/bin/env[[:space:]][[:space:]]*perl\\)\\([[:space:]]\\|$\\)\'; then\n'
+    '        set -- "$_PERL_SCRIPT" $BIN_ARGS "$@"\n'
+    '        BIN_ARGS=""\n'
+    '        TARGET_BIN="$HERE/usr/bin/perl"\n'
+    '      fi\n'
+    '      ;;\n'
+    '  esac\n'
+    '  unset _PERL_SCRIPT\n'
+    'fi\n'
+)
+
 # Aggregate GObject Introspection typelib directories for PyGObject / GTK apps.
 # Besides the public `usr/lib/<triplet>/girepository-1.0`, some packages keep
 # private typelibs one level deeper: gjs ships `GjsPrivate-1.0.typelib` in
@@ -728,6 +765,7 @@ def render_libc_apprun(
         'done\n'
         + _SH_PIXBUF_CACHE
         + _SH_PYTHON
+        + _SH_PERL5LIB
         + _SH_GI_TYPELIB
         + _SH_LIBHEIF
         + gio_launch
@@ -950,6 +988,7 @@ def render_native_apprun(
         + _SH_NOFILE
         + _SH_GSETTINGS
         + _SH_PYTHON
+        + _SH_PERL5LIB
         + _SH_GI_TYPELIB
         + _SH_LIBHEIF
         + _SH_PIXBUF_CACHE
@@ -965,6 +1004,7 @@ def render_native_apprun(
         'else\n'
         '  TARGET_BIN="$BIN_NAME"\n'
         'fi\n'
+        + _SH_PERL_SCRIPT
         + binpatch_cd +
         'exec "$TARGET_BIN" $BIN_ARGS "$@"\n'
     )
