@@ -1,0 +1,26 @@
+# LMMS 1.2.2 (Qt5 music production) from Debian trixie, native on trixie.
+# The plain `pydeb2ai --draft lmms` (v1.1.6) plus the window class. No relocation: LMMS
+# finds its data from its own path and its plugins through LMMS_PLUGIN_DIR, so AppRun
+# stays in the caller's folder (`lmms -r song.mmpz -o song.wav` writes ./song.wav; with
+# v1.1.5's relocation it landed in AppDir/usr).
+app: lmms
+prune_docs: true
+startup_wm_class: lmms
+# No binpatch_files: LMMS finds its data from its own path and its plugins through LMMS_PLUGIN_DIR, so AppRun keeps the caller's folder.
+
+env:
+  QT_PLUGIN_PATH: "$HERE/usr/lib/x86_64-linux-gnu/qt5/plugins"
+  LMMS_PLUGIN_DIR: "$HERE/usr/lib/x86_64-linux-gnu/lmms/"
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - lmms
+    # Recommended by lmms but not added; uncomment the ones you want:
+    # - tap-plugins
+    # - caps

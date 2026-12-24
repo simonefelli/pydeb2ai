@@ -32,7 +32,7 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
 * **Clean environment for host programs (v1.0.52):** AppRun saves the host's values of the variables it changes, and the programs of the host that the app opens through `xdg-open` or a GLib `.desktop` launch (browser, file manager) get them back, so they no longer load the AppImage's Python, gconv modules or plug-ins. `restore_host_env: false` or `PYDEB2AI_KEEP_ENV=1` turns it off.
 * **Smoke test after each build (v1.0.55):** the finished app is started on a private `Xvfb` display, with a throw-away home and its own session bus, for 10 seconds. The build log reports an early quit, loader errors in the app's output and libraries the app loaded from the building machine that the bundle lacks (usually `dlopen()` gaps). Since v1.0.62 it also warns when the app could not open a library the AppImage leaves to the host and the machine lacks (Shotcut's MLT needs the host's `libjack.so.0` to open any media). It never fails the build; `--no-smoke-test` or `smoke_test: false` skips it.
 * **Window and icon matching (v1.0.63):** the smoke test asks its display which windows the app opened (a small X11 client in plain Python, no extra packages). It warns when a running app never showed a window, saves a screenshot next to the log (`<app>/smoke-test-screenshot.png`), and checks that the window's `WM_CLASS` matches the `.desktop` file's `StartupWMClass=`. Docks use that match for the window's icon and to group it with its launcher, and AppImage integrators rename the `.desktop` file, so a file-name match is not enough. When nothing matches, the log gives the `startup_wm_class: <Class>` recipe line that fixes it. The build also reports a missing, absolute or blurry-only `Icon=`.
-* **Pinned tool downloads (v1.0.52):** `appimagetool`, `uruntime` and the upstream `AppRun` come from fixed releases and are checked against a SHA256 on download and on every cached use. Since v1.0.63 the AppImage runtime that `appimagetool` puts at the head of each AppImage is pinned too (type2-runtime `20251108`), instead of the moving "continuous" release.
+* **Pinned tool downloads (v1.0.52):** `appimagetool` and `uruntime` (and, up to v1.1.5, the upstream `AppRun`) come from fixed releases and are checked against a SHA256 on download and on every cached use. Since v1.0.63 the AppImage runtime that `appimagetool` puts at the head of each AppImage is pinned too (type2-runtime `20251108`), instead of the moving "continuous" release.
 * **Bundled WebKitGTK & gjs apps:** A bundled WebKitGTK (`webkitgtk-6.0`, `webkit2gtk-4.x`) is pointed at its own helper processes, which are wrapped under `bundle_libc`, with WebKit's `bwrap` sandbox switched off by default. gjs launchers (`#!/usr/bin/gjs -m`) keep their options, run through the bundled loader and find gjs's private typelibs (verified with Foliate). `Exec=env NAME=VALUE app` launchers (Audacity) are unpacked by AppRun, so the app still starts through the bundled loader. Apps bundling GTK 4.20+ get `GDK_DISABLE=icon-nodes`, which fixes blank symbolic icons with some icon themes.
 * **Declarative recipe shortcuts:** `prune_docs: true` drops doc/man/info trees, and `binpatch_files:` relocates `/usr` in just the listed app binaries (safe with `bundle_libc: true`) while making `AppRun` `cd` into `usr/`. Together they replace the boilerplate `rm`/`sed` lines most recipes used to carry in `script:`.
 * **Declarative `env:` & private library auto-detection:** Optional top-level `env:` key injects environment variables into generated POSIX `/bin/sh` `AppRun` scripts, while `detect_private_lib_dirs()` automatically adds package-private shared-library directories (e.g. `usr/lib/x86_64-linux-gnu/font-manager`) to `LIB_PATH` / `LD_LIBRARY_PATH`.
@@ -48,7 +48,8 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
 * `python3` (3.9+)
 * `dpkg-deb` (or `ar` + `tar` + `zstd`)
 * `desktop-file-validate` (`desktop-file-utils`)
-* Optional: `convert` (`imagemagick`, for SVG-to-PNG `.DirIcon` fallback), `glib-compile-schemas`, `update-mime-database`, `gcc` (only for legacy `union: true` recipes)
+* `sqv` or `gpgv` and the archive keyrings (`debian-archive-keyring`; `ubuntu-keyring` for Ubuntu sources on Debian), to check the signed APT indexes. Both come with APT; without them the indexes are used unverified, with an INFO line.
+* Optional: `xvfb` and `dbus-bin` (the smoke test after each build), `convert` (`imagemagick`, for SVG/XPM-to-PNG `.DirIcon` fallback), `glib-compile-schemas`, `update-mime-database`, `gcc` (only for legacy `union: true` recipes)
 
 ### Running Built AppImages (FUSE 3 & FUSE-less Fallback)
 * **Default (`appimagetool` / SquashFS):** Uses the modern `AppImage/type2-runtime`, which works natively with **`fuse3`** (`fusermount3`) on Debian Trixie, Ubuntu 24.04+, and other modern distros—**legacy `libfuse2` is not required**. On hosts without FUSE, pass `--appimage-extract-and-run` (or set `APPIMAGE_EXTRACT_AND_RUN=1`).
@@ -78,10 +79,24 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
 # Pack with DwarFS via uruntime (smaller on large bundles + automatic FUSE-less fallback)
 ./pydeb2ai --dwarfs ./Sigil.yml
 
+# Build every recipe of a directory, with a summary table at the end
+./pydeb2ai verified_yml/trixy_on_trixy/
+
+# Check recipes for wrong or outdated lines without building
+./pydeb2ai --lint verified_yml/*/
+
+# List which built AppImages have package updates and need a rebuild
+./pydeb2ai --outdated out/
+
 # Check version or all CLI options
 ./pydeb2ai --version
 ./pydeb2ai --help
 ```
+
+### Where Files Go, and Cleaning Up
+A build writes the AppImage to `./out/`, a debug log `./pydeb2ai-<recipe>-<timestamp>.log`, and a work directory `./<app>/` with the app's `.deb`s and the unpacked `<app>.AppDir`. Checked `.deb`s are also shared between recipes in `~/.cache/pydeb2ai/debs` (`$XDG_CACHE_HOME/pydeb2ai/debs` when that is set), next to the pinned `appimagetool` and runtime.
+
+The shared cache cleans itself: each build deletes `.deb`s unused for 90 days, and every cached `.deb` is checked against the index before use. The `./<app>/` directories do not: they keep every superseded `.deb` version. To free disk space, with no build running, delete `./<app>/*.deb` and `./<app>/<app>.AppDir`, and if you like `~/.cache/pydeb2ai/debs` (on one file system the two hold the same files as hard links, so emptying only the cache frees little). The next builds just download again. Details: [manual.md, Where pydeb2ai Keeps Files](manual.md#where-pydeb2ai-keeps-files-and-when-to-clean-up).
 
 ---
 
@@ -95,7 +110,7 @@ GitHub runs the same suite on Python 3.9 and 3.13 for every pull request and eve
 
 ## Releases
 
-Releases are tagged `vX.Y.Z` and published on the repository's GitHub Releases page with a ZIP of the tree; what changed is in [`CHANGELOG.md`](CHANGELOG.md).
+Releases are tagged `vX.Y.Z` and published on the repository's GitHub Releases page with a ZIP and a `.tar.gz` of the tree; what changed is in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
@@ -128,7 +143,7 @@ pydeb2ai/
 │   ├── excludedeblist       # Base Debian packages excluded by default ([sections], # comments)
 │   └── excludelist          # Base shared libraries excluded by default ([sections], # comments)
 ├── tests/                   # Automated unittest suite (incl. offline end-to-end build test)
-├── verified_yml/            # 97 recipes: 43 Trixie-on-Trixie, 28 native Forky-on-Forky, 12 Forky-on-Trixie, 2 Ubuntu Stonking-on-Trixie, 12 Ubuntu Resolute-on-Trixie
+├── verified_yml/            # 99 recipes: 45 Trixie-on-Trixie, 28 native Forky-on-Forky, 12 Forky-on-Trixie, 2 Ubuntu Stonking-on-Trixie, 12 Ubuntu Resolute-on-Trixie
 ├── examples/
 │   └── example.yml          # Commented reference recipe template
 ├── manual.md                # Comprehensive user & recipe authoring manual

@@ -131,6 +131,7 @@ class SmokeResult:
     # The root .desktop file's id (file name without .desktop) and StartupWMClass= value.
     desktop_id: str = ""
     startup_wm_class: str = ""
+    terminal_app: bool = False        # root .desktop has Terminal=true (v1.1.6)
 
 
 def find_xvfb() -> Optional[str]:
@@ -373,6 +374,21 @@ def read_desktop_keys(appdir: Path) -> Tuple[str, str]:
     return desktop.name[:-len(".desktop")], wm_class
 
 
+def desktop_is_terminal_app(appdir: Path) -> bool:
+    """True when the AppDir's root .desktop file says `Terminal=true` (a terminal program)."""
+    desktops = sorted(p for p in appdir.glob("*.desktop") if p.is_file())
+    if not desktops:
+        return False
+    in_entry = False
+    for line in desktops[0].read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            in_entry = line == "[Desktop Entry]"
+        elif in_entry and line.startswith("Terminal="):
+            return line.split("=", 1)[1].strip().lower() == "true"
+    return False
+
+
 def window_match(windows: Iterable[WindowInfo], desktop_id: str, startup_wm_class: str) -> Tuple[str, str]:
     """Decide how docks will match the app's windows to its .desktop file.
 
@@ -571,6 +587,7 @@ def run_smoke_test(
     log.debug("Smoke test command: %s (DISPLAY=%s HOME=%s)", " ".join(cmd), display, home)
 
     result.desktop_id, result.startup_wm_class = read_desktop_keys(appdir)
+    result.terminal_app = desktop_is_terminal_app(appdir)
     xconn: Optional[X11Connection] = None
 
     def look_at_windows() -> List[WindowInfo]:
@@ -733,7 +750,12 @@ def log_window_check(result: SmokeResult) -> None:
         return
     wins = sorted(result.windows.values(), key=lambda w: -w.width * w.height)
     if not wins:
-        if result.still_running:
+        if result.still_running and result.terminal_app:
+            # A terminal program (Neovim) runs in the terminal its launcher opens, so it shows
+            # no window of its own on the test display (v1.1.6: this was a WARNING).
+            log.info("Smoke test: a terminal program (Terminal=true) kept running for %d s; it shows "
+                     "no window of its own", result.timeout)
+        elif result.still_running:
             log.warning("Smoke test: the app kept running for %d s but showed no window (it may "
                         "hang before its window, or need longer: --smoke-test-seconds)", result.timeout)
         return

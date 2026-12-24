@@ -265,7 +265,7 @@ class TestAppRunV1027(unittest.TestCase):
             self.assertTrue(text.startswith("#!/bin/sh\n"))
             self.assertIn('cd "$HERE/usr"', text)
             # (The name itself is in the v1.0.52 list of saved host variables.)
-            self.assertNotIn("export GDK_PIXBUF_MODULE_FILE", text, "host pixbuf override is binpatch-only")
+            self.assertNotIn("_HOST_PIXBUF", text, "host pixbuf override is binpatch-only")
 
 
 class TestAppRunScriptInterpV1032(unittest.TestCase):
@@ -538,19 +538,15 @@ class TestNativeAppRunForTypelibsV1050(unittest.TestCase):
             self.assertTrue(text.startswith("#!/bin/sh"))
             self.assertIn("GI_TYPELIB_PATH", text)
 
-    def test_without_typelibs_keeps_upstream_binary(self):
+    def test_without_typelibs_gets_native_script(self):
+        # v1.1.6: no more upstream AppRun binary (it always changed into AppDir/usr).
         from pydeb2ai.apprun import bundled_gi_typelib_dirs, write_apprun
         with tempfile.TemporaryDirectory() as td:
             appdir = Path(td) / "app"
-            cache = Path(td) / "cache"
-            cache.mkdir()
-            (cache / "AppRun-x86_64").write_bytes(b"\x7fELF-upstream")
             # An empty typelib dir does not count.
             (appdir / "usr/lib/x86_64-linux-gnu/girepository-1.0").mkdir(parents=True)
             self.assertEqual(bundled_gi_typelib_dirs(appdir), [])
-            # v1.0.52: the upstream AppRun is a pinned, checked download (tools.py).
-            from unittest import mock
-            with mock.patch("pydeb2ai.apprun.fetch_pinned_tool", return_value=cache / "AppRun-x86_64"):
-                write_apprun(appdir=appdir, bundle_libc=False, union=False, arch="x86_64", env={},
-                             cache_dir=cache)
-            self.assertEqual((appdir / "AppRun").read_bytes(), b"\x7fELF-upstream")
+            write_apprun(appdir=appdir, bundle_libc=False, union=False, arch="x86_64", env={})
+            text = (appdir / "AppRun").read_text()
+            self.assertTrue(text.startswith("#!/bin/sh"))
+            self.assertNotIn('cd "$HERE/usr"', text)

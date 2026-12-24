@@ -2,7 +2,7 @@
 
 This guide explains the ideas behind AppImages, and the problems `pydeb2ai` solves when it turns Debian and Ubuntu packages into one. It is written for readers who use Linux but have never looked at how programs are started, how they find their libraries, or why a program built for one distribution often fails on another.
 
-Each chapter builds on the previous ones, so it is best read in order. Words in **bold** are defined where they first appear and again in the [glossary](#17-glossary) at the end. Where an idea maps to a `pydeb2ai` recipe key or build step, a short "In pydeb2ai" note says so; the details are in [`manual.md`](manual.md).
+Each chapter builds on the previous ones, so it is best read in order. Words in **bold** are defined where they first appear and again in the [glossary](#19-glossary) at the end. Where an idea maps to a `pydeb2ai` recipe key or build step, a short "In pydeb2ai" note says so; the details are in [`manual.md`](manual.md).
 
 ## Contents
 
@@ -22,7 +22,9 @@ Each chapter builds on the previous ones, so it is best read in order. Words in 
 14. [Python: scripts, extensions and embedded interpreters](#14-python-scripts-extensions-and-embedded-interpreters)
 15. [Other plug-in systems: GStreamer, MLT and friends](#15-other-plug-in-systems-gstreamer-mlt-and-friends)
 16. [Living on the desktop](#16-living-on-the-desktop)
-17. [Glossary](#17-glossary)
+17. [Where the packages come from: `.deb` files, APT and signatures](#17-where-the-packages-come-from-deb-files-apt-and-signatures)
+18. [Checking a build: the smoke test](#18-checking-a-build-the-smoke-test)
+19. [Glossary](#19-glossary)
 
 ---
 
@@ -131,6 +133,12 @@ The current runtime ([`AppImage/type2-runtime`](https://github.com/AppImage/type
 ### When FUSE is not available
 
 Some environments have no FUSE at all: Docker containers (unless started with extra privileges, which the AppImage documentation advises against) and some locked-down company machines. There, run the AppImage with `--appimage-extract-and-run` or set `APPIMAGE_EXTRACT_AND_RUN=1`. The runtime then unpacks the image into a temporary folder, runs the app, and deletes the folder when it ends. Start-up is slower, but nothing else changes. The `uruntime` backend does this fallback automatically.
+
+### FUSE mounts belong to one user
+
+A FUSE mount is private to the user who made it: by default not even **root** can look inside it. That matters for apps that must run as root, such as the partition editor GParted. On a normal install they start through **`pkexec`**, a program that asks for the administrator password and then runs one command as root. Running the app's program from inside the mounted AppImage as root fails, because root cannot enter the user's mount. The way out is to start the AppImage *file* again as root with `--appimage-extract-and-run`, so root unpacks its own copy.
+
+> **In pydeb2ai:** `root_launcher:` names the program that needs root. The `.desktop` file then starts a small launcher that runs `pkexec` on the AppImage itself with `--appimage-extract-and-run`, passing on the display settings the app needs to open a window (v1.1.3). `--draft` adds the key when the app's own launcher script calls `pkexec`.
 
 ---
 
@@ -358,6 +366,18 @@ There are three ways around it, from cleanest to crudest:
 
 > **In pydeb2ai:** `env:` sets variables, many of which `AppRun` already sets by itself when it sees the matching folder; `binpatch_files:` patches only the listed files and implies `chdir_usr`. After each build, the report lists bundled folders that bundled files only know by their host `/usr` path.
 
+### Paths that should stay the host's
+
+Not every `/usr` or `/etc` path in a program should point into the bundle. Some name things that belong to the machine, not to the app:
+
+* **Time zones** (`/usr/share/zoneinfo`): the bundle carries no time zone database, and the host's is kept up to date. Patching the path away left darktable's time zone list empty and broke Stellarium's time zones.
+* **Certificates** (`/etc/ssl/certs`): the list of certificate authorities a program trusts for HTTPS. It is the host's, updated with the system. A bundled OpenSSL library looks for it under its own compiled-in folder, so the bundle needs links from that folder to the host's `/etc/ssl` (Links2 called every HTTPS site "not valid" without them).
+* **Keyboard layouts, GPU drivers, the host's fonts and settings.**
+
+A **symbolic link** (symlink) is a small file that only names another path, like a shortcut. A link whose target is an absolute path (`/usr/share/fonts/...`) is followed on whatever machine the AppImage runs on. That is right for the cases above, and wrong when the target is a file the bundle itself carries: the link then finds the host's copy, or nothing.
+
+> **In pydeb2ai:** time zone paths are never relocated, a bundled `libcrypto` always gets the `usr/lib/ssl` links to the host's `/etc/ssl` (v1.1.1), absolute links to files the bundle has are turned into links inside it (v1.1.3), and the build report lists the links that still point out of the AppImage.
+
 ---
 
 ## 12. GTK applications
@@ -427,8 +447,10 @@ Many media libraries follow the same pattern as GTK and Qt: a core library that 
 * **GStreamer** (audio and video playback in GTK apps) loads plug-ins from `gstreamer-1.0/` folders, and checks them with a helper program, `gst-plugin-scanner`, whose results it caches in a registry file in your home folder (`~/.cache/gstreamer-1.0/`). A bundled GStreamer must use only its own plug-ins (`GST_PLUGIN_SYSTEM_PATH_1_0`), its own scanner (`GST_PLUGIN_SCANNER_1_0`, wrapped under `bundle_libc`) and a separate registry (`GST_REGISTRY_1_0`), or it will mix with the host's.
 * **MLT** (the video engine of Kdenlive and Shotcut), **frei0r** and **LADSPA** (video and audio effects) use `MLT_REPOSITORY`, `FREI0R_PATH`, `LADSPA_PATH`.
 * **GEGL** and **babl** (GIMP's image engine) use `GEGL_PATH` and `BABL_PATH`.
+* **LV2** audio plug-ins (the effects of EasyEffects, Ardour and Carla) are folders ending in `.lv2`, found through `LV2_PATH`. Apps usually only *recommend* the plug-in packages, so a bundle built from the dependencies alone has none.
+* **libtool modules.** Some libraries (ImageMagick's file-format "coders", for example) load their modules through **libltdl**, which opens a small `.la` text file describing each module before the module itself. Packagers usually delete `.la` files as build leftovers; for these libraries that removes every module.
 
-> **In pydeb2ai:** `AppRun` sets each of these when the matching folder is bundled; a recipe's `env:` value always wins.
+> **In pydeb2ai:** `AppRun` sets each of these variables when the matching folder is bundled; a recipe's `env:` value always wins. `--draft` adds the LV2 plug-ins an app recommends (v1.1.5), and the build keeps `.la` files outside the library folders, since those are modules (v1.1.4).
 
 ---
 
@@ -441,6 +463,10 @@ Two details decide whether this works well:
 * **`StartupWMClass=`** in the `.desktop` file must match the **`WM_CLASS`** that the app's window announces under X11 (under Wayland, desktops compare the window's app ID with the `.desktop` file's name and with `StartupWMClass=`). Docks and task bars use that match to show the right icon and to group the window with its launcher. Because integration tools rename the `.desktop` file, matching by file name is not enough.
 * **The icon** should be named in `Icon=` without a path or extension, and be available in a sharp size (an SVG or a large PNG).
 
+An AppImage has exactly one `.desktop` file at the top of its AppDir, but a package can install several (Emacs has one for the editor and one for its mail composer), or none at all (command-line programs such as gnuplot). A command-line program still gets one, marked `Terminal=true`, so a menu entry opens it in a terminal window. `appimagetool` also refuses a `.desktop` file without `Categories=`, the menu section it belongs in.
+
+> **In pydeb2ai:** the build picks the `.desktop` file named after the app (v1.1.4), adds `Categories=Utility;` with a warning when there are none, and writes a terminal launcher and a placeholder icon for a program that has no `.desktop` file (v1.1.2).
+
 Other points worth knowing:
 
 * **Settings stay in your home folder.** An AppImage writes its settings to the same places an installed app would (`~/.config`, `~/.local/share`). Running a newer AppImage of an app you also have installed may upgrade those settings.
@@ -451,14 +477,54 @@ Other points worth knowing:
 
 ---
 
-## 17. Glossary
+## 17. Where the packages come from: `.deb` files, APT and signatures
+
+### What a `.deb` file is
+
+A **`.deb`** package is an archive with two parts: the **control** part (the package's name, version, the packages it depends on, and scripts to run when it is installed or removed) and the **data** part (the files themselves, laid out as they go under `/`). Unpacking only the data part of every `.deb` into one folder gives the AppDir's `usr/` tree.
+
+The installation scripts (**maintainer scripts**, such as `postinst`) are *not* run when the files are only unpacked. Anything they would have done on a real install has to be done another way: compiling GSettings schemas and the MIME database, or making the **alternatives** links. Debian lets several packages provide one command (`gnuplot` can be `gnuplot-qt` or `gnuplot-x11`); `postinst` registers each with `update-alternatives`, which makes `/usr/bin/gnuplot` a link to the chosen one. Without that step the bundle has no `gnuplot` command at all.
+
+### Indexes and dependencies
+
+An **APT repository** (Debian's archive, Ubuntu's, a PPA) publishes, for each release (**suite**: `trixie`, `forky`, `resolute`) and **component** (`main`, `contrib`...), a **`Packages` index**: one entry per package with its version, its dependencies, the file to download and the file's **SHA256** checksum (a fingerprint that changes if a single byte of the file changes). `apt` reads these indexes, works out every package the requested one needs, directly or through others (**dependency resolution**), and downloads them. A dependency can be a choice (`pipewire-jack | libjack-jackd2-0`), a minimum version (`libglib2.0-0t64 (>= 2.84)`), or a **virtual package** that any of several packages **provide**. Weaker relations, **Recommends** and **Suggests**, name packages that most users want but the program can start without, and are where optional features such as plug-ins often hide.
+
+### Signatures: who vouches for the files
+
+Mirrors are run by many different people, and many serve plain `http`. So each suite also has an **`InRelease`** file: the SHA256 of every index, **signed** with the archive's private key. Anyone with the archive's public key (shipped in `debian-archive-keyring` or `ubuntu-keyring`, and added by hand for a PPA) can check that the file is exactly what the archive published. The result is a **chain of trust**: the key vouches for `InRelease`, `InRelease` for each `Packages` index, each index for each `.deb`. A broken link anywhere means a damaged mirror, a meddling proxy or tampering.
+
+> **In pydeb2ai:** the resolver works like `apt`, in memory: it reads the indexes of the recipe's `sources:`, resolves the dependencies (leaving out what the exclude lists give to the host), checks `InRelease` with the host's own `sqv` or `gpgv` and APT keys, and checks every index and every `.deb` against the signed checksums. The `.deb`s are kept in `./<app>/` for the next build and shared between recipes in `~/.cache/pydeb2ai/debs`, so a second Qt or GTK app downloads only what the first one did not have; cached files are checked again before each use. The build runs the maintainer scripts' important jobs itself (schemas, MIME database, alternatives links from `postinst`). The manual's [Where pydeb2ai Keeps Files](manual.md#where-pydeb2ai-keeps-files-and-when-to-clean-up) says when to clear the caches.
+
+---
+
+## 18. Checking a build: the smoke test
+
+A bundle can look complete on paper and still fail: a library loaded with `dlopen()` (chapter 7) is missing, a helper starts with the wrong loader, a hard-coded path finds nothing. The quickest test is to start the app. Doing that automatically after every build needs a few tricks, so the test neither disturbs the desktop nor depends on it:
+
+* **A hidden display.** **Xvfb** ("X virtual framebuffer") is an X11 display server that draws into memory instead of onto a screen. The app opens its window there; nothing appears on the desktop, and a screenshot of the hidden screen can still be taken.
+* **A private session bus.** Desktop programs talk to each other over **D-Bus**. Many apps, on start-up, ask the bus whether a copy of themselves is already running and, if so, hand over to it and quit. A private bus (`dbus-run-session`) makes the test app the only one.
+* **A throw-away home folder,** so the test writes no settings into yours.
+* **Watching what it loads.** While a program runs, `/proc/<pid>/maps` lists every file mapped into its memory, including every library, whether it came from `DT_NEEDED` or from `dlopen()`. A library there that comes from the building machine's `/usr` rather than from the bundle is one the bundle lacks.
+* **Asking the display which windows exist,** with their titles and `WM_CLASS` (chapter 16).
+
+The test cannot press buttons or open files, so it finds start-up problems, not every missing feature; it is a first check, not a replacement for trying the app.
+
+> **In pydeb2ai:** after packaging, the build runs the app's `AppRun` this way for 10 seconds (`--smoke-test-seconds`), then reports an early quit, loader errors in the app's output, libraries it loaded from the host that the bundle lacks, whether a window appeared and whether its `WM_CLASS` matches the `.desktop` file, and saves `<app>/smoke-test-screenshot.png`. It never fails the build; `--no-smoke-test` skips it.
+
+---
+
+## 19. Glossary
 
 | Term | Meaning |
 | :--- | :--- |
+| **Alternatives** | Debian's way to let several packages provide one command, through links made by `update-alternatives`. |
 | **AppDir** | The folder inside an AppImage: `AppRun`, `.desktop` file, icon and a `usr/` tree. |
+| **APT repository / index** | A server of `.deb` packages, and the `Packages` file listing them with versions, dependencies and checksums. |
 | **AppImage** | A single executable file made of a runtime and a compressed filesystem image holding an AppDir. |
 | **AppRun** | The program (usually a shell script) the runtime starts first; it prepares the environment and starts the app. |
 | **`bundle_libc`** | `pydeb2ai` mode that bundles glibc and starts the app through the bundled loader. |
+| **`.deb`** | A Debian package: control data (name, version, dependencies, install scripts) plus the files. |
+| **D-Bus** | The message bus desktop programs use to talk to each other. |
 | **`.desktop` file** | A text file describing a launcher: name, command, icon, categories. |
 | **`dlopen()`** | Loading a library while a program runs, rather than at start-up; invisible to `ldd`. |
 | **Dynamic loader** (`ld-linux`) | The program that loads a dynamically linked program's libraries and starts it. Part of glibc. |
@@ -470,17 +536,26 @@ Other points worth knowing:
 | **glibc** | The GNU C Library, the base library of almost every Linux program; a set of tightly coupled parts. |
 | **Host** | The system an AppImage runs on (in `pydeb2ai`, also the system it is built on). |
 | **Host check** | `pydeb2ai`'s comparison of what the bundle needs with what the host has. |
+| **`InRelease`** | A suite's signed list of the checksums of its indexes; the start of APT's chain of trust. |
+| **Maintainer scripts** | Scripts in a `.deb` that run when it is installed (`postinst`); not run when files are only unpacked. |
 | **Mount** | Make a disk or disk image appear as a folder. |
+| **`pkexec`** | A program that asks for the administrator password and runs one command as root. |
 | **Plug-in** | A shared library (or helper program) an app or library loads by itself from a folder. |
+| **Recommends** | A weaker package relation: wanted by most users, not needed to start. Optional plug-ins often hide here. |
 | **Relocatable** | Able to run from any folder, not only from where it was built to be installed. |
 | **Runtime** | The small program at the start of an AppImage file that mounts the image and starts `AppRun`. |
+| **SHA256** | A checksum: a fingerprint of a file that changes if any byte of it changes. |
 | **Shared library** (`.so`) | A file of ready-made functions that many programs load and share. |
 | **Shebang** | The `#!` first line of a script, naming its interpreter. |
+| **Smoke test** | A quick automatic start of a freshly built app, to catch problems that stop it from starting. |
 | **Shim** (wrapper) | A small script that takes the place of a program, prepares something, then starts the real program. |
 | **SONAME** | The name a shared library answers to, such as `libfoo.so.1`; changes when compatibility breaks. |
 | **SquashFS** | The standard compressed, read-only filesystem format inside AppImages. |
+| **Symbolic link** (symlink) | A small file that only names another path, like a shortcut. |
 | **Symbol** | A named function or variable a library provides; glibc symbols carry version tags such as `GLIBC_2.42`. |
+| **Suite** | A release of a distribution in APT terms: `trixie`, `forky`, `resolute`. |
 | **Type 2** | The current AppImage format: an ELF runtime followed by a SquashFS (or DwarFS) image. |
+| **Xvfb** | An X11 display server that draws into memory: a screen nobody sees. |
 
 ---
 

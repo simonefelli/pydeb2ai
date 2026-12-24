@@ -30,7 +30,6 @@ import re
 import shutil
 from typing import Dict, List, Optional, Sequence
 
-from .tools import apprun_name, fetch_pinned_tool
 
 log = logging.getLogger("pydeb2ai.apprun")
 
@@ -727,27 +726,7 @@ def render_libc_apprun(
         '    break\n'
         '  fi\n'
         'done\n'
-        '# Materialize a writable gdk-pixbuf loaders.cache with absolute mount paths.\n'
-        'if [ -z "${GDK_PIXBUF_MODULE_FILE:-}" ] && [ -d "$HERE/usr/lib" ]; then\n'
-        '  _PIXBUF_CACHE="$(find "$HERE/usr/lib" -maxdepth 4 -name \'loaders.cache\' 2>/dev/null | head -n 1)"\n'
-        '  if [ -n "$_PIXBUF_CACHE" ] && [ -s "$_PIXBUF_CACHE" ]; then\n'
-        '    _RT_DIR="${XDG_RUNTIME_DIR:-/tmp}"\n'
-        '    # Remove copies left by earlier launches: each is named after the PID of the\n'
-        '    # app that used it (exec keeps the PID), so a dead PID means a stale file.\n'
-        '    for _OLD in "$_RT_DIR"/appimage-pixbuf-loaders-*.cache; do\n'
-        '      [ -f "$_OLD" ] || continue\n'
-        '      _OLD_PID="${_OLD##*-}"\n'
-        '      _OLD_PID="${_OLD_PID%.cache}"\n'
-        '      if ! kill -0 "$_OLD_PID" 2>/dev/null; then rm -f "$_OLD" 2>/dev/null || true; fi\n'
-        '    done\n'
-        '    _RT_CACHE="$_RT_DIR/appimage-pixbuf-loaders-$$.cache"\n'
-        '    if sed "s|\\"usr/|\\"$HERE/usr/|g; s|\\"\\./lib/|\\"$HERE/usr/lib/|g" "$_PIXBUF_CACHE" > "$_RT_CACHE" 2>/dev/null; then\n'
-        '      export GDK_PIXBUF_MODULE_FILE="$_RT_CACHE"\n'
-        '    else\n'
-        '      export GDK_PIXBUF_MODULE_FILE="$_PIXBUF_CACHE"\n'
-        '    fi\n'
-        '  fi\n'
-        'fi\n'
+        + _SH_PIXBUF_CACHE
         + _SH_PYTHON
         + _SH_GI_TYPELIB
         + _SH_LIBHEIF
@@ -896,6 +875,33 @@ def render_union_apprun(
     )
 
 
+# Materialize a writable gdk-pixbuf loaders.cache with absolute mount paths (bundle_libc,
+# and native AppDirs since v1.1.6): the build writes AppDir-relative paths into the bundled
+# loaders.cache, and this copy points them at the mount.
+_SH_PIXBUF_CACHE = (
+    '# Materialize a writable gdk-pixbuf loaders.cache with absolute mount paths.\n'
+    'if [ -z "${GDK_PIXBUF_MODULE_FILE:-}" ] && [ -d "$HERE/usr/lib" ]; then\n'
+    '  _PIXBUF_CACHE="$(find "$HERE/usr/lib" -maxdepth 4 -name \'loaders.cache\' 2>/dev/null | head -n 1)"\n'
+    '  if [ -n "$_PIXBUF_CACHE" ] && [ -s "$_PIXBUF_CACHE" ]; then\n'
+    '    _RT_DIR="${XDG_RUNTIME_DIR:-/tmp}"\n'
+    '    # Remove copies left by earlier launches: each is named after the PID of the\n'
+    '    # app that used it (exec keeps the PID), so a dead PID means a stale file.\n'
+    '    for _OLD in "$_RT_DIR"/appimage-pixbuf-loaders-*.cache; do\n'
+    '      [ -f "$_OLD" ] || continue\n'
+    '      _OLD_PID="${_OLD##*-}"\n'
+    '      _OLD_PID="${_OLD_PID%.cache}"\n'
+    '      if ! kill -0 "$_OLD_PID" 2>/dev/null; then rm -f "$_OLD" 2>/dev/null || true; fi\n'
+    '    done\n'
+    '    _RT_CACHE="$_RT_DIR/appimage-pixbuf-loaders-$$.cache"\n'
+    '    if sed "s|\\"usr/|\\"$HERE/usr/|g; s|\\"\\./lib/|\\"$HERE/usr/lib/|g" "$_PIXBUF_CACHE" > "$_RT_CACHE" 2>/dev/null; then\n'
+    '      export GDK_PIXBUF_MODULE_FILE="$_RT_CACHE"\n'
+    '    else\n'
+    '      export GDK_PIXBUF_MODULE_FILE="$_PIXBUF_CACHE"\n'
+    '    fi\n'
+    '  fi\n'
+    'fi\n'
+)
+
 def render_native_apprun(
     env: Optional[Dict[str, str]] = None,
     extra_lib_dirs: Optional[Sequence[str]] = None,
@@ -946,6 +952,7 @@ def render_native_apprun(
         + _SH_PYTHON
         + _SH_GI_TYPELIB
         + _SH_LIBHEIF
+        + _SH_PIXBUF_CACHE
         + binpatch_pixbuf
         + gio_launch
         + custom_env
@@ -982,7 +989,7 @@ def write_apprun(
     union: bool,
     arch: str,
     env: Optional[Dict[str, str]] = None,
-    cache_dir: Optional[Path] = None,
+    cache_dir: Optional[Path] = None,  # unused since v1.1.6 (no upstream AppRun download)
     binpatch: bool = False,
     chdir_usr: bool = False,
     restore_host_env: bool = True,
@@ -993,9 +1000,8 @@ def write_apprun(
     the variables it changes, for the host programs the app opens (see
     `install_host_env_helpers`).
 
-    Mode precedence: `union` > `bundle_libc` > generated native script (when `env:`,
-    `binpatch:`, `chdir_usr:` or private library dirs need it) > upstream
-    `AppRun-<arch>` binary.
+    Mode precedence: `union` > `bundle_libc` > generated native script. Since v1.1.6 the
+    upstream `AppRun-<arch>` binary is no longer used: it always changed into `usr/`.
     """
     dest = appdir / "AppRun"
     # Private lib dirs are detected here and written into the script. AppRun is written
@@ -1010,7 +1016,6 @@ def write_apprun(
     gi_dirs = bundled_gi_typelib_dirs(appdir)
     host_env = host_env_var_names(env) if restore_host_env else None
 
-    script: Optional[str] = None
     if union:
         script = render_union_apprun(env, extra_lib_dirs=extra_lib_dirs, binpatch=binpatch, chdir_usr=chdir_usr,
                                      host_env=host_env)
@@ -1019,25 +1024,20 @@ def write_apprun(
         script = render_libc_apprun(env, extra_lib_dirs=extra_lib_dirs, binpatch=binpatch, chdir_usr=chdir_usr,
                                      host_env=host_env)
         label = "loader-aware bundle_libc AppRun"
-    elif env or extra_lib_dirs or binpatch or chdir_usr or gi_dirs:
+    else:
+        # Every native AppDir gets the generated script (v1.1.6). Up to v1.1.5 a minimal
+        # recipe (no env:, binpatch, private lib dirs or typelibs) got the upstream AppRun
+        # binary, which always changes into AppDir/usr: `nvim notes.txt` opened an empty
+        # AppDir/usr/notes.txt. The script only changes folder when chdir_usr asks for it.
         if gi_dirs and not (env or extra_lib_dirs or binpatch or chdir_usr):
-            log.info("Bundled GObject typelibs (%s): using the generated native AppRun, "
-                     "which sets GI_TYPELIB_PATH", ", ".join(gi_dirs))
+            log.info("Bundled GObject typelibs (%s): the native AppRun sets GI_TYPELIB_PATH",
+                     ", ".join(gi_dirs))
         script = render_native_apprun(env, extra_lib_dirs=extra_lib_dirs, binpatch=binpatch, chdir_usr=chdir_usr,
                                      host_env=host_env)
         label = "native POSIX /bin/sh AppRun"
     if script is not None and (binpatch or chdir_usr):
         label += " (cd $HERE/usr)"
 
-    if script is not None:
-        dest.write_text(script, encoding="utf-8")
-        os.chmod(dest, 0o755)
-        log.info("Generated %s", label)
-        return
-
-    # Minimal native recipe with no env, binpatch, or private libs: use the upstream
-    # AppRun binary (pinned and SHA256-checked, see tools.py). It cannot save the host
-    # environment, so these AppImages get no host-env helpers.
-    cached = fetch_pinned_tool(apprun_name(arch), cache_dir or appdir.parent / ".cache")
-    shutil.copyfile(cached, dest)
+    dest.write_text(script, encoding="utf-8")
     os.chmod(dest, 0o755)
+    log.info("Generated %s", label)
