@@ -69,8 +69,13 @@ The launcher script `./pydeb2ai` is executable (`0755`) and automatically adds `
 | `update-mime-database` | `shared-mime-info` | Compiles bundled MIME databases |
 | `gdk-pixbuf-query-loaders` | `libgdk-pixbuf2.0-bin` | Generates `loaders.cache` for native (non-`bundle_libc`) builds |
 | `Xvfb`, `dbus-run-session` | `xvfb`, `dbus-bin` | The smoke test after each build (v1.0.55): a private X display and session bus for the app. Without `Xvfb` the test is skipped with an INFO line |
+| `sqv` or `gpgv` | `sqv` / `gpgv` | Check each source's signed `InRelease` (v1.0.65). One of them comes with APT on every Debian or Ubuntu system. Without either, the indexes are used unverified, with an INFO line |
+| APT keyrings | `debian-archive-keyring`, `ubuntu-keyring` | The keys `sqv`/`gpgv` check against. Building from Ubuntu sources on Debian needs `ubuntu-keyring`; a PPA needs its key in `/etc/apt/keyrings` and `[signed-by=...]` on its `sources:` line |
+| `ar`, `tar`, `zstd` | `binutils`, `tar`, `zstd` | Fallback extraction when `dpkg-deb` is missing |
 | `gcc`, `strip` | `build-essential` | Only needed for legacy `union: true` recipes |
 | `appimagetool` | *(auto-downloaded)* | Automatically cached to `~/.cache/pydeb2ai/appimagetool-<arch>.AppImage` if not on `PATH` |
+
+On the machines that **run** the AppImages, `pkexec` (`polkitd`, `pkexec`) is needed only for apps built with `root_launcher:` (GParted, GSmartControl), and the libraries the build's `Host must provide` line names must be installed (for example `libjack-jackd2-0` for Audacity, Kdenlive and Shotcut).
 
 ---
 
@@ -165,7 +170,13 @@ Since v1.0.44, under `bundle_libc`, `--draft` adds `loader_in_bin: true` when th
 * `APPIMAGE_DEBUG_LOG=/tmp/app.log` — Supported by `bundle_libc` `AppRun` scripts; logs `HERE`, `LOADER`, `LIB_PATH`, `TARGET_BIN`, `SCRIPT_INTERP`, arguments, and full stdout/stderr to the specified file. Since v1.0.61 the log also lists the whole environment the app starts with (sorted, after AppRun's changes), like sharun's `SHARUN_PRINTENV`; it can contain tokens from your session, so check it before sharing.
 * `PYDEB2AI_KEEP_LD_PRELOAD=1` — (v1.0.61, `bundle_libc` only) keep the host's `LD_PRELOAD`. By default AppRun drops it (sharun does the same): the preloaded host libraries (gtk3-nocsd, gamemode, MangoHud, a Steam overlay) were built for the host's glibc and toolkit, but the bundled loader would resolve all their dependencies through the bundle. Host programs the app opens get the host's value back like the rest of the environment. A recipe that needs a preload sets `LD_PRELOAD` in `env:`, which still applies.
 * `PYDEB2AI_KEEP_ENV=1` — Host programs the app opens (browser, file manager, terminal through `xdg-open` or a GLib launch) keep the AppImage's environment instead of getting the host's back (v1.0.52, see [Host Programs Get the Host's Environment](#host-programs-get-the-hosts-environment-v1052)). For comparing behaviour; normally not needed.
-* `NO_GLIBC_VERSION=1` — When set at **build time**, omits the `.glibc2.xx` suffix from the generated `VERSION` string.
+* `PYDEB2AI_ROOT_LAUNCHER_AS_USER=1` — (v1.1.3, `root_launcher:` apps only) start the program as the current user instead of asking `pkexec` for root. The smoke test sets it; it is also handy to look at such an app without a password prompt.
+
+Environment variables read at **build time**:
+* `NO_GLIBC_VERSION=1` — omits the `.glibc2.xx` suffix from the generated `VERSION` string.
+* `XDG_CACHE_HOME` — moves `~/.cache/pydeb2ai` (pinned tools and the shared `.deb` cache) to `$XDG_CACHE_HOME/pydeb2ai`, as other desktop programs do.
+* `PYDEB2AI_DEB_CACHE`, `PYDEB2AI_NO_VERIFY_RELEASE`, `PYDEB2AI_LOG`, `BUNDLE_LIBC`, `ARCH` — the same as the options in the table above.
+* `PYDEB2AI_RUNTIME_FILE=/path/to/runtime` — use another AppImage runtime file instead of the pinned one (see [Pinned Tool Downloads](#pinned-tool-downloads-v1052)).
 
 ---
 
@@ -246,13 +257,13 @@ script:
 Understanding the exact execution order helps when writing `script:` or `post_script:` hooks:
 
 1. **Recipe Parse & Validation:** Parses YAML and rejects unknown/misindented keys.
-2. **Work Dir Setup:** Creates `./<app>/` (`.deb` cache is preserved across runs) and wipes `./<app>/<app>.AppDir` for a clean build.
+2. **Work Dir Setup:** Creates `./<app>/` (its `.deb`s are kept across runs) and wipes `./<app>/<app>.AppDir` for a clean build. See [Where pydeb2ai Keeps Files](#where-pydeb2ai-keeps-files-and-when-to-clean-up) for what stays on disk afterwards.
 3. **Acquisition & APT Resolution:**
    * Fetches `ghreleases`, runs `ingredients.script`, copies/downloads `ingredients.debs`.
-   * Indexes local `.deb`s via `dpkg-deb -f` and remote APT `Packages.gz`/`Packages.xz` in memory.
+   * Indexes local `.deb`s via `dpkg-deb -f` and remote APT `Packages.gz`/`Packages.xz` in memory. Since v1.0.65 each source's signed `InRelease` is checked first and every `Packages` file against it (see [Signed APT Indexes](#signed-apt-indexes-v1065)).
    * Recursively resolves `Pre-Depends`, `Depends`, `Provides` virtual packages, and `|` alternatives, honoring `excludedeblist`, `exclude`, `bundle_libc`, and `include_debs`.
    * **Host check, packages (v1.0.48):** compares the versioned `Depends` of every resolved package on packages left to the host with the host's `/var/lib/dpkg/status`, and resolves the library packages the host has too old or not at all (see [Host Check](#host-check-v1048)). Runs in `--dry-run` too.
-   * Downloads missing `.deb`s into `./<app>/` (skips already-cached files), after the whole tree (host check included) is resolved and 6 at a time since v1.0.56 (`--jobs`). The log shows `Downloading N .deb(s) (X MiB), 6 at a time...`, one `DOWNLOADED [i/N]` line per file and the time taken. A download that fails with a network error is tried twice more before the build stops. Since v1.0.47 every `.deb` from an APT index, downloaded or cached, is checked against the index's `SHA256:`; a cached file that doesn't match is downloaded again, a download that doesn't match stops the build.
+   * Downloads missing `.deb`s into `./<app>/` (skips already-cached files), after the whole tree (host check included) is resolved and 6 at a time since v1.0.56 (`--jobs`). The log shows `Downloading N .deb(s) (X MiB), 6 at a time...`, one `DOWNLOADED [i/N]` line per file and the time taken. A download that fails with a network error is tried twice more before the build stops. Since v1.0.47 every `.deb` from an APT index, downloaded or cached, is checked against the index's `SHA256:`; a cached file that doesn't match is downloaded again, a download that doesn't match stops the build. Since v1.0.64 a `.deb` missing from `./<app>/` is first looked for in the [shared `.deb` cache](#shared-deb-cache-v1064), and every checked `.deb` is added to it.
    * If `--dry-run` is set, prints the summary and exits here.
 4. **Extraction:** Runs `ingredients.post_script`, then extracts only the `active_debs` into `<app>.AppDir`.
 5. **Initial AppDir Setup:**
@@ -275,7 +286,7 @@ Understanding the exact execution order helps when writing `script:` or `post_sc
    * Strips blacklisted system libraries (`data/excludelist`), honoring `bundle_libc`, `include_libs` and the host check, and removes `usr/include`, `usr/lib/cmake`, `usr/lib/pkgconfig`, and the `*.la` files in the library dirs (`usr/lib`, `usr/lib/<triplet>`, `lib/...`). Since v1.1.4 `*.la` files in other dirs are kept, with `installed=no`: they are libtool modules, and libltdl opens a module through its `.la` file. ImageMagick's 130+ format modules (`coders/png.la`) are loaded that way; without them the AppImage could read no image at all ("no decode delegate for this image format"), and with `installed=yes` libltdl tried the host's copy in the compiled-in `libdir` first.
 9b. **Command-line programs without a `.desktop` file (v1.1.2):** when no `.desktop` file exists anywhere in the AppDir after `script:` (gnuplot), the build writes `<app>.desktop` with `Exec=` the `usr/bin` program named after the app (else the shortest `usr/bin/<app>*`), `Terminal=true` and `Categories=Utility;`, plus a generic placeholder icon (a `>_` prompt) when no icon of that name is bundled. Both are INFO lines. A GUI app that lacks a `.desktop` file should put its own at the AppDir root in `script:`. Earlier, right after extraction, the links that the packages' `update-alternatives --install` calls would make (`usr/bin/gnuplot -> gnuplot-qt` and its `--slave` links) are created from their `postinst` text: the highest priority whose program is bundled wins, and an existing file is never replaced (INFO `Debian alternatives ...`).
 10. **Icon Finalization & `post_script:`:** Strips icon extensions in `.desktop`, ensures `.DirIcon` PNG (highest-res PNG or 256×256 SVG conversion; since v1.1.1 an XPM-only icon such as Links2's `usr/share/pixmaps/links2.xpm` is converted to PNG with `convert`, or copied as `<Icon>.xpm`, and an icon that is not in the AppDir at all is a WARNING; since v1.1.2 the build then writes a generic placeholder `<Icon>.png` instead of letting appimagetool stop), runs `post_script:`, and normalizes permissions (`chmod -R a+rX`). It also clears setuid/setgid bits: AppImages are mounted `nosuid`, so the bits never apply, and appimagetool warns about each such file (e.g. PAM's `usr/sbin/unix_chkpwd`, pulled in through polkit).
-11. **Type 2 Packaging:** Scans ELF binaries for highest `GLIBC_2.x` symbol, invokes cached `appimagetool`, and moves the final `.AppImage` (and any `.zsync`) to the resolved output target.
+11. **Type 2 Packaging:** Writes the [bundle manifest](#bundle-manifest-and---outdated-v1064) (`usr/share/pydeb2ai/manifest.json`), scans ELF binaries for highest `GLIBC_2.x` symbol, invokes cached `appimagetool`, and moves the final `.AppImage` (and any `.zsync`) to the resolved output target.
 12. **Smoke Test (v1.0.55):** starts the AppDir's `AppRun` under `Xvfb` for 10 seconds and logs what went wrong (see [Smoke Test After Each Build](#smoke-test-after-each-build-v1055)). It runs after packaging, so nothing the app writes can end up in the AppImage, and it never fails the build.
 
 ---
@@ -425,7 +436,37 @@ For each AppImage, `--outdated` takes the manifest out with the AppImage runtime
 It builds and changes nothing. AppImages built before v1.0.64 have no manifest and are reported as such. The exit code is 1 only when nothing could be checked.
 
 ### Shared `.deb` Cache (v1.0.64)
-Each app's build keeps its `.deb`s in `./<app>/`, so before v1.0.64 the same Qt, KDE Frameworks or GTK packages were downloaded again for every app. Now every `.deb` whose SHA256 matched the APT index is also put into `~/.cache/pydeb2ai/debs` (a hard link when both are on the same file system, so it takes no extra space; a copy otherwise), and a build takes a `.deb` it lacks from there instead of downloading it, after checking its SHA256 against the index again. A copy that does not match is deleted and downloaded. The log says `Shared .deb cache: 96 .deb(s) taken from ... instead of downloaded` (gThumb after Font Manager in a trixie test: 34 downloads instead of 130). `.deb`s no build used for 90 days are deleted from the shared directory at the end of the APT phase. `--deb-cache DIR` (or `PYDEB2AI_DEB_CACHE`) moves it, `--no-deb-cache` turns it off. Local `.deb`s are never put there.
+Each app's build keeps its `.deb`s in `./<app>/`, so before v1.0.64 the same Qt, KDE Frameworks or GTK packages were downloaded again for every app. Now every `.deb` whose SHA256 matched the APT index is also put into `~/.cache/pydeb2ai/debs` (a hard link when both are on the same file system, so it takes no extra space; a copy otherwise), and a build takes a `.deb` it lacks from there instead of downloading it, after checking its SHA256 against the index again. A copy that does not match is deleted and downloaded. The log says `Shared .deb cache: 96 .deb(s) taken from ... instead of downloaded` (gThumb after Font Manager in a trixie test: 34 downloads instead of 130). `.deb`s no build used for 90 days are deleted from the shared directory at the end of the APT phase. `--deb-cache DIR` (or `PYDEB2AI_DEB_CACHE`) moves it, `--no-deb-cache` turns it off. Local `.deb`s are never put there. The directory is `$XDG_CACHE_HOME/pydeb2ai/debs` when `XDG_CACHE_HOME` is set. When and how to empty it by hand is in the next section.
+
+### Where pydeb2ai Keeps Files, and When to Clean Up
+A build writes in the directory you start it from and in your cache directory:
+
+| Path | What it holds | Size | Safe to delete? |
+| :--- | :--- | :--- | :--- |
+| `./out/` (or the `-o` target) | The finished AppImages (and `.zsync` files) | One AppImage per build | Only the AppImages you no longer want |
+| `./<app>/*.deb` | The app's `.deb`s (and copies of its local ones), kept for its next build. A package update adds the new version's file; the old one stays and is never used again | Grows with every update | Yes, when no build runs: the next build takes them from the shared cache or downloads them |
+| `./<app>/<app>.AppDir/` | The unpacked bundle of the last build, wiped at the start of the next one | The uncompressed bundle, several times the AppImage's size | Yes. `--lint` uses it to compare `env:` values (see [Recipe Lint](#recipe-lint---lint-v1065)) |
+| `./<app>/smoke-test-output.log`, `smoke-test-screenshot.png` | The last smoke test's app output and screenshot | Small | Yes |
+| `./pydeb2ai-<recipe>-<timestamp>.log` | One debug log per build | A few MB | Yes, once you no longer need it |
+| `~/.cache/pydeb2ai/debs/` | The [shared `.deb` cache](#shared-deb-cache-v1064) | Hundreds of MB to several GB | Yes, when no build runs |
+| `~/.cache/pydeb2ai/` (other files) | The pinned `appimagetool`, runtime, `uruntime` and upstream `AppRun` | A few MB | Yes; they are downloaded and checked again on the next build |
+
+**The shared `.deb` cache normally needs no care.** At the end of its APT phase every build deletes the cached `.deb`s that were neither downloaded nor taken from the cache in the last 90 days (the app directories' copies are never touched), and every cached `.deb` is checked against the current index's SHA256 before it is used, so a damaged or outdated file is never bundled. Purging it by hand is only worth it:
+* when you need disk space;
+* after you stop building for a release (for example the cross-release recipes once the host itself is upgraded), if you do not want to wait the 90 days;
+* when you want the next builds to download everything again from the mirrors.
+
+```sh
+du -sh ~/.cache/pydeb2ai/debs             # how big it is
+rm -rf ~/.cache/pydeb2ai/debs             # empty it (no build may be running)
+```
+
+**Clearing only the shared cache often frees little.** On one file system a cached `.deb` and the copy in `./<app>/` are hard links to the same file, so its space is only freed when both are gone. `find ~/.cache/pydeb2ai/debs -links 1` lists the cached `.deb`s that no app directory holds any more (the ones deleting the cache would free at once). To free the most space, also delete the `.deb`s in the app directories, which keep superseded versions forever:
+```sh
+rm -f ./*/*.deb                           # every app's .debs, in the directory you build in
+rm -rf ./<app>/<app>.AppDir               # an app's unpacked bundle
+```
+`./<app>/` also holds copies of a recipe's local `.deb`s (`ingredients.debs`, such as Zoom's or Pdfbooklet's), GitHub release assets and whatever an `ingredients.script:` downloaded. Deleting those copies is fine as long as the original files the recipe names still exist: they are copied again on the next build. Do not delete the originals, which cannot be downloaded again. After a clean-up the next builds download again, which is slower but gives the same AppImages.
 
 ### Signed APT Indexes (v1.0.65)
 Each `.deb` has been checked against the `SHA256:` of its `Packages` index since v1.0.47, but the index itself was trusted as downloaded, and most mirrors are plain http. Since v1.0.65 the build closes the chain the way APT does: for every source line it downloads the suite's `InRelease`, checks its signature with the host's own tool and keys, and checks each `Packages` file against the SHA256 list inside the signed text before reading it.
@@ -685,10 +726,6 @@ Added by hand:
 
 Host side: OpenGL/Vulkan drivers and `libjack.so.0` come from the host. Ubuntu ships no CUDA, OptiX or HIP kernels, so Cycles renders on the CPU only. Known harmless: "Draco mesh compression is not available" on glTF export, and "CUEW/HIPEW initialization failed" warnings.
 
-`verified_yml/resolute_on_trixy/Darktable-resolute.yml` runs darktable 5.4.1 (GTK3, Lua, OpenCL) from Ubuntu 26.04 on trixie (about 190 MB). It is the plain `pydeb2ai --draft darktable --dist resolute --host trixie` output with nothing added by hand: `loader_in_bin: true` (libdarktable looks up its own executable to find its data), `binpatch_files:` for `libdarktable.so` and `darktable-rs-identify`, and the automatic helper wrapping for `darktable-cli` and the other tools. Up to v1.0.53 the draft also listed the geotagging module, whose only `/usr` strings are the host's `zone.tab` paths; patched, its time zone list came up empty, so since v1.0.54 `--draft` leaves time zone paths alone. darktable finds the bundled lensfun lens database by itself (it falls back to `<datadir>/../lensfun` when `/usr/share/lensfun` is missing). OpenCL GPU drivers (ICDs under `/etc/OpenCL/vendors`) come from the host.
-
-`verified_yml/resolute_on_trixy/Shotcut-resolute.yml` runs Shotcut 26.01.30 (Qt6/QML, MLT 7) from Ubuntu 26.04 on trixie (about 250 MB). It is the plain `pydeb2ai --draft shotcut --dist resolute --host trixie` output with nothing added by hand (v1.0.62). The draft adds `loader_in_bin: true` (Shotcut runs `melt-7` and `ffmpeg` from its own directory), `binpatch_files:` for `usr/bin/shotcut`, the Qt SQLite driver for Shotcut's thumbnail database, and `ffmpeg`, which Shotcut needs for Convert, Reverse, screen capture and subtitles but does not depend on. The build wraps `melt-7`, `ffmpeg` and `ffprobe` and sets the MLT and frei0r variables itself. MLT's FFmpeg module (`libmltavformat.so`) also links `libjack.so.0`, which the host provides (`libjack-jackd2-0` or `pipewire-jack`): on a host without it Shotcut opens no media files, and since v1.0.62 the smoke test says so with a WARNING.
-
 ### L. An App That Needs Absolute Data Paths (`Emacs.yml`, v1.1.4)
 `verified_yml/trixy_on_trixy/Emacs.yml` runs GNU Emacs 30.1 (GTK3) from trixie, native (about 130 MB). The plain `--draft emacs-gtk` relocates `usr/bin/emacs-gtk`, and the build works, but Emacs then knows its Lisp dir only as `././/share/emacs/30.1/lisp`: Emacs adds the subdirectories of a Lisp dir only when its name is absolute, so most packages could not load ("Cannot open load file: No such file or directory, message"). The recipe drops `binpatch_files:` and uses Emacs' own variables instead:
 * **`env:`** `EMACSLOADPATH`, `EMACSDATA`, `EMACSDOC` and `EMACSPATH` with `$HERE` paths to the bundled `share/emacs/30.1/{site-lisp,lisp,etc}` and `libexec/emacs/30.1/x86_64-linux-gnu`.
@@ -705,6 +742,12 @@ Checked in a `debian:trixie` container: the start screen, `message` and `org` lo
 
 ### O. An LV2 Effects Host From Forky (`Easyeffects-forky.yml`, v1.1.5)
 `verified_yml/forky_on_trixy/Easyeffects-forky.yml` runs EasyEffects 8.3 (Qt6/Kirigami) from forky on trixie (`bundle_libc: true`, about 260 MB). It is the plain `pydeb2ai --draft easyeffects --dist forky --host trixie` output plus `startup_wm_class: easyeffects`. The draft adds the LV2 plugin packages EasyEffects only recommends (`lsp-plugins-lv2`, `calf-plugins`, `mda-lv2`, `zam-plugins`), and AppRun sets `LV2_PATH` to the bundled plugins. EasyEffects needs a running PipeWire on the host; without one it quits at start ("Could not create PipeWire context"), as in the build's smoke test.
+
+### P. A Plain Draft With Nothing Added (`Darktable-resolute.yml`, v1.0.54)
+`verified_yml/resolute_on_trixy/Darktable-resolute.yml` runs darktable 5.4.1 (GTK3, Lua, OpenCL) from Ubuntu 26.04 on trixie (about 190 MB). It is the plain `pydeb2ai --draft darktable --dist resolute --host trixie` output with nothing added by hand: `loader_in_bin: true` (libdarktable looks up its own executable to find its data), `binpatch_files:` for `libdarktable.so` and `darktable-rs-identify`, and the automatic helper wrapping for `darktable-cli` and the other tools. Up to v1.0.53 the draft also listed the geotagging module, whose only `/usr` strings are the host's `zone.tab` paths; patched, its time zone list came up empty, so since v1.0.54 `--draft` leaves time zone paths alone. darktable finds the bundled lensfun lens database by itself (it falls back to `<datadir>/../lensfun` when `/usr/share/lensfun` is missing). OpenCL GPU drivers (ICDs under `/etc/OpenCL/vendors`) come from the host.
+
+### Q. A Plain Draft for a Video Editor (`Shotcut-resolute.yml`, v1.0.62)
+`verified_yml/resolute_on_trixy/Shotcut-resolute.yml` runs Shotcut 26.01.30 (Qt6/QML, MLT 7) from Ubuntu 26.04 on trixie (about 250 MB). It is the plain `pydeb2ai --draft shotcut --dist resolute --host trixie` output with nothing added by hand (v1.0.62). The draft adds `loader_in_bin: true` (Shotcut runs `melt-7` and `ffmpeg` from its own directory), `binpatch_files:` for `usr/bin/shotcut`, the Qt SQLite driver for Shotcut's thumbnail database, and `ffmpeg`, which Shotcut needs for Convert, Reverse, screen capture and subtitles but does not depend on. The build wraps `melt-7`, `ffmpeg` and `ffprobe` and sets the MLT and frei0r variables itself. MLT's FFmpeg module (`libmltavformat.so`) also links `libjack.so.0`, which the host provides (`libjack-jackd2-0` or `pipewire-jack`): on a host without it Shotcut opens no media files, and since v1.0.62 the smoke test says so with a WARNING.
 
 ---
 
@@ -723,7 +766,7 @@ Checked in a `debian:trixie` container: the start screen, `message` and `org` lo
   * `Largest bundled packages (.deb size)`: the ten biggest `.deb`s, to spot candidates for `exclude:` (Kdenlive's 38 MB `breeze-wallpaper`).
   * (v1.0.39, `bundle_libc` only) `WARNING N program(s) outside the bin dirs are named in bundled binaries but would start with the host's loader and glibc`: programs another bundled file names (so it probably starts them by path) that no `wrap_bins:` entry covers. Without a wrapper they fail on the host (OBS's `obs-ffmpeg-mux`: "libobs.so.30: cannot open shared object file"). Add the app's own ones to `wrap_bins:`. Library tools such as glib's `gio-launch-desktop` and libv4l's `ov511-decomp` also show up here. Programs nothing names (udev tools, `glib-compile-schemas`) are listed at `INFO` level. Since v1.0.47 `auto_wrap_bins` wraps the named ones, so this WARNING only appears with `auto_wrap_bins: false`.
 * **Warning recap (v1.0.47):** the closing summary repeats every WARNING of the run, shortened to one line each (`Warnings  : 2 (shortened here; ...)`), or says `Warnings  : none`. A failed build recaps the warnings logged before the error.
-* **`SHA256 of N downloaded or cached .deb(s) matches the APT index` (v1.0.47):** every `.deb` from an APT index was checked. The indexes themselves are not signature-checked, so this guards against corrupt, truncated or swapped files, not against a tampered mirror.
+* **`SHA256 of N downloaded or cached .deb(s) matches the APT index` (v1.0.47):** every `.deb` from an APT index was checked. Since v1.0.65 the indexes are checked too, against the suite's signed `InRelease` (see [Signed APT Indexes](#signed-apt-indexes-v1065)), so together with the `Signed indexes: InRelease signature OK` line this also guards against a tampered mirror. For a source line logged as `Signed indexes: not verified, ...` it still guards only against corrupt, truncated or swapped files.
 * **`binpatch_files:` log lines (v1.0.39)** name the `/usr` paths each file contained, e.g. `relocated /usr -> ././ in usr/lib/x86_64-linux-gnu/libobs.so.30 (/usr/share/obs, /usr/local/share, /usr/lib/x86_64-linux-gnu)`.
 * **Trace runtime launches (`bundle_libc`):**
   ```sh
@@ -739,6 +782,9 @@ Checked in a `debian:trixie` container: the start screen, `message` and `org` lo
   * *`Unknown top-level key 'exclude' (did you mean to indent 'exclude:' under 'ingredients:'?)`*: Indent `exclude:` two spaces under `ingredients:`.
   * *`Recipe script failed with exit code 127`*: Do not wrap single-line `script:` commands in outer YAML quotes (`- '...'`); `script:` lines are executed as raw bash.
   * *`N APT source(s) unreachable, stopping so no package comes from the wrong archive`* (v1.0.46): no `Packages` index could be read for any component of the listed `sources:`/`ppas:` line, so the build (and `--draft`) stops instead of quietly taking the package from the other sources, e.g. the main archive's older version instead of the PPA's (gThumb 3.12 instead of 4). Each line shows the reason (`HTTP Error 404`, `403 Forbidden`, a proxy or DNS error). Check the network or proxy, the PPA's `owner/name` spelling and that the PPA publishes for the recipe's `dist` (Launchpad's `+packages` page), or comment the line out to build without it. A line where only some components are missing (e.g. a repo without `non-free`) logs a WARNING and the build goes on; a published but empty index (a fresh `-security` pocket) is fine.
+  * *`.../InRelease: the signature is BAD`* or *`SHA256 ... differs from the signed InRelease`* (v1.0.65): the mirror or a proxy served files the archive did not sign. Try again later or with another mirror; `--no-verify-release` only to confirm that this is the cause (see [Signed APT Indexes](#signed-apt-indexes-v1065)).
+  * *`Signed indexes: not verified, no key for its signature on this host ...`* (INFO): the build goes on unverified for that line. For Ubuntu sources on Debian install `ubuntu-keyring`; for a PPA, put its key in `/etc/apt/keyrings` and add `[signed-by=...]` to its `sources:` line.
+  * *`No space left on device`*: old `.deb` versions in `./<app>/`, unpacked AppDirs and the shared cache add up over many builds; see [Where pydeb2ai Keeps Files](#where-pydeb2ai-keeps-files-and-when-to-clean-up).
   * *`Unresolved package (virtual or missing from repo)`*: Verify the exact Debian package name for your target suite (e.g. `qt6-svg-plugins` instead of `qtsvg6-plugins` in Debian Forky).
   * *Missing shared library at runtime*: Check whether it was stripped by `data/excludelist` (add to `include_libs:`) or lives in a nested subdirectory deeper than 1 level under `usr/lib/<multiarch>/` (append that path to `LIB_PATH` or `LD_LIBRARY_PATH`).
   * *Proprietary launcher resets `LD_LIBRARY_PATH` (e.g. `ZoomLauncher`)*: If a wrapper binary overwrites `LD_LIBRARY_PATH` to its own directory (`usr/bin/`), symlink the remaining non-blacklisted libraries in `post_script:` (after library pruning) rather than moving them in `script:`:

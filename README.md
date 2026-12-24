@@ -48,7 +48,8 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
 * `python3` (3.9+)
 * `dpkg-deb` (or `ar` + `tar` + `zstd`)
 * `desktop-file-validate` (`desktop-file-utils`)
-* Optional: `convert` (`imagemagick`, for SVG-to-PNG `.DirIcon` fallback), `glib-compile-schemas`, `update-mime-database`, `gcc` (only for legacy `union: true` recipes)
+* `sqv` or `gpgv` and the archive keyrings (`debian-archive-keyring`; `ubuntu-keyring` for Ubuntu sources on Debian), to check the signed APT indexes. Both come with APT; without them the indexes are used unverified, with an INFO line.
+* Optional: `xvfb` and `dbus-bin` (the smoke test after each build), `convert` (`imagemagick`, for SVG/XPM-to-PNG `.DirIcon` fallback), `glib-compile-schemas`, `update-mime-database`, `gcc` (only for legacy `union: true` recipes)
 
 ### Running Built AppImages (FUSE 3 & FUSE-less Fallback)
 * **Default (`appimagetool` / SquashFS):** Uses the modern `AppImage/type2-runtime`, which works natively with **`fuse3`** (`fusermount3`) on Debian Trixie, Ubuntu 24.04+, and other modern distros—**legacy `libfuse2` is not required**. On hosts without FUSE, pass `--appimage-extract-and-run` (or set `APPIMAGE_EXTRACT_AND_RUN=1`).
@@ -78,10 +79,24 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
 # Pack with DwarFS via uruntime (smaller on large bundles + automatic FUSE-less fallback)
 ./pydeb2ai --dwarfs ./Sigil.yml
 
+# Build every recipe of a directory, with a summary table at the end
+./pydeb2ai verified_yml/trixy_on_trixy/
+
+# Check recipes for wrong or outdated lines without building
+./pydeb2ai --lint verified_yml/*/
+
+# List which built AppImages have package updates and need a rebuild
+./pydeb2ai --outdated out/
+
 # Check version or all CLI options
 ./pydeb2ai --version
 ./pydeb2ai --help
 ```
+
+### Where Files Go, and Cleaning Up
+A build writes the AppImage to `./out/`, a debug log `./pydeb2ai-<recipe>-<timestamp>.log`, and a work directory `./<app>/` with the app's `.deb`s and the unpacked `<app>.AppDir`. Checked `.deb`s are also shared between recipes in `~/.cache/pydeb2ai/debs` (`$XDG_CACHE_HOME/pydeb2ai/debs` when that is set), next to the pinned `appimagetool` and runtime.
+
+The shared cache cleans itself: each build deletes `.deb`s unused for 90 days, and every cached `.deb` is checked against the index before use. The `./<app>/` directories do not: they keep every superseded `.deb` version. To free disk space, with no build running, delete `./<app>/*.deb` and `./<app>/<app>.AppDir`, and if you like `~/.cache/pydeb2ai/debs` (on one file system the two hold the same files as hard links, so emptying only the cache frees little). The next builds just download again. Details: [manual.md, Where pydeb2ai Keeps Files](manual.md#where-pydeb2ai-keeps-files-and-when-to-clean-up).
 
 ---
 
@@ -95,7 +110,7 @@ GitHub runs the same suite on Python 3.9 and 3.13 for every pull request and eve
 
 ## Releases
 
-Releases are tagged `vX.Y.Z` and published on the repository's GitHub Releases page with a ZIP of the tree; what changed is in [`CHANGELOG.md`](CHANGELOG.md).
+Releases are tagged `vX.Y.Z` and published on the repository's GitHub Releases page with a ZIP and a `.tar.gz` of the tree; what changed is in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
