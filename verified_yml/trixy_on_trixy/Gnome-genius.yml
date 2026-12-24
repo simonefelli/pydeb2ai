@@ -1,0 +1,19 @@
+# Genius Mathematics Tool, GTK 3 window (gnome-genius); the command-line version is Genius.yml.
+# From a plain `--draft gnome-genius`, built and started by the user on trixie with v1.1.2 (Warnings none).
+# binpatch is needed for the same reason as in Genius.yml (its library is only found by its /usr path). The
+# window class is the one the smoke test saw.
+app: gnome-genius
+binpatch: true
+prune_docs: true
+startup_wm_class: Gnome-genius
+
+ingredients:
+  dist: trixie
+  sources:
+    - deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+    - deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+    - deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+  packages:
+    - gnome-genius
+    - librsvg2-common

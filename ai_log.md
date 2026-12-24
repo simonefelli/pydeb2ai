@@ -8,7 +8,7 @@
 
 ## Current State (v1.1.2, 2026-12-24)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 85 verified recipes, 409 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 86 verified recipes, 410 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -37,8 +37,8 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 85 verified recipes, 409 `unitte
 4. **Package:** `appimagetool` or `uruntime` into `./out/` or the `-o`/`output:` target.
 5. **Smoke test (v1.0.55):** the AppDir's `AppRun` under Xvfb for 10 s (`--no-smoke-test`, `--smoke-test-seconds`, `smoke_test: false`); only logs. Then the timing summary and warning recap.
 
-### Verified recipes (`verified_yml/`, 85)
-* `trixy_on_trixy/` (32) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50), plus Dia (v1.0.56), Links2 (v1.1.1), Gnuplot and Genius (v1.1.2) in trixie.
+### Verified recipes (`verified_yml/`, 86)
+* `trixy_on_trixy/` (33) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50), plus Dia (v1.0.56), Links2 (v1.1.1), Gnuplot, Genius and Gnome-genius (v1.1.2) in trixie.
 * `forky_on_trixy/` (11, Dia since v1.0.56), `resolute_on_trixy/` (12: Audacity, Blender, darktable, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio, Shotcut), `stonking_on_trixy/` (2): cross-release, `bundle_libc: true`.
 
 ### Known caveats
@@ -814,4 +814,5 @@ The user's Gnuplot and Genius builds from plain drafts (trixie on trixie) stoppe
 * **`--draft` (`DebInspection.desktop_files`):** no `.desktop` file in the app's packages adds a `# Note` (the build writes a terminal launcher and a placeholder icon). With `binpatch: true` it adds a comment that AppRun then works in `usr/`, so file names typed inside the program are relative to it. Checked: the draft-built gnuplot wrote `set output "rel.png"` into `AppDir/usr/` (a read-only mount in the AppImage), not the user's directory.
 * **Gnuplot recipe (`verified_yml/trixy_on_trixy/Gnuplot.yml`):** the draft without `binpatch`; gnuplot's own variables point at the AppDir (`GNUPLOT_DRIVER_DIR`, `GNUHELP`, `GNUPLOT_PS_DIR`, `GNUPLOT_LUA_DIR`, `GNUPLOT_LIB`). In a `debian:trixie` container (normal user): built (77 MB, `gnuplot-6.0.2.glibc2.38`), `Warnings: none`, smoke test "quit by itself (exit code 0)" (stdin is `/dev/null`); from a work directory, `set output "rel.png"` wrote there, `load "colors_podo.gp"` found the bundled file, `help splot` worked, and the `qt`, `wxt` and `x11` terminals drew a 3D plot on Xvfb (screenshots checked).
 * **Genius recipe (`verified_yml/trixy_on_trixy/Genius.yml`):** the user's plain `--draft genius` failed the same way (no `.desktop` file, no icon). Unchanged, it builds with v1.1.2 (7 MB, `Warnings: none`). `binpatch` stays: `usr/bin/genius` only knows `/usr/share` for `genius/gel/lib.cgel` and has no variable for it. In the container `Factors(2^32+1)` and `NumericalIntegral(sin,0,pi)` gave the right results (library loaded), and `AppRun t.gel` from a work directory ran the file; `load t.gel` at the prompt fails (cwd is `usr/`), `load /full/path/t.gel` works. Noted in the recipe header.
-* **Docs & Tests:** `README.md` (recipe count), `manual.md` (version, lifecycle step 9b, icons, native sets, test list), `CHANGELOG.md`, this file. Added 14 tests (409 total) in `tests/test_v112.py`; the recipe count tests expect 85 and Gnuplot and Genius in the trixie set.
+* **Gnome-genius recipe (`verified_yml/trixy_on_trixy/Gnome-genius.yml`):** the GTK 3 version, from the user's plain `--draft gnome-genius` built and run with v1.1.2 on their trixie machine: `Warnings: none`, window "Genius 1.0.27" after 0.5 s, still running after 10 s. It ships a `.desktop` file; the draft plus `startup_wm_class: Gnome-genius`, the class the smoke test suggested.
+* **Docs & Tests:** `README.md` (recipe count), `manual.md` (version, lifecycle step 9b, icons, native sets, test list), `CHANGELOG.md`, this file. Added 15 tests (410 total) in `tests/test_v112.py`; the recipe count tests expect 86 and Gnuplot, Genius and Gnome-genius in the trixie set.

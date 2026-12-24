@@ -199,6 +199,13 @@ class VersionAndDraftTest(unittest.TestCase):
         # Its library is only found through the compiled-in /usr path.
         self.assertTrue(recipe.binpatch)
 
+    def test_gnome_genius_recipe(self):
+        recipe = load_recipe_file(ROOT / "verified_yml/trixy_on_trixy/Gnome-genius.yml")
+        self.assertEqual(recipe.app, "gnome-genius")
+        self.assertTrue(recipe.binpatch)
+        # The class the user's smoke test saw (WM_CLASS gnome-genius/Gnome-genius).
+        self.assertEqual(recipe.startup_wm_class, "Gnome-genius")
+
 
 if __name__ == "__main__":
     unittest.main()
