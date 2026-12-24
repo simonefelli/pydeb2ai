@@ -703,6 +703,9 @@ Checked in a `debian:trixie` container: the start screen, `message` and `org` lo
 ### N. A Python App With a Data Path in Its Code (`Catfish.yml`, v1.1.5)
 `verified_yml/trixy_on_trixy/Catfish.yml` runs Catfish 4.20 (GTK3 file search) from trixie. Catfish sets its data dir in `catfish_lib/defs.py` (`"/usr/share/catfish"`) and joins it to the module's own dir; the draft does not relocate Python modules, so the plain draft stopped at start (`project_path_not_found`). One `script:` line `sed`s it to `../../../../share/catfish`. Checked: the smoke test's window "Catfish" matches `org.xfce.Catfish.desktop`.
 
+### O. An LV2 Effects Host From Forky (`Easyeffects-forky.yml`, v1.1.5)
+`verified_yml/forky_on_trixy/Easyeffects-forky.yml` runs EasyEffects 8.3 (Qt6/Kirigami) from forky on trixie (`bundle_libc: true`, about 260 MB). It is the plain `pydeb2ai --draft easyeffects --dist forky --host trixie` output plus `startup_wm_class: easyeffects`. The draft adds the LV2 plugin packages EasyEffects only recommends (`lsp-plugins-lv2`, `calf-plugins`, `mda-lv2`, `zam-plugins`), and AppRun sets `LV2_PATH` to the bundled plugins. EasyEffects needs a running PipeWire on the host; without one it quits at start ("Could not create PipeWire context"), as in the build's smoke test.
+
 ---
 
 ## 11. Debugging, Logging & Troubleshooting

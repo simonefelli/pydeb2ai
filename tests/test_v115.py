@@ -122,6 +122,13 @@ class TestRecipes(unittest.TestCase):
         self.assertEqual(r.startup_wm_class, "octave-gui")
         self.assertIn("libqt6sql6-sqlite", r.ingredients.packages)
 
+    def test_easyeffects_forky(self):
+        r = load_recipe_file(ROOT / "verified_yml/forky_on_trixy/Easyeffects-forky.yml")
+        self.assertTrue(r.bundle_libc)
+        self.assertEqual(r.startup_wm_class, "easyeffects")
+        for p in ("lsp-plugins-lv2", "calf-plugins", "mda-lv2", "zam-plugins"):
+            self.assertIn(p, r.ingredients.packages)
+
     def test_catfish(self):
         r = load_recipe_file(ROOT / "verified_yml/trixy_on_trixy/Catfish.yml")
         self.assertEqual(r.app, "catfish")

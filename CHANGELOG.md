@@ -28,8 +28,10 @@ Octave, Catfish, Kid3), tried trixie on trixie from plain drafts.
 
 ### Added
 * GNU Octave 9.4 and Catfish 4.20 recipes (`verified_yml/trixy_on_trixy/`,
-  96 verified recipes). Octave sets `OCTAVE_HOME`; Catfish fixes the data path
+  96 verified recipes at that point). Octave sets `OCTAVE_HOME`; Catfish fixes the data path
   in its Python module with one `script:` line.
+* EasyEffects 8.3 from forky on trixie (`verified_yml/forky_on_trixy/Easyeffects-forky.yml`,
+  97 verified recipes): the plain draft plus the window class.
 
 ## 1.1.4 (2026-12-24)
 

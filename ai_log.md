@@ -8,7 +8,7 @@
 
 ## Current State (v1.1.5, 2026-12-24)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 96 verified recipes, 451 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 97 verified recipes, 452 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -37,9 +37,9 @@ stdlib-only Python 3 (3.9+), no `pip` packages. 96 verified recipes, 451 `unitte
 4. **Package:** `appimagetool` or `uruntime` into `./out/` or the `-o`/`output:` target.
 5. **Smoke test (v1.0.55):** the AppDir's `AppRun` under Xvfb for 10 s (`--no-smoke-test`, `--smoke-test-seconds`, `smoke_test: false`); only logs. Then the timing summary and warning recap.
 
-### Verified recipes (`verified_yml/`, 96)
+### Verified recipes (`verified_yml/`, 97)
 * `trixy_on_trixy/` (43) and `forky_on_forky/` (28): the same apps as native recipes for their own suite (v1.0.50), plus Dia (v1.0.56), Links2 (v1.1.1), Gnuplot, Genius and Gnome-genius (v1.1.2), GParted, GSmartControl, HandBrake, SimpleScreenRecorder, Stellarium, Tux Paint and Wesnoth (v1.1.3), Emacs (v1.1.4), Catfish and GNU Octave (v1.1.5) in trixie.
-* `forky_on_trixy/` (11, Dia since v1.0.56), `resolute_on_trixy/` (12: Audacity, Blender, darktable, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio, Shotcut), `stonking_on_trixy/` (2): cross-release, `bundle_libc: true`.
+* `forky_on_trixy/` (12, Dia since v1.0.56, EasyEffects since v1.1.5), `resolute_on_trixy/` (12: Audacity, Blender, darktable, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio, Shotcut), `stonking_on_trixy/` (2): cross-release, `bundle_libc: true`.
 
 ### Known caveats
 * `union: true` (legacy `libunionpreload.so`) does not intercept the `openat`-style calls of glibc 2.41 / GLib 2.84; prefer a direct AppRun with path relocation.
@@ -851,3 +851,4 @@ The user asked for the next four apps from the Anylinux-AppImages list. Catfish,
 * **Recipes:** `trixy_on_trixy/Octave.yml` (`libqt6sql6-sqlite`, no `binpatch_files:`, `env: OCTAVE_HOME: "$HERE/usr"` because `usr/bin/octave` builds `/usr` + `libexec/...`, `startup_wm_class: octave-gui`; checked: GUI welcome window matching `org.octave.Octave.desktop`, CLI `pwd` stays the caller's dir, `inv(magic(3))(1)` 0.1472, `save`; `help` needs the host's full Perl for the bundled `makeinfo`) and `trixy_on_trixy/Catfish.yml` (plain draft plus a `sed` of `__catfish_data_directory__` in `catfish_lib/defs.py`, which the code joins to the module dir; checked: window "Catfish" matching `org.xfce.Catfish.desktop`).
 * **Left for later:** Python modules with hardcoded data dirs are not detected by `--draft`; Octave's launcher prefix needs a recipe `env:`.
 * **Docs & Tests:** `README.md`, `manual.md` (LV2 env, draft LV2, recipe patterns M and N, test list), `CHANGELOG.md`, this file (also the trixie recipe count, which v1.1.4 left at 40). Added 10 tests (451 total) in `tests/test_v115.py`; recipe counts 96.
+* **Forky EasyEffects (user's request after the trixie checks):** `forky_on_trixy/Easyeffects-forky.yml`, the plain `--draft easyeffects --dist forky --host trixie` (EasyEffects 8.3.3, now Qt6/Kirigami; the draft adds the four LV2 plugin packages and `QT_QPA_PLATFORMTHEME=kde`) plus `startup_wm_class: easyeffects`. Checked in a trixie container with PipeWire: window "Easy Effects", 21 LV2 bundles, lilv unpatched, no "Could not find the plugin". Recipe count 97, 452 tests.
