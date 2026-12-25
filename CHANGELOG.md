@@ -3,6 +3,34 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.8 (2026-12-25)
+
+Lessons from 30 difficult apps of the Anylinux-AppImages list (Python, GStreamer,
+WebKit and Gecko, KDE and QML, plugins, launcher scripts), built from plain drafts
+in trixie. With v1.1.7 all 30 built and 23 of the 29 that could be tested worked;
+with v1.1.8 all 29 open their main window (the same apps, so this figure flatters;
+Secrets needs the host's `libusb-1.0-0`, and KDE Connect still lacks its background
+service).
+
+### Fixed
+* Native drafts of apps that use GStreamer without depending on a plugin package now
+  bring the playback plugins. A bundled GStreamer never sees the system's plugins, so
+  Lollypop quit at start.
+* `--draft` relocates data paths written in the app's own Python modules (Secrets'
+  `const.py`, Catfish's `defs.py`) and in launcher scripts outside `usr/bin` (Luanti's
+  `usr/games/luanti` runs `/usr/libexec/luanti/luanti`).
+* KDE Qt Quick apps get the `org.kde.desktop` style module that the KDE theme asks
+  for. Haruna showed no window.
+* qmmp finds its plugins (`QMMP_PLUGINS`); it quit with "no user interface found".
+* The build no longer picks a `.desktop` file whose program the AppImage lacks. KDE
+  Connect got its System Settings page.
+* The smoke test warns when a GUI app quits by itself after a Python error or
+  without showing a window, even with exit code 0. Lollypop and Secrets were only
+  INFO lines.
+* A mirror that is half-way through a sync no longer stops the build: an index
+  that doesn't match the signed `InRelease` is fetched once more by its hash, as APT
+  does.
+
 ## 1.1.7 (2026-12-24)
 
 Lessons from 30 trixie apps picked at random and built from plain drafts. With v1.1.6,

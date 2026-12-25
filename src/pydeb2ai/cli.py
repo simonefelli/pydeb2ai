@@ -1121,6 +1121,8 @@ def _smoke_summary(smoke) -> str:
         state = f"quit ({smoke.exit_code})"
     if smoke.fatal_lines:
         state += ", loader errors"
+    if getattr(smoke, "python_error", ""):
+        state += ", Python error"
     if smoke.window_checked:
         if not smoke.windows:
             state += ", no window"

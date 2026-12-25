@@ -132,6 +132,9 @@ class SmokeResult:
     desktop_id: str = ""
     startup_wm_class: str = ""
     terminal_app: bool = False        # root .desktop has Terminal=true (v1.1.6)
+    # The exception line that ends the last Python traceback in the output, "" when none
+    # (v1.1.8: Lollypop and Secrets printed one and quit with exit code 0).
+    python_error: str = ""
 
 
 def find_xvfb() -> Optional[str]:
@@ -164,6 +167,23 @@ def scan_output(text: str, limit: int = 10) -> Tuple[List[str], List[str]]:
             if len(soft) < limit:
                 soft.append(line[:300])
     return fatal, soft
+
+
+_PY_EXCEPTION_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Exit|Interrupt)\b")
+
+
+def last_python_error(text: str) -> str:
+    """The `SomeError: message` line ending the last Python traceback in `text`, or ""."""
+    lines = text.splitlines()
+    start = max((i for i, line in enumerate(lines) if "Traceback (most recent call last)" in line),
+                default=-1)
+    if start < 0:
+        return ""
+    for line in lines[start + 1:]:
+        stripped = line.strip()
+        if not line[:1].isspace() and _PY_EXCEPTION_RE.match(stripped):
+            return stripped[:300]
+    return "Traceback (most recent call last)"
 
 
 def missing_host_libraries(text: str, left_to_host: Callable[[str], bool]) -> Dict[str, str]:
@@ -684,6 +704,7 @@ def run_smoke_test(
     except OSError:
         text = ""
     result.fatal_lines, result.soft_lines = scan_output(text)
+    result.python_error = last_python_error(text)
     if left_to_host is not None:
         result.missing_host_libs = missing_host_libraries(text, left_to_host)
     if classify is not None:
@@ -692,6 +713,21 @@ def run_smoke_test(
     if tail:
         log.debug("Smoke test output (last %d lines of %s):\n%s", len(tail), output_file, "\n".join(tail))
     return result
+
+
+def quit_early_warning(result: SmokeResult) -> str:
+    """Why an exit-code-0 quit of a GUI app is a problem, or "" when it is not (v1.1.8).
+
+    A GUI app (no `Terminal=true`) that quit by itself is suspect when it printed a Python
+    traceback, or when the window check ran and saw no window at all.
+    """
+    if result.still_running or result.exit_code != 0 or result.terminal_app:
+        return ""
+    if result.python_error:
+        return f"after a Python error ({result.python_error})"
+    if result.window_checked and not result.windows and result.desktop_id:
+        return "without showing a window"
+    return ""
 
 
 def log_smoke_result(result: SmokeResult) -> None:
@@ -708,6 +744,12 @@ def log_smoke_result(result: SmokeResult) -> None:
     elif result.exit_code:
         log.warning("Smoke test: the app quit after %.1f s with exit code %d%s",
                     result.seconds, result.exit_code, where)
+    elif quit_early_warning(result):
+        # v1.1.8: Lollypop and Secrets died of a Python exception, exit code 0, in under
+        # 2 s, and this was only an INFO line.
+        log.warning("Smoke test: the app quit by itself (exit code 0) after %.1f s %s; its "
+                    ".desktop file does not say Terminal=true, so this is a GUI app that "
+                    "stopped%s", result.seconds, quit_early_warning(result), where)
     else:
         log.info("Smoke test: the app quit by itself (exit code 0) after %.1f s; fine for a "
                  "command-line tool, a GUI app normally keeps running%s", result.seconds, where)
