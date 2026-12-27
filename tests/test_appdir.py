@@ -136,7 +136,19 @@ class TestAppDir(unittest.TestCase):
             self.assertEqual(count, 1)
             patched = (bin_dir / "app").read_bytes()
             self.assertIn(b"#!/usr/bin/env sh", patched)
-            self.assertIn(b"././/share/app", patched)
+            # v1.1.9: a shell script finds its /usr paths through ${_pydeb2ai_usr}.
+            self.assertIn(b"${_pydeb2ai_usr}/share/app", patched)
+            self.assertTrue((appdir / "usr/lib/pydeb2ai/stable-usr").is_file())
+
+    def test_apply_binpatch_keeps_same_length_patch_for_other_scripts(self):
+        from pydeb2ai.appdir import apply_binpatch
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            bin_dir = appdir / "usr/bin"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "app").write_bytes(b"#!/usr/bin/python3\nDATA = '/usr/share/app'\n")
+            self.assertEqual(apply_binpatch(appdir), 1)
+            self.assertIn(b"'././/share/app'", (bin_dir / "app").read_bytes())
 
 
 

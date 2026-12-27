@@ -2229,6 +2229,179 @@ def _binpatch_bytes(data: bytes, appdir: Optional[Path] = None) -> bytes:
     return _BINPATCH_USR_RE.sub(repl, data)
 
 
+# Shell scripts (v1.1.9, Fritzing). A same-length `././` only works for paths that the
+# program opens while AppRun has changed into usr/. Debian's Fritzing launcher (a sh
+# script in usr/bin) makes symlinks in ~/.local to `/usr/share/fritzing/parts/...`;
+# as `././/share/...` they pointed nowhere and Fritzing said "Unable to find parts git
+# repository". A shell script has no fixed string lengths, so its `/usr` paths become
+# `${_pydeb2ai_usr}`: AppRun's stable link to the AppDir's usr/ (PYDEB2AI_USR), or
+# else the usr/ next to the script itself.
+_SHELL_SHEBANG_RE = re.compile(rb"^#![ \t]*(?:/usr)?/bin/(?:env[ \t]+)?(?:sh|bash|dash|ksh|mksh|zsh|ash)(?![A-Za-z0-9_.+-])")
+SHELL_USR_VAR = "_pydeb2ai_usr"
+# The file AppRun reads to keep PYDEB2AI_USR, a link with a fixed path, pointing at the
+# AppDir's usr/: symlinks a script makes from it outlive the random mount point.
+STABLE_USR_MARKER = "usr/lib/pydeb2ai/stable-usr"
+# Characters that may come right before a `/usr` that starts a path word.
+_SHELL_PATH_START = b" \t=:\"'(`;|&<>"
+_HEREDOC_RE = re.compile(rb"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+def is_shell_script(data: bytes) -> bool:
+    """True when `data` starts with a POSIX-shell `#!` line (sh, bash, dash, ... or env)."""
+    return bool(_SHELL_SHEBANG_RE.match(data))
+
+
+def _shell_usr_repl(data: bytes, i: int, appdir: Optional[Path], literal: bool) -> Tuple[bytes, int]:
+    """Rewrite of the `/usr` at `data[i]` in a shell script, and how many bytes it covers.
+
+    Inside single quotes or a quoted heredoc (`literal`), and after a character that
+    does not start a path (`${DESTDIR}/usr`), the old `././` stays. A `/usr/bin/<prog>`
+    the AppDir does not bundle (or `/usr/bin/env`) is a host command and is kept.
+    """
+    m = _BINPATCH_USR_RE.match(data, i)
+    assert m is not None
+    whole = m.group(0)
+    end = m.end()
+    nxt = data[end:end + 1] if not m.group(1) else b""
+    if m.group(1):
+        prog = m.group(2)
+        if prog == b"env" or (appdir is not None and not (appdir / ("usr" + m.group(1).decode("ascii"))).exists()):
+            return whole, end - i
+    elif nxt and nxt not in b"/ \t\n\"'`;:|&)}<>":
+        # `/usrfoo`: not a /usr path at all.
+        return whole, end - i
+    prev = data[i - 1:i]
+    if literal or (prev and prev not in _SHELL_PATH_START and prev != b"\n"):
+        return b"././" + (m.group(1) or b""), end - i
+    return b"${" + SHELL_USR_VAR.encode() + b"}" + (m.group(1) or b""), end - i
+
+
+def binpatch_shell_script(data: bytes, rel_path: str, appdir: Optional[Path] = None) -> bytes:
+    """Relocate the `/usr` paths of a shell script to its own AppDir (v1.1.9).
+
+    Paths become `${_pydeb2ai_usr}/...`, set by a line added after the `#!` line from
+    PYDEB2AI_USR (AppRun's stable link) or, when the script runs outside AppRun, from
+    the script's own location. The `#!` line itself is never changed. Single-quoted
+    text, comments and quoted heredocs are tracked so that quotes stay balanced:
+    single-quoted paths get the old `././`, comments are left alone.
+    """
+    if b"/usr" not in data:
+        return data
+    nl = data.find(b"\n")
+    if nl < 0:
+        return data
+    head, body = data[:nl + 1], data[nl + 1:]
+    out = bytearray()
+    i = 0
+    n = len(body)
+    in_single = in_double = False
+    heredocs: List[Tuple[bytes, bool]] = []  # pending (delimiter, quoted) on this line
+    heredoc: Optional[Tuple[bytes, bool]] = None  # the heredoc being read
+    changed = False
+    at_line_start = True
+    while i < n:
+        if heredoc is not None and at_line_start:
+            eol = body.find(b"\n", i)
+            eol = n if eol < 0 else eol
+            line = body[i:eol]
+            if line.lstrip(b"\t") == heredoc[0]:
+                heredoc = heredocs.pop(0) if heredocs else None
+                out += body[i:eol + 1]
+                i = eol + 1
+                continue
+            # Heredoc body: expanded unless its delimiter was quoted.
+            j = i
+            while j < eol:
+                if body.startswith(b"/usr", j):
+                    rep, used = _shell_usr_repl(body, j, appdir, heredoc[1])
+                    changed |= rep != body[j:j + used]
+                    out += rep
+                    j += used
+                else:
+                    out.append(body[j])
+                    j += 1
+            out += body[eol:eol + 1]
+            i = eol + 1
+            continue
+        c = body[i:i + 1]
+        at_line_start = False
+        if c == b"\n":
+            out += c
+            i += 1
+            at_line_start = True
+            if heredocs and not in_single and not in_double and heredoc is None:
+                heredoc = heredocs.pop(0)
+            continue
+        if in_single:
+            if c == b"'":
+                in_single = False
+            elif body.startswith(b"/usr", i):
+                rep, used = _shell_usr_repl(body, i, appdir, True)
+                changed |= rep != body[i:i + used]
+                out += rep
+                i += used
+                continue
+            out += c
+            i += 1
+            continue
+        if c == b"\\":
+            out += body[i:i + 2]
+            i += 2
+            continue
+        if c == b'"':
+            in_double = not in_double
+        elif c == b"'" and not in_double:
+            in_single = True
+        elif c == b"#" and not in_double and (i == 0 or body[i - 1:i] in b" \t\n;&|("):
+            eol = body.find(b"\n", i)
+            eol = n if eol < 0 else eol
+            out += body[i:eol]
+            i = eol
+            continue
+        elif c == b"<" and not in_double and body.startswith(b"<<", i) and not body.startswith(b"<<<", i):
+            m = _HEREDOC_RE.match(body, i)
+            if m:
+                heredocs.append((m.group(2), bool(m.group(1))))
+                out += m.group(0)
+                i = m.end()
+                continue
+        elif body.startswith(b"/usr", i):
+            rep, used = _shell_usr_repl(body, i, appdir, False)
+            changed |= rep != body[i:i + used]
+            out += rep
+            i += used
+            continue
+        out += c
+        i += 1
+    if not changed:
+        return data
+    patched = bytes(out)
+    if ("${" + SHELL_USR_VAR + "}").encode() in patched:
+        up = "/".join([".."] * len(Path(rel_path).parent.parts)) or "."
+        setter = (f'{SHELL_USR_VAR}="${{PYDEB2AI_USR:-$(dirname "$(readlink -f "$0")")/{up}/usr}}"'
+                  "  # pydeb2ai: this AppImage's usr/\n").encode()
+        head += setter
+    return head + patched
+
+
+def _binpatch_file_bytes(data: bytes, rel_path: str, appdir: Optional[Path]) -> bytes:
+    """`binpatch_shell_script` for shell scripts, the same-length `_binpatch_bytes` otherwise."""
+    if is_shell_script(data):
+        return binpatch_shell_script(data, rel_path, appdir)
+    return _binpatch_bytes(data, appdir)
+
+
+def write_stable_usr_marker(appdir: Path) -> None:
+    """Ask AppRun for the stable usr/ link (PYDEB2AI_USR) that rewritten scripts use."""
+    marker = appdir / STABLE_USR_MARKER
+    if marker.exists():
+        return
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    name = appdir.name[:-len(".AppDir")] if appdir.name.endswith(".AppDir") else appdir.name
+    name = re.sub(r"[^A-Za-z0-9._+-]", "_", name) or "app"
+    marker.write_text(name + "\n", encoding="utf-8")
+
+
 # Documentation-only trees removed by `prune_docs: true` (never needed at runtime by
 # the verified recipes; apps whose built-in help lives in usr/share/doc, such as
 # htmldoc, must leave prune_docs off and prune selectively in `script:`).
@@ -2299,12 +2472,18 @@ def apply_binpatch_files(appdir: Path, patterns: Sequence[str]) -> int:
             if appdir_resolved not in p.resolve().parents:
                 raise RuntimeError(f"binpatch_files: refusing to patch outside AppDir: {p}")
             data = p.read_bytes()
-            patched = _binpatch_bytes(data, appdir)
+            rel_p = p.relative_to(appdir).as_posix()
+            patched = _binpatch_file_bytes(data, rel_p, appdir)
             if patched != data:
                 p.write_bytes(patched)
                 count += 1
-                log.info("binpatch_files: relocated /usr -> ././ in %s (%s)", p.relative_to(appdir),
-                         _describe_usr_strings(data))
+                if is_shell_script(data):
+                    write_stable_usr_marker(appdir)
+                    log.info("binpatch_files: shell script %s now finds its /usr paths in the AppImage (%s)",
+                             rel_p, _describe_usr_strings(data))
+                else:
+                    log.info("binpatch_files: relocated /usr -> ././ in %s (%s)", rel_p,
+                             _describe_usr_strings(data))
             else:
                 log.debug("binpatch_files: no /usr strings in %s", p.relative_to(appdir))
     return count
@@ -2330,10 +2509,17 @@ def apply_binpatch(appdir: Path) -> int:
             continue
         data = p.read_bytes()
         if b"/usr" in data:
-            patched = _binpatch_bytes(data)
+            # Scripts keep their unbundled /usr/bin commands (v1.1.9); other files are
+            # patched as before.
+            if is_shell_script(data):
+                patched = binpatch_shell_script(data, p.relative_to(appdir).as_posix(), appdir)
+            else:
+                patched = _binpatch_bytes(data)
             if patched != data:
                 p.write_bytes(patched)
                 count += 1
+                if is_shell_script(data):
+                    write_stable_usr_marker(appdir)
     log.info("Applied binpatch (/usr -> ././) to %d file(s)", count)
     return count
 
