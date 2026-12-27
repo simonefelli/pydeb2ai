@@ -85,8 +85,10 @@ gvfs-backends
 media-types # /etc/mime.types
 
 [gstreamer]
-# Native builds use the host's plugins. Under `bundle_libc` the bundled GStreamer cannot
-# load them, so those recipes list the plugin packages in `include_debs:`.
+# Left to the host only when GStreamer itself is. A bundled libgstreamer (native or
+# `bundle_libc`) looks for plugins only next to itself in the AppDir, never in the host's
+# plugin dir, so recipes that bundle it list the plugin packages in `include_debs:` (the
+# draft does that since v1.1.8, native builds included).
 gstreamer1.0-plugins-base
 gstreamer1.0-plugins-good
 gstreamer1.0-plugins-ugly

@@ -307,6 +307,9 @@ _SELF_LOCATING_APPS: Dict[str, "tuple[Dict[str, str], str]"] = {
     # v1.1.7: relocated, vifm opened its panes in AppDir/usr (its start folder is the
     # current one); VIFM_APPDIR_ROOT is vifm's own AppImage support for its data dir.
     "vifm": ({"VIFM_APPDIR_ROOT": "$HERE"}, "vifm reads its data dir from VIFM_APPDIR_ROOT"),
+    # v1.1.8: with its /usr/lib/qmmp paths relocated, qmmp still found no UI plugin and
+    # quit ("no user interface found"); QMMP_PLUGINS is its own override.
+    "qmmp": ({"QMMP_PLUGINS": "$HERE/usr/lib/qmmp/plugins"}, "qmmp finds its plugins through QMMP_PLUGINS"),
 }
 
 # Qt SQL drivers the app asks for by name (`QSqlDatabase::addDatabase("QSQLITE")`). The
@@ -380,7 +383,34 @@ def _runtime_library_packages(
 # Interpreted launchers (gjs/Python/shell) in usr/bin often build their data paths
 # from a bare `/usr/share` prefix, e.g. Foliate's `build_filenamev(['/usr/share',
 # pkg.name, ...])`, so for scripts any `/usr/share` or `/usr/lib` component counts.
-_HARDCODED_USR_SCRIPT_RE = re.compile(rb"/usr/(?:share|lib)(?![A-Za-z0-9._+-])|/usr/(?:share|lib)/[A-Za-z0-9._+-]+")
+# v1.1.8: also `/usr/libexec/<name>`, which counts only when the package ships it (see
+# inspect_extracted_deb): a launcher script that runs `exec /usr/libexec/<app>/<app>`.
+_HARDCODED_USR_SCRIPT_RE = re.compile(
+    rb"/usr/(?:share|lib)(?![A-Za-z0-9._+-])|/usr/(?:share|lib|libexec)/[A-Za-z0-9._+-]+")
+# A whole Python string literal holding a /usr/share or /usr/lib path (v1.1.8).
+_PY_USR_LITERAL_RE = re.compile(r"""(["'])(/usr/(?:share|lib)/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*)\1""")
+
+
+def python_literal_script_lines(module: str, paths: Sequence[str]) -> List[str]:
+    """`script:` lines turning `"/usr/share/x"` in `module` into a path from its own dir (v1.1.8).
+
+    The literal becomes `__import__("os").path.join(<the module's dir>, "../../../../share/x")`,
+    an absolute path inside the AppImage wherever it is mounted, so it works both when
+    the app opens it directly (Secrets) and when it joins it to its own dir (Catfish).
+    """
+    depth = len(Path(module).parent.parts) - 1  # module dir -> usr/
+    up = "/".join([".."] * depth)
+    out: List[str] = []
+    for path in paths:
+        rel = f"{up}/{path[len('/usr/'):]}"
+        expr = ('__import__("os").path.join(__import__("os").path.dirname('
+                '__import__("os").path.abspath(__file__)), "' + rel + '")')
+        pat = path.replace(".", "\\.")
+        # Both quote styles; '"'"' is a single quote inside the single-quoted program.
+        out.append(f"sed -i -e 's|\"{pat}\"|{expr}|g' -e 's|'\"'\"'{pat}'\"'\"'|{expr}|g' {module}")
+    return out
+
+
 # Helper scripts under usr/lib (Wine's usr/lib/wine/wineserver, v1.1.4): full paths only.
 _HARDCODED_USR_HELPER_SCRIPT_RE = re.compile(rb"/usr/(?:share|lib|libexec)/[A-Za-z0-9._+-]+")
 
@@ -421,6 +451,9 @@ class DebInspection:
     # The ELF program a launcher script runs as root through pkexec (GParted's
     # usr/libexec/gpartedbin, GSmartControl's usr/sbin/gsmartcontrol), "" when none (v1.1.3).
     root_program: str = ""
+    # The app's own Python modules naming a path the package ships, as a quoted string
+    # literal (v1.1.8): module -> the paths. The draft rewrites them in `script:`.
+    python_data_paths: Dict[str, List[str]] = field(default_factory=dict)
 
     def merge(self, other: "DebInspection") -> None:
         """Add another package's findings (the app's sibling packages) to this one."""
@@ -444,6 +477,8 @@ class DebInspection:
             self.qt_sql_drivers.setdefault(k, v)
         if not self.root_program:
             self.root_program = other.root_program
+        for k, v in other.python_data_paths.items():
+            self.python_data_paths.setdefault(k, v)
 
 
 # Programs that start another program as root; a launcher script naming one of them
@@ -523,11 +558,14 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
                 continue
             try:
                 with p.open("rb") as fh:
-                    if fh.read(4) != b"\x7fELF":
-                        continue
+                    head = fh.read(4)
             except OSError:
                 continue
-            candidates.append(p)
+            # v1.1.8: launcher scripts too. Luanti's usr/games/luanti is a shell script
+            # ending in `exec /usr/libexec/luanti/luanti`, and the AppImage stopped with
+            # "exec: /usr/libexec/luanti/luanti: not found".
+            if head == b"\x7fELF" or (head[:2] == b"#!" and os.access(p, os.X_OK)):
+                candidates.append(p)
 
     # Every ELF file under usr/lib: the app's plugins and private libraries, and, for
     # the app's sibling packages, its shared libraries (OBS's libobs.so.30 has its
@@ -573,17 +611,46 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
                                 if p.is_file() and not p.is_symlink())
     candidates.extend(perl_modules)
 
+    # The app's own Python modules (v1.1.8, Secrets): gsecrets/const.py has
+    # `PKGDATADIR = "/usr/share/secrets"` and the app stopped with "Failed to open file
+    # /usr/share/secrets/resources.gresource"; Catfish's defs.py has the same, joined to
+    # the module's own dir. A same-length binpatch (`././share/secrets`) suits only the
+    # first, so the draft rewrites such string literals in `script:` into absolute paths
+    # built from the module's own location, which suits both. Only full paths the
+    # package itself ships count.
+    python_data_paths: Dict[str, List[str]] = {}
+    for py_dir in sorted(root_dir.glob("usr/lib/python3*/dist-packages")) + sorted(
+            root_dir.glob("usr/share/*")):
+        if not py_dir.is_dir():
+            continue
+        for py in sorted(py_dir.rglob("*.py")):
+            if not py.is_file() or py.is_symlink() or "__pycache__" in py.parts:
+                continue
+            try:
+                text = py.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            paths = sorted({m.group(2) for m in _PY_USR_LITERAL_RE.finditer(text)
+                            if (root_dir / m.group(2).lstrip("/")).exists()
+                            and not _HOST_DATA_USR_RE.match(m.group(2))})
+            if paths:
+                python_data_paths[py.relative_to(root_dir).as_posix()] = paths
+    module_files = set(perl_modules)
+
     for cand in candidates:
         try:
             data = cand.read_bytes()
         except OSError:
             continue
-        if cand in perl_modules:
+        if cand in module_files:
             pattern = _HARDCODED_USR_HELPER_SCRIPT_RE
         elif data.startswith(b"\x7fELF"):
             pattern = _HARDCODED_USR_RE
-        elif data.startswith(b"#!") and cand.parent != usr_bin and usr_lib in cand.parents:
-            # A helper script under usr/lib (v1.1.4): only full paths, checked below.
+        elif data.startswith(b"#!") and cand.parent != usr_bin and (
+                usr_lib in cand.parents
+                or any(root_dir / sub in cand.parents for sub in ("usr/sbin", "usr/games", "usr/libexec"))):
+            # A helper script under usr/lib (v1.1.4) or a launcher script in usr/sbin,
+            # usr/games or usr/libexec (v1.1.8): only full paths, checked below.
             pattern = _HARDCODED_USR_HELPER_SCRIPT_RE
         elif data.startswith(b"#!") and cand.parent == usr_bin:
             # A script launcher such as Foliate's `#!/usr/bin/gjs -m` reads its
@@ -687,6 +754,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         python_optional_imports=py_optional,
         self_exe_files=self_exe_files,
         sibling_programs=sibling_programs,
+        python_data_paths=python_data_paths,
         qt_sql_drivers=qt_sql_drivers,
     )
 
@@ -950,6 +1018,11 @@ def draft_recipe_from_index(
         if "libkf6iconthemes6" in deps and _in_index("plasma-integration"):
             packages.append("plasma-integration")
             env["QT_QPA_PLATFORMTHEME"] = "kde"
+            # The KDE platform theme makes Qt Quick apps use the `org.kde.desktop` style,
+            # whose QML module is a separate package (v1.1.8): Haruna showed no window,
+            # "module \"org.kde.desktop\" is not installed".
+            if "libqt6qml6" in deps and _in_index("qml6-module-org-kde-desktop"):
+                packages.append("qml6-module-org-kde-desktop")
         # KDE's spell checker (Sonnet) loads its hunspell/aspell backends as plugins from a
         # separate, only-Recommended package; without it Kate & co. log "Sonnet: No speller
         # backends available!" and spell checking is off. Dictionaries come from the host.
@@ -994,7 +1067,12 @@ def draft_recipe_from_index(
     # playbin (base), demuxers/effects (good), decoders (libav), GL sinks (gl), audio
     # output (pulseaudio, also served by PipeWire) and the toolkit's video sink.
     links_gstreamer = any(alt.startswith("libgstreamer") for group in entry.depends for alt in group)
-    if bundle_libc and has_gui and links_gstreamer and not gst_plugin_pkgs:
+    # v1.1.8: native builds too, whenever libgstreamer ends up bundled. The bundled
+    # libgstreamer looks for plugins only next to itself, in the AppDir, where it finds its
+    # core elements and nothing else, so the host's plugins are never used: Lollypop
+    # (GStreamer through Python GI, no direct link) quit at start because `playbin` was
+    # missing.
+    if has_gui and not gst_plugin_pkgs and (links_gstreamer or (has_gstreamer and not bundle_libc)):
         playback = [
             "gstreamer1.0-plugins-base",
             "gstreamer1.0-plugins-good",
@@ -1011,11 +1089,14 @@ def draft_recipe_from_index(
             packages.extend(added)
             # Filtered against data/excludedeblist below, so only the blocked ones remain.
             include_debs.extend(added)
-            notes.append("GStreamer playback plugins added (the app links libgstreamer but depends on no plugins).")
+            notes.append("GStreamer playback plugins added (the app uses libgstreamer but depends on no plugins).")
+            if not bundle_libc:
+                # Native recipes spell out the GST_* defaults (see below).
+                gst_plugin_pkgs = added
 
     if gst_plugin_pkgs:
-        packages.extend(gst_plugin_pkgs)
-        include_debs.extend(gst_plugin_pkgs)
+        packages.extend(p for p in gst_plugin_pkgs if p not in packages)
+        include_debs.extend(p for p in gst_plugin_pkgs if p not in include_debs)
     # Under bundle_libc the build sets these GST_* defaults itself (cli.py ->
     # gstreamer_env_defaults()), so only native recipes need them spelled out.
     if gst_plugin_pkgs and not bundle_libc:
@@ -1358,6 +1439,16 @@ def draft_recipe_from_index(
         lines.append("env:")
         for k, v in env.items():
             lines.append(f'  {k}: "{v}"')
+    if inspection and inspection.python_data_paths:
+        lines.append("")
+        lines.append("# Data paths written in the app's Python modules, rewritten to paths inside")
+        lines.append("# the AppImage built from each module's own location")
+        lines.append("script:")
+        for module, paths in sorted(inspection.python_data_paths.items()):
+            lines.append(f"  # {module} has {', '.join(paths)}")
+            log.info("Draft: script: rewrites %s in %s", ", ".join(paths), module)
+            for line in python_literal_script_lines(module, paths):
+                lines.append(f"  - {line}")
 
     lines.append("")
     lines.append("ingredients:")

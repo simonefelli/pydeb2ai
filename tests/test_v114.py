@@ -171,7 +171,10 @@ class TestDraftLibexecAndScripts(unittest.TestCase):
             insp = inspect_extracted_deb(root, "wine")
             self.assertIn("usr/lib/wine/wineserver", insp.hardcoded_usr_paths)
             self.assertEqual(insp.usr_strings["usr/lib/wine/wineserver"], ["/usr/lib/wine"])
+            # v1.1.8: Python modules are rewritten in script: instead (python_data_paths).
             self.assertNotIn("usr/lib/python3/dist-packages/m/tool.py", insp.hardcoded_usr_paths)
+            self.assertEqual(insp.python_data_paths,
+                             {"usr/lib/python3/dist-packages/m/tool.py": ["/usr/lib/wine"]})
             self.assertNotIn("usr/lib/wine/notexec.sh", insp.hardcoded_usr_paths)
 
 

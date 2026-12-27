@@ -433,6 +433,17 @@ def read_index_dir(
         if url in signed:
             got = hashlib.sha256(raw).hexdigest()
             if got != expected[url]:
+                # v1.1.8: while a mirror syncs, InRelease can already be new and the
+                # Packages file still old (deb.debian.org's trixie-backports on
+                # 2026-12-25). APT reads indexes by hash for this reason, and Debian and
+                # Ubuntu publish them so (Acquire-By-Hash: yes); try that copy once.
+                by_hash = f"{url.rsplit('/', 1)[0]}/by-hash/SHA256/{expected[url]}"
+                again = _http_get_bytes(by_hash, errors=[])
+                if again is not None and hashlib.sha256(again).hexdigest() == expected[url]:
+                    log.info("%s did not match the signed InRelease (the mirror is syncing); "
+                             "used its by-hash copy", url)
+                    raw, got = again, expected[url]
+            if got != expected[url]:
                 raise ReleaseVerificationError(
                     f"{url}: SHA256 {got} differs from the signed InRelease ({expected[url]}); "
                     "the mirror or the connection returned another file. The build stops here.")

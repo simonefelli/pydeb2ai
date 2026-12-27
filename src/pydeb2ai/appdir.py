@@ -439,6 +439,11 @@ def copy_desktop_files(appdir: Path, lowerapp: str) -> None:
 
     The suffix match catches reverse-DNS names (`org.gnome.Brasero.desktop` for
     `brasero`); the prefix fallback catches variants such as `vlc-qt.desktop`.
+    Since v1.1.8 a suffix match that is not `<app>.desktop` or `<prefix>.<app>.desktop`
+    and whose Exec= program the AppDir lacks is not copied: KDE Connect's
+    `kcm_kdeconnect.desktop` (`Exec=systemsettings kcm_kdeconnect`) matched and the
+    AppImage quit with "systemsettings: not found"; `_desktop_rank` then picks the app's
+    own file from `usr/share/applications`.
     """
     apps_dir = appdir / "usr/share/applications"
     if not apps_dir.is_dir():
@@ -447,6 +452,8 @@ def copy_desktop_files(appdir: Path, lowerapp: str) -> None:
     copied = 0
     for p in sorted(apps_dir.rglob("*.desktop")):
         if p.is_file() and p.name.lower().endswith(suffix):
+            if _accidental_suffix_match(p, suffix, appdir):
+                continue
             shutil.copy2(p, appdir / p.name)
             copied += 1
     if copied == 0:
@@ -455,6 +462,14 @@ def copy_desktop_files(appdir: Path, lowerapp: str) -> None:
             if p.is_file() and p.name.lower().startswith(prefix):
                 shutil.copy2(p, appdir / p.name)
                 copied += 1
+
+
+def _accidental_suffix_match(path: Path, suffix: str, appdir: Path) -> bool:
+    """True for a `<something>_<app>.desktop`-style match that starts no bundled program (v1.1.8)."""
+    name = path.name.lower()
+    if name == suffix or name.endswith("." + suffix):
+        return False
+    return _desktop_exec_elsewhere(path, appdir)
 
 
 def _qt6_triplet(appdir: Path) -> Optional[str]:
@@ -890,7 +905,39 @@ def _desktop_no_display(path: Path) -> bool:
     return any(line.strip().lower() in ("nodisplay=true", "hidden=true") for line in text.splitlines())
 
 
-def _desktop_rank(path: Path, lowerapp: str) -> Tuple[int, int, int, str]:
+def _desktop_exec_elsewhere(path: Path, appdir: Optional[Path]) -> bool:
+    """True when the file's Exec= program is not in the AppDir (v1.1.8).
+
+    KDE Connect ships `kcm_kdeconnect.desktop`, a System Settings page whose
+    `Exec=systemsettings kcm_kdeconnect` starts a program the AppDir does not have; it won
+    over `org.kde.kdeconnect.app.desktop` by being shorter, and the AppImage quit with
+    "systemsettings: not found". `env VAR=value` prefixes are skipped. A file without
+    Exec= (KIO's web shortcuts such as `kf6/searchproviders/amg.desktop`) counts as
+    elsewhere too: it starts nothing.
+    """
+    if appdir is None:
+        return False
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    exec_line = next((line[5:].strip() for line in text.splitlines() if line.startswith("Exec=")), "")
+    words = exec_line.split()
+    if words and os.path.basename(words[0]) == "env":
+        words = words[1:]
+        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = words[1:]
+    if not words:
+        return True
+    prog = words[0].strip('"')
+    if "/" in prog:
+        return not (appdir / prog.lstrip("/")).exists()
+    return not any((appdir / d / prog).exists()
+                   for d in ("usr/bin", "usr/sbin", "usr/games", "bin", "sbin", "usr/libexec", ""))
+
+
+def _desktop_rank(path: Path, lowerapp: str,
+                  appdir: Optional[Path] = None) -> Tuple[int, int, int, int, int, str]:
     """Sort key choosing the app's main .desktop file among several (v1.1.4).
 
     Up to v1.1.3 the first file in alphabetical order won: Emacs' `emacs-gtk` package
@@ -898,7 +945,10 @@ def _desktop_rank(path: Path, lowerapp: str) -> Tuple[int, int, int, str]:
     instead of `emacs.desktop`. Preferred, in order: a file named after the app
     (`<app>.desktop`, `org.example.<app>.desktop`), then after the app name without
     its last `-part` (`emacs` for `emacs-gtk`, `display` stays below), files shown in
-    menus over `NoDisplay=true` ones, shorter names, then alphabetical order.
+    menus over `NoDisplay=true` ones, shorter names, then alphabetical order. With
+    `appdir` (v1.1.8), a file outside `usr/share/applications` comes after the others of
+    the same name rank (KDE Connect's bundle has hundreds of KIO web shortcuts such as
+    `amg.desktop`), and so does a file whose Exec= program the AppDir lacks.
     """
     stem = path.name[:-len(".desktop")].lower()
     app = (lowerapp or "").lower()
@@ -914,7 +964,15 @@ def _desktop_rank(path: Path, lowerapp: str) -> Tuple[int, int, int, str]:
         if stem == base or stem.endswith("." + base):
             name_rank = i
             break
-    return (name_rank, 1 if _desktop_no_display(path) else 0, len(path.name), path.name)
+    outside = 0
+    if appdir is not None:
+        try:
+            rel = path.relative_to(appdir).as_posix()
+        except ValueError:
+            rel = ""
+        outside = 0 if rel.startswith("usr/share/applications/") else 1
+    return (name_rank, outside, 1 if _desktop_exec_elsewhere(path, appdir) else 0,
+            1 if _desktop_no_display(path) else 0, len(path.name), path.name)
 
 
 def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "") -> Path:
@@ -927,7 +985,7 @@ def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "") -> Path:
         desktop = top_desktops[0]
     else:
         all_desktops = sorted((p for p in appdir.rglob("*.desktop") if p.is_file()),
-                              key=lambda p: _desktop_rank(p, lowerapp))
+                              key=lambda p: _desktop_rank(p, lowerapp, appdir))
         if not all_desktops:
             raise RuntimeError("No .desktop file found in AppDir")
         src_desktop = all_desktops[0]

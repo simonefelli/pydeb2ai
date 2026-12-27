@@ -401,10 +401,15 @@ class TestDrafterV1029(unittest.TestCase):
         self.assertNotIn("GST_", res.yaml_text)
         self.assertTrue(any("GStreamer playback plugins added" in n for n in res.notes))
 
-    def test_no_playback_plugins_when_native_or_already_depended_on(self):
+    def test_no_playback_plugins_when_already_depended_on(self):
         from pydeb2ai.recipe import load_recipe_text
-        native = load_recipe_text(self._draft(self._gthumb_index(), dist="trixie").yaml_text)
-        self.assertNotIn("gstreamer1.0-libav", native.ingredients.packages)
+        # v1.1.8: native drafts get the playback set too (the bundled libgstreamer never
+        # sees the host's plugins), with the GST_* paths spelled out.
+        native_res = self._draft(self._gthumb_index(), dist="trixie")
+        native = load_recipe_text(native_res.yaml_text)
+        self.assertIn("gstreamer1.0-libav", native.ingredients.packages)
+        self.assertIn("gstreamer1.0-plugins-base", native.ingredients.include_debs)
+        self.assertIn("GST_PLUGIN_SYSTEM_PATH_1_0", native_res.yaml_text)
         own = load_recipe_text(self._draft(self._gthumb_index([["gstreamer1.0-plugins-good"]])).yaml_text)
         self.assertNotIn("gstreamer1.0-libav", own.ingredients.packages)
         self.assertIn("gstreamer1.0-plugins-good", own.ingredients.packages)
