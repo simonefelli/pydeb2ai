@@ -3,6 +3,30 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.10 (2026-12-27)
+
+Lessons from 30 more hard apps from the Anylinux-AppImages list, built from plain
+drafts. With v1.1.9, 29 of the 30 built and 25 of the 29 that could be tested worked.
+Hatari, KTouch and Extension Manager now work from a plain draft; Riseup VPN needs a
+root helper installed on the host and cannot work as an AppImage.
+
+### Fixed
+* The build prefers the `.desktop` files of the recipe's first package. Extension
+  Manager's bundle (it depends on gnome-shell) started GNOME Settings, whose shorter
+  `org.gnome.Settings.desktop` won the ranking.
+* A Qt5 app whose libraries pull in Qt6 finds its Qt5 QML modules: the Qt6 `qt.conf`
+  now has `Qml2Imports`. KTouch showed only "has encountered a runtime error".
+* `--draft` no longer writes a Python path rewrite for files under `usr/share/doc`,
+  which `prune_docs: true` removes first. Hatari's draft failed to build.
+
+### Added
+* The smoke test warns when a window's title reads like an error and when the app
+  prints a QML error, and notes a message-box-sized window. Before, an error dialog
+  counted as the main window.
+* `--draft` writes `startup_wm_class:` (the `Exec=` program's name) when the `.desktop`
+  file has no `StartupWMClass=` and is named otherwise, which removes the most common
+  smoke-test warning ("no window matches").
+
 ## 1.1.9 (2026-12-27)
 
 Lessons from 30 fresh random trixie apps that pydeb2ai had never seen, built from

@@ -17,7 +17,7 @@ import struct
 import subprocess
 import tempfile
 import zlib
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import AbstractSet, Dict, List, Optional, Sequence, Tuple
 
 from .apprun import BUNDLED_LIB_DIRS, LOADER_BIN_DIR, bundled_lib_path, detect_private_lib_dirs, render_ld_shim, sh_find_loader
 from .apt import download_file, read_list_file
@@ -434,7 +434,25 @@ def get_initial_icon(appdir: Path, lowerapp: str) -> None:
                 break
 
 
-def copy_desktop_files(appdir: Path, lowerapp: str) -> None:
+def main_package_desktop_names(debs: Sequence[Path], package: str) -> AbstractSet[str]:
+    """Names of the `.desktop` files the recipe's main package ships (v1.1.10).
+
+    `package` is the first entry of `ingredients: packages:`; its `.deb` is the one
+    whose file name starts with `<package>_`. Empty when the package is not among
+    `debs` or ships no `.desktop` file (a metapackage such as `emacs`).
+    """
+    from .hostcheck import deb_member_names  # hostcheck imports appdir helpers lazily too
+    package = re.split(r"[\s=(<>]", package.strip(), maxsplit=1)[0]
+    if not package:
+        return frozenset()
+    for deb in debs:
+        if deb.name.startswith(f"{package}_"):
+            return frozenset(n for n in deb_member_names(deb) if n.endswith(".desktop"))
+    return frozenset()
+
+
+def copy_desktop_files(appdir: Path, lowerapp: str,
+                       preferred: AbstractSet[str] = frozenset()) -> None:
     """Copy matching *<lowerapp>.desktop (or <lowerapp>-*.desktop) files to AppDir root.
 
     The suffix match catches reverse-DNS names (`org.gnome.Brasero.desktop` for
@@ -444,24 +462,25 @@ def copy_desktop_files(appdir: Path, lowerapp: str) -> None:
     `kcm_kdeconnect.desktop` (`Exec=systemsettings kcm_kdeconnect`) matched and the
     AppImage quit with "systemsettings: not found"; `_desktop_rank` then picks the app's
     own file from `usr/share/applications`.
+
+    `preferred` (v1.1.10) holds the names of the files the recipe's main package ships
+    (`main_package_desktop_names`). When some matches are among them, only those are
+    copied, so a dependency's file never wins over the app's own.
     """
     apps_dir = appdir / "usr/share/applications"
     if not apps_dir.is_dir():
         return
     suffix = f"{lowerapp}.desktop".lower()
-    copied = 0
-    for p in sorted(apps_dir.rglob("*.desktop")):
-        if p.is_file() and p.name.lower().endswith(suffix):
-            if _accidental_suffix_match(p, suffix, appdir):
-                continue
-            shutil.copy2(p, appdir / p.name)
-            copied += 1
-    if copied == 0:
-        prefix = f"{lowerapp}-".lower()
-        for p in sorted(apps_dir.rglob("*.desktop")):
-            if p.is_file() and p.name.lower().startswith(prefix):
-                shutil.copy2(p, appdir / p.name)
-                copied += 1
+    prefix = f"{lowerapp}-".lower()
+    matches = [p for p in sorted(apps_dir.rglob("*.desktop"))
+               if p.is_file() and p.name.lower().endswith(suffix)
+               and not _accidental_suffix_match(p, suffix, appdir)]
+    if not matches:
+        matches = [p for p in sorted(apps_dir.rglob("*.desktop"))
+                   if p.is_file() and p.name.lower().startswith(prefix)]
+    own = [p for p in matches if p.name in preferred]
+    for p in own or matches:
+        shutil.copy2(p, appdir / p.name)
 
 
 def _accidental_suffix_match(path: Path, suffix: str, appdir: Path) -> bool:
@@ -521,6 +540,13 @@ def qt6_conf_text(appdir: Path, conf_dir: Path, triplet: str) -> str:
     translations = usr / "share/qt6/translations"
     _pick("Translations", "share/qt6/translations", "/usr/share/qt6/translations",
           translations.is_dir() and any(translations.glob("qtbase_*.qm")))
+    # v1.1.10 (KTouch): a Qt5 app whose libraries pull in Qt6 bundles both trees, and its
+    # Qt5 reads this same qt.conf. Qt5 takes its QML dir from `Qml2Imports`, else from
+    # ArchData/qml, which is the qt6 tree here, so KTouch found no Qt5 QML module
+    # ("QtObject is not a type"). Qt6 reads `Qml2Imports` only when `QmlImports` is
+    # missing, so the key changes nothing for Qt6 programs.
+    if any((usr / lib / "qt5/qml").glob("*/qmldir")) or any((usr / lib / "qt5/qml").glob("*/*/qmldir")):
+        entries.append(("Qml2Imports", f"{lib}/qt5/qml"))
     lines = ["# Written by pydeb2ai: Qt6 install paths inside the AppImage (see manual.md, qt.conf)", "[Paths]"]
     lines += [f"{k} = {v}" for k, v in entries]
     return "\n".join(lines) + "\n"
@@ -936,8 +962,8 @@ def _desktop_exec_elsewhere(path: Path, appdir: Optional[Path]) -> bool:
                    for d in ("usr/bin", "usr/sbin", "usr/games", "bin", "sbin", "usr/libexec", ""))
 
 
-def _desktop_rank(path: Path, lowerapp: str,
-                  appdir: Optional[Path] = None) -> Tuple[int, int, int, int, int, str]:
+def _desktop_rank(path: Path, lowerapp: str, appdir: Optional[Path] = None,
+                  preferred: AbstractSet[str] = frozenset()) -> Tuple[int, int, int, int, int, int, str]:
     """Sort key choosing the app's main .desktop file among several (v1.1.4).
 
     Up to v1.1.3 the first file in alphabetical order won: Emacs' `emacs-gtk` package
@@ -949,6 +975,12 @@ def _desktop_rank(path: Path, lowerapp: str,
     `appdir` (v1.1.8), a file outside `usr/share/applications` comes after the others of
     the same name rank (KDE Connect's bundle has hundreds of KIO web shortcuts such as
     `amg.desktop`), and so does a file whose Exec= program the AppDir lacks.
+
+    Since v1.1.10 a file the recipe's main package ships (`preferred`) comes before
+    every other: Extension Manager (`gnome-shell-extension-manager`) ships
+    `com.mattjakeman.ExtensionManager.desktop`, which matches no name rule, and its
+    dependency gnome-control-center's shorter `org.gnome.Settings.desktop` won, so the
+    AppImage started GNOME Settings.
     """
     stem = path.name[:-len(".desktop")].lower()
     app = (lowerapp or "").lower()
@@ -971,11 +1003,13 @@ def _desktop_rank(path: Path, lowerapp: str,
         except ValueError:
             rel = ""
         outside = 0 if rel.startswith("usr/share/applications/") else 1
-    return (name_rank, outside, 1 if _desktop_exec_elsewhere(path, appdir) else 0,
+    return (0 if path.name in preferred else 1, name_rank, outside,
+            1 if _desktop_exec_elsewhere(path, appdir) else 0,
             1 if _desktop_no_display(path) else 0, len(path.name), path.name)
 
 
-def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "") -> Path:
+def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "",
+                                   preferred: AbstractSet[str] = frozenset()) -> Path:
     """Locate, normalize, validate, and rewrite Exec= on the primary .desktop file."""
     # Prefer a .desktop already at the AppDir root (copy_desktop_files or the recipe's script:
     # put it there); otherwise take the best one anywhere in the AppDir (_desktop_rank).
@@ -985,7 +1019,7 @@ def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "") -> Path:
         desktop = top_desktops[0]
     else:
         all_desktops = sorted((p for p in appdir.rglob("*.desktop") if p.is_file()),
-                              key=lambda p: _desktop_rank(p, lowerapp, appdir))
+                              key=lambda p: _desktop_rank(p, lowerapp, appdir, preferred))
         if not all_desktops:
             raise RuntimeError("No .desktop file found in AppDir")
         src_desktop = all_desktops[0]
