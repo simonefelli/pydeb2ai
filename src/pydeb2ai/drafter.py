@@ -28,10 +28,11 @@ import logging
 import os
 from pathlib import Path
 import re
+import shlex
 import tempfile
 from typing import Dict, List, Optional, Sequence, Set
 
-from .appdir import extract_deb
+from .appdir import PRUNE_DOC_DIRS, _desktop_rank, extract_deb
 from .apt import REMOTE_URL_PREFIXES, AptIndex, PackageEntry, deb_arch_from_system, download_file, read_list_file
 from .recipe import load_recipe_text
 from .report import python_module_package as _python_module_package, scan_python_imports
@@ -451,6 +452,8 @@ class DebInspection:
     # The ELF program a launcher script runs as root through pkexec (GParted's
     # usr/libexec/gpartedbin, GSmartControl's usr/sbin/gsmartcontrol), "" when none (v1.1.3).
     root_program: str = ""
+    # The window class the build should write as StartupWMClass= ("" when none, v1.1.10).
+    startup_wm_class: str = ""
     # The app's own Python modules naming a path the package ships, as a quoted string
     # literal (v1.1.8): module -> the paths. The draft rewrites them in `script:`.
     python_data_paths: Dict[str, List[str]] = field(default_factory=dict)
@@ -679,6 +682,12 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         for py in sorted(py_dir.rglob("*.py")):
             if not py.is_file() or py.is_symlink() or "__pycache__" in py.parts:
                 continue
+            # v1.1.10 (Hatari): an example under usr/share/doc named the app's data dir,
+            # and the sed line for it failed the build because prune_docs: true (which
+            # the draft always sets) removes that dir before script: runs.
+            rel_py = py.relative_to(root_dir).as_posix()
+            if any(rel_py == d or rel_py.startswith(d + "/") for d in PRUNE_DOC_DIRS):
+                continue
             try:
                 text = py.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -804,6 +813,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         other_helpers=other_helpers,
         qml_imports=sorted(qml_imports),
         root_program=root_program,
+        startup_wm_class=guess_startup_wm_class(root_dir, desktop_files, pkg_name),
         usr_strings=usr_strings,
         python_imports=py_always,
         python_optional_imports=py_optional,
@@ -813,6 +823,58 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         qt_sql_drivers=qt_sql_drivers,
         host_state_paths=host_state_paths,
     )
+
+
+# Exec= programs that start something else: their name says nothing about the window.
+_WM_CLASS_SKIP_PROGRAMS = frozenset({
+    "sh", "bash", "dash", "env", "pkexec", "sudo", "python", "python3", "perl", "java",
+    "gjs", "wine", "flatpak", "xdg-open", "x-terminal-emulator", "xterm",
+})
+
+
+def guess_startup_wm_class(root_dir: Path, desktop_files: Sequence[str], pkg_name: str) -> str:
+    """The `startup_wm_class:` a draft should set, or "" (v1.1.10).
+
+    Docks match a window to its launcher by `StartupWMClass=` and otherwise by the
+    .desktop file's name, which AppImage integrators change. Qt (xcb) and GTK name a
+    window's WM_CLASS instance after the program (argv[0] or g_get_prgname()), so the
+    Exec= program's name matches, compared without case as docks do. In the second
+    hard-app round 13 of 29 builds warned that no window matched (KTouch's
+    org.kde.ktouch.desktop, window ktouch/ktouch); 11 had no StartupWMClass= and a file
+    name other than the program's. Only that case is guessed: a file that has the key,
+    or whose name already equals the program's, is left alone, and so are launchers
+    run through a shell, an interpreter or pkexec, and terminal programs.
+    """
+    paths = [root_dir / f for f in desktop_files]
+    paths = [p for p in paths if p.is_file()]
+    if not paths:
+        return ""
+    desk = sorted(paths, key=lambda p: _desktop_rank(p, pkg_name))[0]
+    exec_line = ""
+    for line in desk.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("[") and line != "[Desktop Entry]":
+            break  # [Desktop Action ...] groups have their own Exec=
+        if line.startswith("StartupWMClass="):
+            return ""
+        if line.lower() == "terminal=true":
+            return ""
+        if line.startswith("Exec=") and not exec_line:
+            exec_line = line[5:].strip()
+    try:
+        words = shlex.split(exec_line)
+    except ValueError:
+        words = exec_line.split()
+    if not words:
+        return ""
+    prog = os.path.basename(words[0])
+    if (not prog or prog in _WM_CLASS_SKIP_PROGRAMS or prog.startswith("python")
+            or not re.fullmatch(r"[A-Za-z0-9._+-]+", prog)):
+        return ""
+    desktop_id = desk.name[:-len(".desktop")]
+    if prog.lower() == desktop_id.lower():
+        return ""
+    return prog
 
 
 def _is_helper_program(path: Path) -> bool:
@@ -1469,6 +1531,12 @@ def draft_recipe_from_index(
         lines.append("# that way (pkexec runs the AppImage file itself as root)")
         lines.append(f"root_launcher: {root_program}")
         log.info("Draft: root_launcher %s (the .desktop launcher runs it through pkexec)", root_program)
+    wm_class = inspection.startup_wm_class if inspection and not root_program else ""
+    if wm_class:
+        lines.append("# Window class for docks (Qt/GTK name windows after the program); the smoke")
+        lines.append("# test says if the app's windows use another one")
+        lines.append(f"startup_wm_class: {wm_class}")
+        log.info("Draft: startup_wm_class %s (the .desktop file has no StartupWMClass=)", wm_class)
     if self_locating_note:
         lines.append(self_locating_note)
     if relocation_targets:

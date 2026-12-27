@@ -185,8 +185,8 @@ class TestDesktopRank(unittest.TestCase):
             ranked = sorted([kcm, app], key=lambda p: _desktop_rank(p, "kdeconnect", appdir))
             self.assertEqual(ranked, [app, kcm])
             # `env VAR=value prog` is followed to the program, which the AppDir has.
-            self.assertEqual(_desktop_rank(envd, "kdeconnect", appdir)[2], 0)
-            self.assertEqual(_desktop_rank(kcm, "kdeconnect", appdir)[2], 1)
+            self.assertEqual(_desktop_rank(envd, "kdeconnect", appdir)[3], 0)
+            self.assertEqual(_desktop_rank(kcm, "kdeconnect", appdir)[3], 1)
             # A short web shortcut elsewhere in the tree, without Exec=, loses too.
             amg = appdir / "usr/share/kf6/searchproviders/amg.desktop"
             amg.parent.mkdir(parents=True)

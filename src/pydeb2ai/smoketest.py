@@ -84,6 +84,21 @@ _SOFT_RE = re.compile(
     r"Failed to load module|failed to load (?:module|plugin)",
     re.IGNORECASE,
 )
+# QML that failed to load (v1.1.10, KTouch: "qrc:/ktouch/qml/main.qml:38:5: QtObject is not
+# a type"; the app showed only its "has encountered a runtime error" dialog).
+_QML_ERROR_RE = re.compile(
+    r"(?:qrc|file):/\S+?:\d+(?::\d+)?: (?:.* is not a type|module \"[^\"]+\"(?: version [0-9.]+)? is not installed|"
+    r"Type \S+ unavailable)|QQmlApplicationEngine failed to load component"
+)
+# Window titles that say the app is showing an error (v1.1.10). An error dialog is a
+# window too, so before v1.1.10 the test saw "a window" and was satisfied (Fritzing,
+# Srain, KTouch, PrusaSlicer's locale dialog).
+_ERROR_TITLE_RE = re.compile(
+    r"\b(?:error|errors|failed|failure|fatal|crash(?:ed)?|could ?not|cannot|can't|unable|"
+    r"missing|not found|problem)\b", re.IGNORECASE)
+# Below this height the biggest window the app showed is a message box, not a main window.
+SMALL_WINDOW_HEIGHT = 150
+
 # Host files that are the host's job by design: graphics and video drivers, Vulkan layers
 # and ICDs, glibc's charset converters.
 _HOST_DRIVER_RE = re.compile(
@@ -135,6 +150,7 @@ class SmokeResult:
     # The exception line that ends the last Python traceback in the output, "" when none
     # (v1.1.8: Lollypop and Secrets printed one and quit with exit code 0).
     python_error: str = ""
+    qml_errors: List[str] = field(default_factory=list)  # QML load errors in the output (v1.1.10)
 
 
 def find_xvfb() -> Optional[str]:
@@ -705,6 +721,8 @@ def run_smoke_test(
         text = ""
     result.fatal_lines, result.soft_lines = scan_output(text)
     result.python_error = last_python_error(text)
+    result.qml_errors = list(dict.fromkeys(
+        line.strip() for line in text.splitlines() if _QML_ERROR_RE.search(line)))[:5]
     if left_to_host is not None:
         result.missing_host_libs = missing_host_libraries(text, left_to_host)
     if classify is not None:
@@ -713,6 +731,35 @@ def run_smoke_test(
     if tail:
         log.debug("Smoke test output (last %d lines of %s):\n%s", len(tail), output_file, "\n".join(tail))
     return result
+
+
+def error_dialog_warnings(result: SmokeResult) -> List[str]:
+    """Windows whose title reads like an error, as reasons for a WARNING (v1.1.10).
+
+    "PrusaSlicer - Switching language failed" was the app's only window. Terminal
+    programs show no window of their own and are skipped.
+    """
+    if not result.windows or result.terminal_app:
+        return []
+    return [f"a window is titled \"{win.title}\""
+            for win in sorted(result.windows.values(), key=lambda w: w.title)
+            if win.title and _ERROR_TITLE_RE.search(win.title)]
+
+
+def small_window_note(result: SmokeResult) -> str:
+    """A note when the biggest window is message-box sized, or "" (v1.1.10).
+
+    KTouch showed only a 500x87 "has encountered a runtime error" box. A first-start
+    question is that size too (LMMS's 500x101 "Working directory"), so this is an INFO
+    line, not a WARNING.
+    """
+    if not result.windows or result.terminal_app or not result.still_running:
+        return ""
+    biggest = max(result.windows.values(), key=lambda w: w.width * w.height)
+    if biggest.height >= SMALL_WINDOW_HEIGHT:
+        return ""
+    return (f"the biggest window the app showed is only {biggest.width}x{biggest.height}, the "
+            f"size of a message box (a first-start question, or an error)")
 
 
 def quit_early_warning(result: SmokeResult) -> str:
@@ -757,6 +804,15 @@ def log_smoke_result(result: SmokeResult) -> None:
         log.info("Smoke test ran as root: some apps (VLC, HexChat) refuse to start as root, "
                  "so this quit may not be a bundle problem")
     log_window_check(result)
+    for reason in error_dialog_warnings(result):
+        log.warning("Smoke test: the app may be showing an error dialog instead of its window: "
+                    "%s; look at the screenshot", reason)
+    note = small_window_note(result)
+    if note:
+        log.info("Smoke test: %s; look at the screenshot", note)
+    for line in result.qml_errors:
+        log.warning("Smoke test: QML error in the app's output (a QML module is probably not "
+                    "bundled or not found): %s", line)
     for line in result.fatal_lines:
         log.warning("Smoke test: loader error in the app's output: %s", line)
     for line in result.soft_lines:

@@ -58,6 +58,7 @@ from .appdir import (
     compile_schemas_and_mime,
     configure_qt_conf,
     copy_desktop_files,
+    main_package_desktop_names,
     copy_hicolor_icons,
     LIBC_LIBS,
     delete_blacklisted,
@@ -721,7 +722,11 @@ def run_build(args: argparse.Namespace) -> int:
             chdir_usr=chdir_usr,
             restore_host_env=recipe.restore_host_env,
         )
-        copy_desktop_files(appdir, recipe.lowerapp)
+        # The .desktop files of the recipe's first package win over its dependencies'
+        # (v1.1.10: Extension Manager's bundle started GNOME Settings).
+        own_desktops = main_package_desktop_names(
+            extracted_debs, recipe.ingredients.packages[0] if recipe.ingredients.packages else "")
+        copy_desktop_files(appdir, recipe.lowerapp, own_desktops)
         configure_qt_conf(appdir)
 
         # Declarative replacements for the most common first lines of `script:`.
@@ -754,7 +759,7 @@ def run_build(args: argparse.Namespace) -> int:
         # for every program that would otherwise start on the host's glibc.
         # A command-line program without a .desktop file gets a terminal launcher (v1.1.2).
         write_fallback_desktop(appdir, recipe.app, recipe.lowerapp)
-        desktop = normalize_and_validate_desktop(appdir, recipe.lowerapp)
+        desktop = normalize_and_validate_desktop(appdir, recipe.lowerapp, own_desktops)
         # Window and icon matching (v1.0.63): the recipe's StartupWMClass, which the smoke
         # test suggests when the app's windows do not match the .desktop file.
         if recipe.startup_wm_class:
