@@ -508,6 +508,23 @@ def ensure_uruntime_tools(
     return builder, lite_header
 
 
+def safe_file_name(name: str) -> str:
+    """`name` with only portable file-name characters (v1.1.11).
+
+    appimagetool names the AppImage after the .desktop Name=, so MAME's became
+    `MAME™_Arcade_Emulator-...AppImage`. Accented letters lose their accent (NFKD), `™`
+    and other symbols go, spaces become `_`; ASCII letters, digits and `._+-` stay.
+    """
+    import unicodedata
+    text = unicodedata.normalize("NFKD", re.sub("[\u2122\u00ae\u00a9\u2120]", "", name))
+    text = re.sub(r"\s+", "_", text)
+    text = "".join(c for c in text if c.isascii() and (c.isalnum() or c in "._+-"))
+    text = re.sub(r"_{2,}", "_", text).strip("_")
+    if not text or text.startswith("-"):
+        text = "App" + text
+    return text
+
+
 def _extract_desktop_app_name(appdir: Path) -> str:
     """Extract AppImage base name from root .desktop Name= (spaces -> '_')."""
     # appimagetool names its output after the desktop file's Name=; do the same so both backends
@@ -520,7 +537,7 @@ def _extract_desktop_app_name(appdir: Path) -> str:
                 if line.startswith("Name="):
                     val = line.split("=", 1)[1].strip()
                     if val:
-                        return re.sub(r"\s+", "_", val)
+                        return safe_file_name(val)
         except OSError:
             continue
     base = appdir.name
@@ -701,7 +718,14 @@ def build_type2_appimage(
             else:
                 dest = output_file
         else:
-            dest = target_dir / artifact.name
+            # Portable characters only (v1.1.11); not with a .zsync, which names the file.
+            stem, dot, ext = artifact.name.partition(".AppImage")
+            has_zsync = any(p.name.endswith(".zsync") for p in work_dir.glob("*.AppImage*"))
+            name = artifact.name if has_zsync else safe_file_name(stem) + dot + ext
+            if name != artifact.name:
+                log.info("AppImage file name without non-portable characters: %s (was %s)",
+                         name, artifact.name)
+            dest = target_dir / name
         shutil.move(str(artifact), str(dest))
         log.info("Output: %s (%s)", dest, _human_size(dest.stat().st_size))
         moved.append(dest)

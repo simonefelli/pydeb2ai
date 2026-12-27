@@ -452,6 +452,9 @@ class DebInspection:
     # The ELF program a launcher script runs as root through pkexec (GParted's
     # usr/libexec/gpartedbin, GSmartControl's usr/sbin/gsmartcontrol), "" when none (v1.1.3).
     root_program: str = ""
+    # polkit action files the package installs (v1.1.11): privileged helpers the host
+    # must have installed, which an AppImage cannot provide.
+    polkit_actions: List[str] = field(default_factory=list)
     # The window class the build should write as StartupWMClass= ("" when none, v1.1.10).
     startup_wm_class: str = ""
     # The app's own Python modules naming a path the package ships, as a quoted string
@@ -814,6 +817,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         qml_imports=sorted(qml_imports),
         root_program=root_program,
         startup_wm_class=guess_startup_wm_class(root_dir, desktop_files, pkg_name),
+        polkit_actions=sorted(p.name for p in (root_dir / "usr/share/polkit-1/actions").glob("*.policy")),
         usr_strings=usr_strings,
         python_imports=py_always,
         python_optional_imports=py_optional,
@@ -1477,6 +1481,18 @@ def draft_recipe_from_index(
             warning = (f"{by} reads {path} from the HOST's /etc, not from the AppImage; on hosts "
                        "without it the app may fail (set the app's own config option or variable "
                        "in env: if it has one).")
+        lines.append(f"# Warning  : {warning}")
+        log.warning("Draft: %s", warning)
+    # v1.1.11 (Riseup VPN, "Could not find helpers"): a polkit policy means the app runs
+    # a helper as root through polkit, which only works when the host has the package
+    # installed (the policy and the helper at its /usr path). A root_launcher app runs
+    # the AppImage itself through pkexec instead and is not affected.
+    polkit = inspection.polkit_actions if inspection else []
+    if polkit and not (inspection and inspection.root_program):
+        warning = (f"the package installs polkit actions ({', '.join(polkit[:3])}"
+                   f"{', ...' if len(polkit) > 3 else ''}): it runs a helper as root through "
+                   "polkit, which works only when the host has the Debian package installed; "
+                   "in the AppImage the privileged part fails or reports a missing helper.")
         lines.append(f"# Warning  : {warning}")
         log.warning("Draft: %s", warning)
     lines.append("")

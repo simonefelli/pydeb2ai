@@ -31,6 +31,15 @@ udev
 user-session-migration
 uuid-runtime
 
+[session]
+# The desktop session itself (v1.1.11). Apps that manage it (GNOME's Extension Manager
+# depends on gnome-shell) talk to the host's running shell over D-Bus; bundling it
+# added gnome-control-center and about 200 MB that never run.
+gnome-shell
+gnome-shell-common
+gnome-session-bin
+gnome-session-common
+
 [gnupg]
 # Pulled in by gpgme dependency chains; apps never run these tools.
 dirmngr

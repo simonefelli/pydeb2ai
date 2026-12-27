@@ -3,6 +3,23 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.11 (2026-12-27)
+
+Small leftovers from the second hard-app round.
+
+### Fixed
+* The desktop session (`gnome-shell`, `gnome-session`) is left to the host: GNOME's
+  Extension Manager went from 274 MB to 143 MB and works as before.
+* `binpatch` keeps `/usr/local/...` and the paths of the host's polkit agents, which
+  no AppImage has (Riseup VPN looked for them inside the AppImage).
+* AppImage file names keep only portable characters: `MAME_Arcade_Emulator-...`
+  instead of `MAME™_Arcade_Emulator-...`.
+
+### Added
+* `--draft` warns when the app's package installs polkit actions: its privileged
+  helper only works when the host has the Debian package installed (Riseup VPN, KDE
+  Partition Manager).
+
 ## 1.1.10 (2026-12-27)
 
 Lessons from 30 more hard apps from the Anylinux-AppImages list, built from plain
