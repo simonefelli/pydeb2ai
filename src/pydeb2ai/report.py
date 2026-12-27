@@ -823,6 +823,34 @@ def _usr_tokens(data: bytes) -> Set[str]:
     return out
 
 
+# Libraries that find their plugin loaders by joining a subdir to their compiled-in
+# libdir (v1.1.12, Liferea): libpeas-2 looks in /usr/lib/<triplet> + "/libpeas-2/loaders",
+# so the bundled Python loader was never found ("Could not load plugin loader 'python'")
+# and a host's loader would be built for another Python. Only the bare libdir is written
+# in the library, which `compiled_usr_paths` (rightly) leaves out.
+_PLUGIN_LOADER_LIBS = (("libpeas-2.so.", "libpeas-2/loaders"), ("libpeas-1.0.so.", "libpeas-1.0/loaders"))
+
+
+def plugin_loader_lib_files(appdir: Path) -> Dict[str, List[str]]:
+    """Bundled libraries to relocate so they load their bundled plugin loaders: {file: [dirs]}."""
+    out: Dict[str, List[str]] = {}
+    for prefix, subdir in _PLUGIN_LOADER_LIBS:
+        for lib in sorted(appdir.glob(f"usr/lib/*-linux-gnu/{prefix}*")):
+            if not lib.is_file() or lib.is_symlink():
+                continue
+            loaders = lib.parent / subdir
+            if not loaders.is_dir() or not any(loaders.iterdir()):
+                continue
+            try:
+                data = lib.read_bytes()
+            except OSError:
+                continue
+            libdir = "/" + lib.parent.relative_to(appdir).as_posix()
+            if libdir.encode() + b"\x00" in data:
+                out[lib.relative_to(appdir).as_posix()] = [loaders.relative_to(appdir).as_posix()]
+    return out
+
+
 def auto_relocation_files(
     appdir: Path,
     found: Dict[str, List[str]],

@@ -2219,6 +2219,106 @@ def link_openssl_dir(appdir: Path) -> List[str]:
     return made
 
 
+# Debian's matplotlib (python3-matplotlib) keeps its data in /usr/share/matplotlib/mpl-data
+# and is patched to fall back to that path when no mpl-data dir sits next to the module.
+_MPL_DATA_RETURN_RE = re.compile(r"^(?P<indent>[ \t]+)return '/usr/share/matplotlib/mpl-data'[ \t]*$", re.M)
+
+
+def relocate_matplotlib_data(appdir: Path) -> List[str]:
+    """Point a bundled Debian matplotlib at its data in the AppDir; return the files changed (v1.1.12).
+
+    Pitivi and Graphs stopped with "No such file or directory:
+    '/usr/share/matplotlib/mpl-data/matplotlibrc'": `get_data_path()` returns that
+    absolute path. It is rewritten to the same dir found from the module's own location,
+    so it works wherever the AppImage is mounted. (Debian also reads matplotlibrc only
+    from /etc; AppRun sets MATPLOTLIBRC for that.)
+    """
+    data_dir = appdir / "usr/share/matplotlib/mpl-data"
+    if not data_dir.is_dir():
+        return []
+    changed: List[str] = []
+    for init in sorted(appdir.glob("usr/lib/python3*/*-packages/matplotlib/__init__.py")):
+        if not init.is_file() or init.is_symlink():
+            continue
+        text = init.read_text(encoding="utf-8", errors="surrogateescape")
+        rel = os.path.relpath(data_dir, init.parent)
+        new, n = _MPL_DATA_RETURN_RE.subn(
+            lambda m: (f"{m.group('indent')}return os.path.normpath(os.path.join("
+                       f"os.path.dirname(os.path.abspath(__file__)), {rel!r}))"), text)
+        if n:
+            init.write_text(new, encoding="utf-8", errors="surrogateescape")
+            changed.append(init.relative_to(appdir).as_posix())
+    if changed:
+        log.info("matplotlib: its data dir is now found inside the AppImage (%s)", ", ".join(changed))
+    return changed
+
+
+# R's launcher script (r-base-core: usr/lib/R/bin/R, copied to usr/bin/R) has its home
+# and share dirs written in as absolute /usr paths.
+_R_SCRIPT_LINES = (
+    (re.compile(r"^R_HOME_DIR=/usr/lib/R[ \t]*$", re.M),
+     'R_HOME_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"'),
+    (re.compile(r"^(R_SHARE_DIR|R_INCLUDE_DIR|R_DOC_DIR)=/usr/share/R/([A-Za-z]+)[ \t]*$", re.M),
+     r'\1="${R_HOME_DIR}/../../share/R/\2"'),
+)
+
+
+def relocate_r_home(appdir: Path) -> List[str]:
+    """Make a bundled R find its home inside the AppDir; return what changed (v1.1.12).
+
+    RKWard said "R backend has failed to start": R's launcher script sets
+    `R_HOME=/usr/lib/R` (ignoring any R_HOME from the environment), and R's
+    `usr/lib/R/etc` files are links to the host's `/etc/R`, where the package's install
+    script also makes `Renviron`. The launcher now finds R_HOME from its own location,
+    `usr/bin/R` becomes a link to it, the `/etc/R` links point at the bundled copies,
+    and `Renviron` is made from the packaged `Renviron.ucf` as the install script does.
+    """
+    r_home = appdir / "usr/lib/R"
+    script = r_home / "bin/R"
+    if not script.is_file() or script.is_symlink():
+        return []
+    changed: List[str] = []
+    text = script.read_text(encoding="utf-8", errors="surrogateescape")
+    new = text
+    for pattern, repl in _R_SCRIPT_LINES:
+        new = pattern.sub(repl, new)
+    if new != text:
+        script.write_text(new, encoding="utf-8", errors="surrogateescape")
+        changed.append("usr/lib/R/bin/R")
+    usr_bin_r = appdir / "usr/bin/R"
+    if usr_bin_r.is_file() and not usr_bin_r.is_symlink():
+        try:
+            same_script = "R_HOME_DIR=/usr/lib/R" in usr_bin_r.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            same_script = False
+        if same_script:
+            usr_bin_r.unlink()
+            usr_bin_r.symlink_to("../lib/R/bin/R")
+            changed.append("usr/bin/R")
+    etc_dir = r_home / "etc"
+    bundled_etc = appdir / "etc/R"
+    if etc_dir.is_dir():
+        for link in sorted(etc_dir.iterdir()):
+            if not link.is_symlink():
+                continue
+            target = os.readlink(link)
+            if not target.startswith("/etc/R/"):
+                continue
+            name = target[len("/etc/R/"):]
+            dest = bundled_etc / name
+            if not dest.is_file() and name == "Renviron" and (etc_dir / "Renviron.ucf").is_file():
+                bundled_etc.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(etc_dir / "Renviron.ucf", dest)
+            if dest.is_file():
+                link.unlink()
+                link.symlink_to(os.path.relpath(dest, etc_dir))
+                changed.append(link.relative_to(appdir).as_posix())
+    if changed:
+        log.info("R: R_HOME and its etc files are now found inside the AppImage (%s)",
+                 ", ".join(Path(c).name for c in changed))
+    return changed
+
+
 # A /usr path in a binary: /usr/<well-known dir>, optionally one more path component, and no
 # further name characters (so random bytes like '/usrX' are not listed).
 _USR_STRING_RE = re.compile(

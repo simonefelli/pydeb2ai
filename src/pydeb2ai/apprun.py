@@ -323,7 +323,11 @@ HOST_ENV_BASE_VARS = (
     "GI_TYPELIB_PATH",
     "GIO_LAUNCH_DESKTOP",
     "GNUSTEP_CONFIG_FILE",
+    "GUILE_LOAD_PATH",
+    "GUILE_LOAD_COMPILED_PATH",
+    "GUILE_SYSTEM_EXTENSIONS_PATH",
     "LIBHEIF_PLUGIN_PATH",
+    "MATPLOTLIBRC",
     "PERLLIB",
     "PERL5LIB",
     "PYTHONHOME",
@@ -611,6 +615,47 @@ _SH_GNUSTEP = (
     'fi\n'
 )
 
+# Guile (v1.1.12, GnuCash): libguile has its module dirs compiled in as /usr/share/guile
+# and /usr/lib/<triplet>/guile, so on a host without Guile a bundled GnuCash aborted after
+# its splash screen with no message. The bundled dirs of each Guile version go first on
+# Guile's search paths; the host's values, if any, stay after them.
+_SH_GUILE = (
+    'for _GU_LIB in "$HERE"/usr/lib/*-linux-gnu/libguile-*.so.*; do\n'
+    '  [ -e "$_GU_LIB" ] || continue\n'
+    '  _GU_SRC=""; _GU_GO=""; _GU_EXT=""\n'
+    '  for _GU_DIR in "$HERE"/usr/share/guile/[0-9]*; do\n'
+    '    [ -d "$_GU_DIR" ] || continue\n'
+    '    _GU_V="${_GU_DIR##*/}"\n'
+    '    for _GU_D in "$_GU_DIR" "$HERE/usr/share/guile/site/$_GU_V"; do\n'
+    '      if [ -d "$_GU_D" ]; then _GU_SRC="${_GU_SRC:+$_GU_SRC:}$_GU_D"; fi\n'
+    '    done\n'
+    '    for _GU_D in "$HERE"/usr/lib/*-linux-gnu/guile/"$_GU_V"/ccache "$HERE"/usr/lib/*-linux-gnu/guile/"$_GU_V"/site-ccache; do\n'
+    '      if [ -d "$_GU_D" ]; then _GU_GO="${_GU_GO:+$_GU_GO:}$_GU_D"; fi\n'
+    '    done\n'
+    '    for _GU_D in "$HERE"/usr/lib/*-linux-gnu/guile/"$_GU_V"/extensions; do\n'
+    '      if [ -d "$_GU_D" ]; then _GU_EXT="${_GU_EXT:+$_GU_EXT:}$_GU_D"; fi\n'
+    '    done\n'
+    '  done\n'
+    '  if [ -n "$_GU_SRC" ]; then export GUILE_LOAD_PATH="$_GU_SRC${GUILE_LOAD_PATH:+:$GUILE_LOAD_PATH}"; fi\n'
+    '  if [ -n "$_GU_GO" ]; then export GUILE_LOAD_COMPILED_PATH="$_GU_GO${GUILE_LOAD_COMPILED_PATH:+:$GUILE_LOAD_COMPILED_PATH}"; fi\n'
+    '  if [ -n "$_GU_EXT" ]; then export GUILE_SYSTEM_EXTENSIONS_PATH="$_GU_EXT${GUILE_SYSTEM_EXTENSIONS_PATH:+:$GUILE_SYSTEM_EXTENSIONS_PATH}"; fi\n'
+    '  unset _GU_SRC _GU_GO _GU_EXT _GU_DIR _GU_V _GU_D\n'
+    '  break\n'
+    'done\n'
+    'unset _GU_LIB\n'
+)
+
+# matplotlib (v1.1.12, Pitivi, Graphs): Debian and Ubuntu patch it to read its settings
+# only from /etc/matplotlibrc, so a bundled matplotlib stopped with "Could not find
+# matplotlibrc file; your Matplotlib install is broken". MATPLOTLIBRC names the bundled
+# copy (the build also points its data dir into the AppDir, see
+# appdir.relocate_matplotlib_data). A value the user set is kept.
+_SH_MATPLOTLIB = (
+    'if [ -z "${MATPLOTLIBRC:-}" ] && [ -f "$HERE/usr/share/matplotlib/mpl-data/matplotlibrc" ]; then\n'
+    '  export MATPLOTLIBRC="$HERE/usr/share/matplotlib/mpl-data/matplotlibrc"\n'
+    'fi\n'
+)
+
 # Native AppRun only (v1.1.7): a bundled Perl script whose #! names /usr/bin/perl
 # would run with the host's perl, which may lack the version the bundled XS modules
 # were built for or be only perl-base. Run it with the bundled perl; perl still reads
@@ -808,6 +853,8 @@ def render_libc_apprun(
         + _SH_PERL5LIB
         + _SH_STABLE_USR
         + _SH_GNUSTEP
+        + _SH_GUILE
+        + _SH_MATPLOTLIB
         + _SH_GI_TYPELIB
         + _SH_LIBHEIF
         + gio_launch
@@ -1033,6 +1080,8 @@ def render_native_apprun(
         + _SH_PERL5LIB
         + _SH_STABLE_USR
         + _SH_GNUSTEP
+        + _SH_GUILE
+        + _SH_MATPLOTLIB
         + _SH_GI_TYPELIB
         + _SH_LIBHEIF
         + _SH_PIXBUF_CACHE

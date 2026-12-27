@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.1.11, 2026-12-27)
+## Current State (v1.1.12, 2026-12-27)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 524 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 537 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -914,3 +914,18 @@ The user asked for the small leftovers (fix 6) of the second hard-app round; no 
 * **Not done:** `emutos` for Hatari. It is not in trixie (any component), and Debian's Hatari shows the same "Can not load TOS file" dialog; the AppImage's path is right.
 * **Checked:** trixie container, plain drafts: Extension Manager 143 MB, window matches; Riseup VPN draft has the polkit warning and its binary keeps `/usr/local/sbin/bitmask-root` and the agent paths; MAME is `MAME_Arcade_Emulator-0.276.1.glibc2.39-x86_64.AppImage`.
 * **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 7 tests in `tests/test_v1111.py` (524 total).
+
+## v1.1.12 (2026-12-27)
+The user asked for fixes 1-7 of the first cross-release round: plain `--draft` of 30 hard Ubuntu resolute apps, built and started on a trixie host and compared with the same apps on resolute itself (built 30/30, worked 24/30; Graphs and Pitivi are broken in Ubuntu too). No tag or release.
+* **Guile (`apprun._SH_GUILE`):** with a bundled `libguile-*.so`, AppRun prepends the bundled `usr/share/guile/<v>`, `usr/share/guile/site/<v>`, `usr/lib/<triplet>/guile/<v>/{ccache,site-ccache}` and `.../extensions` to `GUILE_LOAD_PATH`, `GUILE_LOAD_COMPILED_PATH` and `GUILE_SYSTEM_EXTENSIONS_PATH` (all three in `HOST_ENV_BASE_VARS`). GnuCash aborted after its splash screen with no message on a host without Guile.
+* **matplotlib (`appdir.relocate_matplotlib_data`, `apprun._SH_MATPLOTLIB`):** Debian's `get_data_path()` falls back to `return '/usr/share/matplotlib/mpl-data'` and `matplotlib_fname()` only tries `/etc/matplotlibrc`. The build rewrites the `return` line to `os.path.normpath(os.path.join(<module dir>, <relative path>))`; AppRun sets `MATPLOTLIBRC` to the bundled `matplotlibrc` when unset. Pitivi and Graphs.
+* **R (`appdir.relocate_r_home`):** `usr/lib/R/bin/R` gets `R_HOME_DIR` from `readlink -f "$0"` and `R_SHARE_DIR`/`R_INCLUDE_DIR`/`R_DOC_DIR` from it; `usr/bin/R` (a copy of the script) becomes a link to it, so `$0` resolves the same; the `usr/lib/R/etc` links to `/etc/R/<name>` become relative links to the bundled `etc/R/<name>`, and `Renviron` is copied from `Renviron.ucf` (the package's postinst makes it). RKWard's setup check now reports "R version 4.5.2 started, successfully" and recognises the AppImage's R.
+* **libpeas (`report.plugin_loader_lib_files`):** libpeas joins `libpeas-2/loaders` to its compiled-in bare libdir, which `compiled_usr_paths` leaves out. When the loader dir is bundled and not empty, the library joins the automatic `binpatch_files` (only when AppRun changes into `usr/`). Liferea's Python plugins load (its keyring plugin now runs, and only fails for want of a keyring daemon in the container).
+* **Typelibs in `--draft` (`drafter.scan_gi_namespaces`, `typelib_dependencies`, `gi_namespace_packages`):** namespaces from `gi.require_version()` (`.py` files and `#!` scripts in `usr/bin`), GJS `gi://NS?version=V`, and the dependency string of the app's own `.typelib` files (header offset 36). Package `gir1.2-<ns lower>-<version>`, or a table for namespaces in shared packages (Gdk/Gsk -> gtk, Pango* -> pango, Gst core -> gstreamer, GstVideo etc. -> gst-plugins-base, JavaScriptCore -> javascriptcoregtk); GLib/GObject/Gio, cairo and the X11 ones are skipped. Added when the index has it and no dependency or listed package is one of the candidates. A `require_version()` on an indented line is optional and only listed commented out (Liferea's tray icon tries Ayatana then AppIndicator3; Pitivi's GstValidate/Wnck inside functions).
+* **Python constants under `usr/lib` (`inspect_extracted_deb`):** the v1.1.8 scan now also covers `usr/lib/*` except `python*`. Pitivi's `usr/lib/x86_64-linux-gnu/pitivi/python/pitivi/configure.py` has `LIBDIR`/`PKGDATADIR`.
+* **UTF-16 Qt SQL names (`_QT_SQL_DRIVER_UTF16_RE`):** `QStringLiteral("QSQLITE")` is UTF-16LE in the binary; Kaidan aborted with "can not load requested driver 'QSQLITE'".
+* **Checked:** trixie container, the same 30 plain drafts rebuilt: 30 build, 29 show a working main window (GnuCash, Pitivi, Graphs and Kaidan now too; RKWard's setup check starts the bundled R; Liferea's Python plugins load). Plasma System Monitor still shows no sensors (fix 8). Nine verified recipes (Inkscape, Kate, Foliate, gThumb resolute; Octave, Catfish, Pdfarranger, HexChat, gThumb trixie) built with v1.1.11 and v1.1.12 give the same AppDir file lists, windows and warnings.
+* **Seen, not changed:** two builds started at once with an empty cache both download the pinned runtime to the same `.part` file, and one fails on the rename.
+* **Not done (fix 8):** D-Bus-started daemons in the AppImage (Plasma System Monitor's `ksystemstats`, KDE Connect's daemon).
+* **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 13 tests in `tests/test_v1112.py` (537 total).
+

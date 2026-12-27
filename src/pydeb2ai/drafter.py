@@ -30,7 +30,7 @@ from pathlib import Path
 import re
 import shlex
 import tempfile
-from typing import Dict, List, Optional, Sequence, Set
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .appdir import PRUNE_DOC_DIRS, _desktop_rank, extract_deb
 from .apt import REMOTE_URL_PREFIXES, AptIndex, PackageEntry, deb_arch_from_system, download_file, read_list_file
@@ -320,6 +320,11 @@ _SELF_LOCATING_APPS: Dict[str, "tuple[Dict[str, str], str]"] = {
 # the package suffix: libqt6sql6-sqlite, libqt5sql5-psql, ...
 _QT_SQL_DRIVERS = {"QSQLITE": "sqlite", "QPSQL": "psql", "QMYSQL": "mysql", "QODBC": "odbc", "QIBASE": "ibase"}
 _QT_SQL_DRIVER_RE = re.compile(rb"\b(" + b"|".join(n.encode() for n in _QT_SQL_DRIVERS) + rb")\b")
+# The same names as UTF-16 strings (v1.1.12, Kaidan): `QStringLiteral("QSQLITE")` is stored
+# as UTF-16LE, which the plain byte pattern above never matches.
+_QT_SQL_DRIVER_UTF16_RE = re.compile(
+    rb"(?<![A-Za-z0-9]\x00)(" + b"|".join(n.encode("utf-16-le") for n in _QT_SQL_DRIVERS)
+    + rb")(?![A-Za-z0-9]\x00)")
 
 
 def _find_sonames(data: bytes) -> Set[str]:
@@ -465,6 +470,13 @@ class DebInspection:
     # or a /var/games state dir that only the package's install creates (Slash'EM) ->
     # the first ELF file naming it. The draft warns about them.
     host_state_paths: Dict[str, str] = field(default_factory=dict)
+    # GObject Introspection namespaces the app needs, as "Adw-1" -> the first file asking
+    # for it (v1.1.12): `gi.require_version()` in its Python code, `gi://Gtk?version=4.0`
+    # in GJS code, and the dependencies written in its own .typelib files.
+    gi_namespaces: Dict[str, str] = field(default_factory=dict)
+    # The same, asked for only inside a function or `try:` block (an optional feature:
+    # Liferea's tray icon tries AyatanaAppIndicator3, then AppIndicator3).
+    gi_optional_namespaces: Dict[str, str] = field(default_factory=dict)
 
     def merge(self, other: "DebInspection") -> None:
         """Add another package's findings (the app's sibling packages) to this one."""
@@ -486,6 +498,12 @@ class DebInspection:
             self.sibling_programs.setdefault(k, v)
         for k, v in other.qt_sql_drivers.items():
             self.qt_sql_drivers.setdefault(k, v)
+        for k, v in other.gi_namespaces.items():
+            self.gi_namespaces.setdefault(k, v)
+        for k, v in other.gi_optional_namespaces.items():
+            self.gi_optional_namespaces.setdefault(k, v)
+        for k in self.gi_namespaces:
+            self.gi_optional_namespaces.pop(k, None)
         if not self.root_program:
             self.root_program = other.root_program
         for k, v in other.python_data_paths.items():
@@ -586,6 +604,104 @@ def _host_state_hits(data: bytes, etc_files: Sequence[str]) -> List[str]:
     return hits
 
 
+# `gi.require_version("Adw", "1")` (PyGObject) and `gi://Gtk?version=4.0` (GJS modules).
+_GI_REQUIRE_RE = re.compile(r"""^([ \t]*).*?require_version\(\s*["']([A-Za-z][A-Za-z0-9]*)["']\s*,\s*["']([0-9][0-9.]*)["']""", re.M)
+_GJS_GI_URI_RE = re.compile(r"""gi://([A-Za-z][A-Za-z0-9]*)\?version=([0-9][0-9.]*)""")
+_GI_DEP_RE = re.compile(r"^([A-Za-z][A-Za-z0-9]*)-([0-9][0-9.]*)$")
+
+
+def typelib_dependencies(data: bytes) -> List[str]:
+    """The namespaces a compiled .typelib depends on ("Adw-1", "Gtk-4.0"), from its header.
+
+    A typelib header is the 16-byte magic "GOBJ\\nMETADATA\\r\\n\\032", then version, counts
+    and offsets; the offset of the "|"-separated dependency string is at byte 36.
+    """
+    if not data.startswith(b"GOBJ\nMETADATA") or len(data) < 40:
+        return []
+    offset = int.from_bytes(data[36:40], "little")
+    if not 0 < offset < len(data):
+        return []
+    end = data.find(b"\x00", offset)
+    if end < 0:
+        return []
+    deps = data[offset:end].decode("ascii", "replace").split("|")
+    return [d for d in deps if _GI_DEP_RE.match(d)]
+
+
+def scan_gi_namespaces(root_dir: Path) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """GObject Introspection namespaces the app's own files ask for: (always, optional).
+
+    See DebInspection.gi_namespaces: a `require_version()` call on an indented line (in a
+    function or `try:` block) counts as optional, like an indented Python import.
+    """
+    found: Dict[str, str] = {}
+    optional: Dict[str, str] = {}
+    own: Set[str] = set()
+    for typelib in sorted(root_dir.glob("usr/lib/**/girepository-1.0/*.typelib")):
+        if not typelib.is_file():
+            continue
+        own.add(typelib.stem)
+        try:
+            deps = typelib_dependencies(typelib.read_bytes())
+        except OSError:
+            continue
+        for dep in deps:
+            found.setdefault(dep, typelib.relative_to(root_dir).as_posix())
+    files = [p for p in sorted(root_dir.rglob("*")) if p.suffix in (".py", ".js")]
+    usr_bin = root_dir / "usr/bin"
+    if usr_bin.is_dir():
+        files += sorted(p for p in usr_bin.iterdir() if p.suffix not in (".py", ".js"))
+    for path in files:
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            with path.open("rb") as fh:
+                head = fh.read(2)
+            if path.suffix not in (".py", ".js") and head != b"#!":
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        rel = path.relative_to(root_dir).as_posix()
+        for m in _GI_REQUIRE_RE.finditer(text):
+            (optional if m.group(1) else found).setdefault(f"{m.group(2)}-{m.group(3)}", rel)
+        for m in _GJS_GI_URI_RE.finditer(text):
+            found.setdefault(f"{m.group(1)}-{m.group(2)}", rel)
+    found = {ns: f for ns, f in found.items() if ns not in own}
+    return found, {ns: f for ns, f in optional.items() if ns not in own and ns not in found}
+
+
+# GI namespaces every PyGObject/GJS install has (gir1.2-glib-2.0, pulled in by python3-gi
+# and gjs), and those Debian ships under another package name than gir1.2-<ns>-<version>.
+_GI_CORE_NAMESPACES = {"GLib", "GObject", "Gio", "GModule", "GLibUnix", "GioUnix", "GIRepository",
+                       "cairo", "xlib", "xfixes", "xft", "xrandr", "fontconfig", "freetype2", "win32", "DBus",
+                       "DBusGLib"}
+_GI_PACKAGE_STEMS = {
+    "Gdk": "gtk", "GdkX11": "gtk", "GdkWayland": "gtk", "Gsk": "gtk",
+    "Pango": "pango", "PangoCairo": "pango", "PangoFT2": "pango", "PangoOT": "pango", "PangoXft": "pango",
+    "Gst": "gstreamer", "GstBase": "gstreamer", "GstController": "gstreamer", "GstNet": "gstreamer",
+    "GstCheck": "gstreamer",
+    "GstAllocators": "gst-plugins-base", "GstApp": "gst-plugins-base", "GstAudio": "gst-plugins-base",
+    "GstGL": "gst-plugins-base", "GstPbutils": "gst-plugins-base", "GstRtp": "gst-plugins-base",
+    "GstRtsp": "gst-plugins-base", "GstSdp": "gst-plugins-base", "GstTag": "gst-plugins-base",
+    "GstVideo": "gst-plugins-base",
+    "JavaScriptCore": "javascriptcoregtk", "WebKit2WebExtension": "webkit2", "WebKitWebProcessExtension": "webkit",
+}
+
+
+def gi_namespace_packages(namespace: str) -> List[str]:
+    """Package names that may ship the typelib of `namespace` ("Adw-1" -> gir1.2-adw-1), best first."""
+    m = _GI_DEP_RE.match(namespace)
+    if not m or m.group(1) in _GI_CORE_NAMESPACES:
+        return []
+    name, version = m.group(1), m.group(2)
+    stems = []
+    if name in _GI_PACKAGE_STEMS:
+        stems.append(_GI_PACKAGE_STEMS[name])
+    stems.append(name.lower())
+    return [f"gir1.2-{stem}-{version}" for stem in dict.fromkeys(stems)]
+
+
 def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
     """Scan extracted root .deb for hardcoded /usr/share or /usr/lib paths in ELF binaries/modules and usr/bin scripts."""
     matched_paths: List[str] = []
@@ -677,9 +793,14 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
     # first, so the draft rewrites such string literals in `script:` into absolute paths
     # built from the module's own location, which suits both. Only full paths the
     # package itself ships count.
+    # v1.1.12 (Pitivi): also the app's private module dirs under usr/lib, such as
+    # usr/lib/x86_64-linux-gnu/pitivi/python/pitivi/configure.py with
+    # `PKGDATADIR = '/usr/share/pitivi'` (the app stopped with "Error opening file
+    # /usr/share/pitivi/ui/...").
     python_data_paths: Dict[str, List[str]] = {}
     for py_dir in sorted(root_dir.glob("usr/lib/python3*/dist-packages")) + sorted(
-            root_dir.glob("usr/share/*")):
+            root_dir.glob("usr/share/*")) + sorted(
+            d for d in root_dir.glob("usr/lib/*") if not d.name.startswith("python")):
         if not py_dir.is_dir():
             continue
         for py in sorted(py_dir.rglob("*.py")):
@@ -763,6 +884,8 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
                     sibling_programs.setdefault(m.group(1).decode("ascii"), rel_elf)
             for m in _QT_SQL_DRIVER_RE.finditer(data):
                 qt_sql_drivers.setdefault(m.group(1).decode("ascii"), rel_elf)
+            for m in _QT_SQL_DRIVER_UTF16_RE.finditer(data):
+                qt_sql_drivers.setdefault(m.group(1).decode("utf-16-le"), rel_elf)
             for hit in _host_state_hits(data, etc_files):
                 host_state_paths.setdefault(hit, rel_elf)
 
@@ -806,6 +929,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             qml_imports.update(m.group(1) for m in _QML_IMPORT_RE.finditer(text))
 
     py_always, py_optional = scan_python_imports(root_dir)
+    gi_namespaces, gi_optional_namespaces = scan_gi_namespaces(root_dir)
 
     return DebInspection(
         hardcoded_usr_paths=matched_paths,
@@ -826,6 +950,8 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         python_data_paths=python_data_paths,
         qt_sql_drivers=qt_sql_drivers,
         host_state_paths=host_state_paths,
+        gi_namespaces=gi_namespaces,
+        gi_optional_namespaces=gi_optional_namespaces,
     )
 
 
@@ -1424,6 +1550,30 @@ def draft_recipe_from_index(
         packages.extend(py_module_pkgs)
         notes.append("Python modules the app's scripts import added: " + ", ".join(py_module_pkgs) + ".")
 
+    # GObject typelibs the app asks for (v1.1.12, Graphs): Ubuntu's graphs depends on
+    # libadwaita but not on gir1.2-adw-1, so even on Ubuntu it stops with "Namespace Adw
+    # not available". A typelib package that is neither a dependency nor already added,
+    # and that the index has, is added.
+    # Namespaces asked for only in a function or `try:` block are listed as
+    # commented-out suggestions, like optional Python imports.
+    gi_pkgs: List[str] = []
+    gi_optional_pkgs: List[str] = []
+    if inspection:
+        for found, out in ((inspection.gi_namespaces, gi_pkgs),
+                           (inspection.gi_optional_namespaces, gi_optional_pkgs)):
+            for ns in sorted(found):
+                cands = gi_namespace_packages(ns)
+                if not cands or any(c in deps or c in packages or c in gi_pkgs or c in out for c in cands):
+                    continue
+                pick = next((c for c in cands if _in_index(c) and index.select_best(c)[0].name == c), "")
+                if pick:
+                    out.append(pick)
+                    log.info("Draft: %s %s (namespace %s asked for by %s)",
+                             "added" if out is gi_pkgs else "suggested", pick, ns, found[ns])
+    if gi_pkgs:
+        packages.extend(gi_pkgs)
+        notes.append("GObject typelibs the app asks for added: " + ", ".join(gi_pkgs) + ".")
+
     packages = _dedupe(packages)
     # Recommends the draft did not add (Kdenlive: frei0r-plugins, mediainfo, swh-plugins)
     # are listed as commented-out packages, so they are one uncomment away.
@@ -1618,6 +1768,11 @@ def draft_recipe_from_index(
     if py_optional_pkgs:
         lines.append("    # Python modules the app's scripts import optionally; uncomment the ones you want:")
         for pkg in py_optional_pkgs:
+            lines.append(f"    # - {pkg}")
+    gi_optional_pkgs = [p for p in gi_optional_pkgs if p not in packages and p not in skipped_recommends]
+    if gi_optional_pkgs:
+        lines.append("    # GObject typelibs the app's scripts ask for optionally; uncomment the ones you want:")
+        for pkg in gi_optional_pkgs:
             lines.append(f"    # - {pkg}")
     sql_suggested = [p for p in sql_suggested if p not in packages and p not in skipped_recommends]
     if sql_suggested:

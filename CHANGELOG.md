@@ -3,6 +3,25 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.12 (2026-12-27)
+
+Lessons from 30 hard Ubuntu 26.04 (resolute) apps built from plain drafts on Debian trixie.
+
+### Fixed
+* Guile apps start: AppRun points Guile at its bundled modules (GnuCash aborted after
+  its splash screen on a host without Guile).
+* A bundled matplotlib finds its data and `matplotlibrc` inside the AppImage (Pitivi,
+  Graphs: "Could not find matplotlibrc file").
+* A bundled R finds its home inside the AppImage, so RKWard's R backend starts.
+* libpeas finds its bundled plugin loaders (Liferea's Python plugins).
+
+### Added
+* `--draft` adds the GObject typelib packages the app asks for but its dependencies do
+  not bring (Graphs needs `gir1.2-adw-1`, which Ubuntu's package forgets).
+* `--draft` rewrites data paths in Python modules under `usr/lib/` too (Pitivi's
+  `configure.py`).
+* `--draft` sees Qt SQL driver names stored as UTF-16 and adds the driver (Kaidan).
+
 ## 1.1.11 (2026-12-27)
 
 Small leftovers from the second hard-app round.
