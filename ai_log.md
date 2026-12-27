@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.1.10, 2026-12-27)
+## Current State (v1.1.11, 2026-12-27)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 517 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 524 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -904,3 +904,13 @@ The user asked for a second round of 30 hard apps from the Anylinux-AppImages li
 * **`startup_wm_class` (`drafter.guess_startup_wm_class`):** Qt (xcb) and GTK set the WM_CLASS instance to the program name, and the window check compares without case, so the `Exec=` program's name matches. The draft writes it only when the chosen `.desktop` file has no `StartupWMClass=`, is not named after the program, is not `Terminal=true`, and the program is not a shell, interpreter, `env` or `pkexec`; `[Desktop Action]` groups are ignored. 11 of the 13 "no window matches" warnings of the round fit this; Godot and Mixxx ship a `StartupWMClass=` their windows do not use and keep the warning.
 * **Checked:** in the trixie container, plain drafts of Hatari, KTouch, Extension Manager, Clementine, NeoChat and PrusaSlicer: Hatari builds and starts (it still needs `emutos` for its TOS image, a commented Recommends), KTouch shows its welcome dialog, Extension Manager its own window, and KTouch, Extension Manager, Clementine and NeoChat match their `.desktop` files by `StartupWMClass=`. PrusaSlicer's locale dialog (the container has no `en_US` locale) is now a WARNING. Verified Emacs, VLC, Okular, Gnuplot, LMMS and Catfish rebuilt with the same `.desktop` file and smoke result as before.
 * **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 16 tests in `tests/test_v1110.py` (517 total).
+
+## v1.1.11 (2026-12-27)
+The user asked for the small leftovers (fix 6) of the second hard-app round; no tag or release.
+* **`[session]` in `data/excludedeblist`:** `gnome-shell`, `gnome-shell-common`, `gnome-session-bin`, `gnome-session-common`. Extension Manager (Depends: gnome-shell) bundled the shell, mozjs and gnome-control-center; in the trixie container the AppImage went from 274 MB to 143 MB and still opens its window (it talks to the host shell over D-Bus).
+* **Binpatch host paths (`appdir._binpatch_bytes`, `_shell_usr_repl`):** `/usr/local/...` is never relocated (binaries and shell scripts), and a path with `polkit`/`policykit` anywhere in it is kept when the AppDir lacks its `/usr/<dir>/<name>`. A general "keep every path the AppDir lacks" rule was tried first and dropped: recipe `script:` lines may create dirs after the binpatch, and many tests rely on that order. The binary regex is now `_BINPATCH_PATH_RE` (dir + name), the shell one keeps `_BINPATCH_USR_RE`.
+* **Polkit draft warning (`DebInspection.polkit_actions`):** `usr/share/polkit-1/actions/*.policy` in the app's package and no `root_launcher:` gives a `# Warning  :` line.
+* **File names (`packager.safe_file_name`):** `™ ® © ℠` dropped, NFKD for accents, ASCII `[A-Za-z0-9._+-]` only, `_` for spaces; used for the DwarFS name and when moving appimagetool's output (not when a `.zsync` exists, since it names the file).
+* **Not done:** `emutos` for Hatari. It is not in trixie (any component), and Debian's Hatari shows the same "Can not load TOS file" dialog; the AppImage's path is right.
+* **Checked:** trixie container, plain drafts: Extension Manager 143 MB, window matches; Riseup VPN draft has the polkit warning and its binary keeps `/usr/local/sbin/bitmask-root` and the agent paths; MAME is `MAME_Arcade_Emulator-0.276.1.glibc2.39-x86_64.AppImage`.
+* **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 7 tests in `tests/test_v1111.py` (524 total).

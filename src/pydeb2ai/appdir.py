@@ -2240,27 +2240,48 @@ def _describe_usr_strings(data: bytes, limit: int = 4) -> str:
     return ", ".join(found[:limit]) + (f" and {len(found) - limit} more" if len(found) > limit else "")
 
 
-# `/usr` plus, when it names a program in usr/bin or usr/sbin, that program's name.
+# `/usr`, its first directory and, when there is one, the next path component: group 1 is
+# everything after `/usr`, group 2 the directory (`bin`, `share`, `local`), group 3 the name.
+_BINPATCH_PATH_RE = re.compile(rb"/usr(/([A-Za-z0-9_+-]+)(?:/([A-Za-z0-9._+-]+))?)?")
+_PATH_TAIL_RE = re.compile(rb"[A-Za-z0-9._+/-]*")
+# Shell scripts: `/usr` plus, when it names a program in usr/bin or usr/sbin, that name.
 _BINPATCH_USR_RE = re.compile(rb"/usr(/s?bin/([A-Za-z0-9._+-]+))?")
 
 
 def _binpatch_bytes(data: bytes, appdir: Optional[Path] = None) -> bytes:
-    """Replace `/usr` with the same-length `././`, keeping `/usr/bin/env` shebangs intact.
+    """Replace `/usr` with the same-length `././`, keeping host paths intact.
 
-    With `appdir` (v1.1.6), a `/usr/bin/<prog>` or `/usr/sbin/<prog>` string whose
-    program the AppDir does not bundle is kept too: it is a host command. Claws Mail's
-    default "local sendmail" command became `././/sbin/sendmail -t -i` before.
+    Always kept: `/usr/bin/env` (shebangs) and `/usr/local/...` (v1.1.11), which no
+    package ships and the AppDir never has. With `appdir` (v1.1.6), a `/usr/bin/<prog>`
+    or `/usr/sbin/<prog>` string whose program the AppDir does not bundle is kept too:
+    it is a host command. Claws Mail's default "local sendmail" command became
+    `././/sbin/sendmail -t -i` before. Since v1.1.11 the same goes for any
+    host lookup: Riseup VPN's binary looks for host polkit
+    agents (`/usr/lib/mate-polkit`, `/usr/lib/policykit-1-gnome`) and for its helper in
+    `/usr/local/sbin`, and `././` pointed those lookups into the AppImage, where they can
+    never be found. So since v1.1.11 `/usr/<dir>/<name>` is kept when `<name>` is a
+    polkit agent the AppDir lacks (`polkit` or `policykit` anywhere in the path: those
+    are the host session's). Other missing paths are still relocated, because a recipe's
+    `script:` may create them after the binpatch.
     """
     def repl(m: "re.Match[bytes]") -> bytes:
-        """Relocate one `/usr` match, or keep it for an unbundled program or env."""
-        if m.group(1):
-            prog = m.group(2)
-            if prog == b"env":
-                return m.group(0)
-            if appdir is not None and not (appdir / ("usr" + m.group(1).decode("ascii"))).exists():
-                return m.group(0)
-        return b"././" + (m.group(1) or b"")
-    return _BINPATCH_USR_RE.sub(repl, data)
+        """Relocate one `/usr` match, or keep it when it names something only the host has."""
+        rest, top, name = m.group(1), m.group(2), m.group(3)
+        if top == b"local":
+            return m.group(0)
+        if top in (b"bin", b"sbin") and name == b"env":
+            return m.group(0)
+        if top in (b"bin", b"sbin") and name and appdir is not None \
+                and not (appdir / ("usr" + rest.decode("ascii"))).exists():
+            return m.group(0)
+        # The whole path, not only its first two parts: KDE's agent is
+        # /usr/lib/kde4/libexec/polkit-kde-authentication-agent-1.
+        tail = _PATH_TAIL_RE.match(data, m.end()).group(0)
+        if (rest and re.search(rb"polkit|policykit", rest + tail)
+                and not (appdir is not None and (appdir / ("usr" + rest.decode("ascii"))).exists())):
+            return m.group(0)
+        return b"././" + (rest or b"")
+    return _BINPATCH_PATH_RE.sub(repl, data)
 
 
 # Shell scripts (v1.1.9, Fritzing). A same-length `././` only works for paths that the
@@ -2303,6 +2324,9 @@ def _shell_usr_repl(data: bytes, i: int, appdir: Optional[Path], literal: bool) 
             return whole, end - i
     elif nxt and nxt not in b"/ \t\n\"'`;:|&)}<>":
         # `/usrfoo`: not a /usr path at all.
+        return whole, end - i
+    elif re.match(rb"/local(?![A-Za-z0-9._+-])", data[end:end + 7]):
+        # /usr/local is the host's own (v1.1.11): no package ships it.
         return whole, end - i
     prev = data[i - 1:i]
     if literal or (prev and prev not in _SHELL_PATH_START and prev != b"\n"):
