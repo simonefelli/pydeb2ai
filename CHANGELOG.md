@@ -3,6 +3,29 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.9 (2026-12-27)
+
+Lessons from 30 fresh random trixie apps that pydeb2ai had never seen, built from
+plain drafts. With v1.1.8, 29 of the 30 built (the last one has no program in
+Debian) and 23 of the 27 that could be tested worked. Fritzing and TextEdit.app now
+work; Srain and Slash'EM get a draft warning that says why they fail.
+
+### Fixed
+* Shell launcher scripts with `/usr` paths (`binpatch_files:` or `binpatch: true`) now
+  find their files in the AppImage through a variable set from a stable link in
+  `~/.cache/pydeb2ai/stable/`, instead of a `././` path that only works in AppRun's
+  folder. Fritzing's launcher made broken links to its parts library and the app
+  said "Unable to find parts git repository".
+* GNUstep apps get `GNUSTEP_CONFIG_FILE`, a copy of the bundled `GNUstep.conf` that
+  points into the AppImage. TextEdit.app stopped with "Unable to find backend back"
+  on hosts without GNUstep.
+
+### Added
+* `--draft` warns when the app reads a config file its package ships in `/etc`
+  (Srain's `/etc/srain/builtin.cfg`) or keeps state in `/var/games` (Slash'EM). The
+  AppImage cannot redirect either, so such apps fail on hosts without the Debian
+  package.
+
 ## 1.1.8 (2026-12-25)
 
 Lessons from 30 difficult apps of the Anylinux-AppImages list (Python, GStreamer,

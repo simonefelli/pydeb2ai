@@ -454,6 +454,11 @@ class DebInspection:
     # The app's own Python modules naming a path the package ships, as a quoted string
     # literal (v1.1.8): module -> the paths. The draft rewrites them in `script:`.
     python_data_paths: Dict[str, List[str]] = field(default_factory=dict)
+    # Files the app reads or writes outside /usr, which the AppImage cannot redirect
+    # (v1.1.9): a config file its package ships in /etc (Srain's /etc/srain/builtin.cfg)
+    # or a /var/games state dir that only the package's install creates (Slash'EM) ->
+    # the first ELF file naming it. The draft warns about them.
+    host_state_paths: Dict[str, str] = field(default_factory=dict)
 
     def merge(self, other: "DebInspection") -> None:
         """Add another package's findings (the app's sibling packages) to this one."""
@@ -479,6 +484,8 @@ class DebInspection:
             self.root_program = other.root_program
         for k, v in other.python_data_paths.items():
             self.python_data_paths.setdefault(k, v)
+        for k, v in other.host_state_paths.items():
+            self.host_state_paths.setdefault(k, v)
 
 
 # Programs that start another program as root; a launcher script naming one of them
@@ -529,6 +536,50 @@ _QML_IMPORT_RE = re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_]
 _BIN_DIR_PREFIXES = ("usr/bin/", "usr/sbin/", "usr/games/", "bin/", "sbin/")
 
 
+# /var/games/<name>: a game's score and lock files, created by its package's install
+# scripts, never shipped in the .deb (v1.1.9, Slash'EM: "/var/games/slashem/perm_lock:
+# No such file or directory").
+_VAR_GAMES_RE = re.compile(rb"/var/games/[A-Za-z0-9._+-]+")
+# /etc dirs of the system or of shared libraries, never an app's own config.
+_ETC_SKIP_DIRS = frozenset({
+    "X11", "xdg", "dbus-1", "alternatives", "apparmor.d", "bash_completion.d", "cron.d",
+    "cron.daily", "default", "init.d", "logrotate.d", "menu", "menu-methods", "modprobe.d",
+    "profile.d", "sudoers.d", "systemd", "udev", "ld.so.conf.d", "fonts", "sensors.d",
+    "polkit-1", "security", "pam.d", "gss", "ssl", "ca-certificates", "dpkg",
+})
+
+
+def _app_etc_files(root_dir: Path) -> List[str]:
+    """The package's own config files under /etc (`/etc/srain/builtin.cfg`), v1.1.9."""
+    etc = root_dir / "etc"
+    out: List[str] = []
+    if not etc.is_dir():
+        return out
+    for p in sorted(etc.rglob("*")):
+        if not p.is_file() or p.is_symlink():
+            continue
+        rel = p.relative_to(root_dir)
+        if len(rel.parts) < 3 or rel.parts[1] in _ETC_SKIP_DIRS:
+            continue
+        out.append("/" + rel.as_posix())
+    return out
+
+
+def _host_state_hits(data: bytes, etc_files: Sequence[str]) -> List[str]:
+    """The /etc config files and /var/games dirs an ELF file names (see host_state_paths)."""
+    found = {m.group().decode("ascii", "replace") for m in _VAR_GAMES_RE.finditer(data)}
+    # Slash'EM names both "/var/games/slash" (a prefix it extends) and "/var/games/slashem".
+    hits = sorted(h for h in found if not any(o != h and o.startswith(h) for o in found))
+    bare_etc = b"/etc\0" in data
+    for path in etc_files:
+        rel = path[len("/etc/"):]
+        # Named in full, or as a bare "/etc" joined at run time to "<dir>" and the file
+        # name (Srain: sysconfdir "/etc" + "srain" + "builtin.cfg").
+        if path.encode() in data or (bare_etc and Path(rel).name.encode() + b"\0" in data):
+            hits.append(path)
+    return hits
+
+
 def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
     """Scan extracted root .deb for hardcoded /usr/share or /usr/lib paths in ELF binaries/modules and usr/bin scripts."""
     matched_paths: List[str] = []
@@ -539,6 +590,8 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
     self_exe_files: List[str] = []
     sibling_programs: Dict[str, str] = {}
     qt_sql_drivers: Dict[str, str] = {}
+    host_state_paths: Dict[str, str] = {}
+    etc_files = _app_etc_files(root_dir)
 
     candidates: List[Path] = []
     usr_bin = root_dir / "usr/bin"
@@ -698,6 +751,8 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
                     sibling_programs.setdefault(m.group(1).decode("ascii"), rel_elf)
             for m in _QT_SQL_DRIVER_RE.finditer(data):
                 qt_sql_drivers.setdefault(m.group(1).decode("ascii"), rel_elf)
+            for hit in _host_state_hits(data, etc_files):
+                host_state_paths.setdefault(hit, rel_elf)
 
     apps_dir = root_dir / "usr/share/applications"
     root_program = ""
@@ -756,6 +811,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         sibling_programs=sibling_programs,
         python_data_paths=python_data_paths,
         qt_sql_drivers=qt_sql_drivers,
+        host_state_paths=host_state_paths,
     )
 
 
@@ -1349,6 +1405,18 @@ def draft_recipe_from_index(
     for note in notes:
         lines.append(f"# Note     : {note}")
         log.info("Draft: %s", note)
+    # v1.1.9: files outside /usr that the AppImage cannot carry or redirect.
+    for path, by in sorted((inspection.host_state_paths if inspection else {}).items()):
+        if path.startswith("/var/"):
+            warning = (f"{by} uses {path}, which only installing the Debian package creates; "
+                       "on hosts without it the app may not start (create it there, or point the "
+                       "app elsewhere with its own option or variable in env:).")
+        else:
+            warning = (f"{by} reads {path} from the HOST's /etc, not from the AppImage; on hosts "
+                       "without it the app may fail (set the app's own config option or variable "
+                       "in env: if it has one).")
+        lines.append(f"# Warning  : {warning}")
+        log.warning("Draft: %s", warning)
     lines.append("")
     # v1.1.3: native drafts relocate only the app's own files too (binpatch_files:), as
     # bundle_libc drafts always did. A whole-tree `binpatch: true` also pointed the

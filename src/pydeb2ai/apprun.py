@@ -322,6 +322,7 @@ HOST_ENV_BASE_VARS = (
     "GDK_PIXBUF_MODULE_FILE",
     "GI_TYPELIB_PATH",
     "GIO_LAUNCH_DESKTOP",
+    "GNUSTEP_CONFIG_FILE",
     "LIBHEIF_PLUGIN_PATH",
     "PERLLIB",
     "PERL5LIB",
@@ -571,6 +572,45 @@ _SH_PERL5LIB = (
     'fi\n'
 )
 
+# Shell scripts whose /usr paths the build rewrote (v1.1.9, Fritzing) use PYDEB2AI_USR:
+# a link with a fixed path in the user's cache that AppRun points at this AppDir's usr/.
+# Symlinks such a script makes (Fritzing links its parts library into ~/.local) then
+# keep working after the AppImage is mounted somewhere else on the next start.
+_SH_STABLE_USR = (
+    'unset PYDEB2AI_USR\n'
+    'if [ -f "$HERE/usr/lib/pydeb2ai/stable-usr" ]; then\n'
+    '  _SU_NAME="$(head -n 1 "$HERE/usr/lib/pydeb2ai/stable-usr" | tr -cd \'A-Za-z0-9._+-\')"\n'
+    '  _SU_DIR="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/pydeb2ai/stable/${_SU_NAME:-app}"\n'
+    '  if mkdir -p "$_SU_DIR" 2>/dev/null && ln -sfn "$HERE/usr" "$_SU_DIR/usr" 2>/dev/null; then\n'
+    '    export PYDEB2AI_USR="$_SU_DIR/usr"\n'
+    '  fi\n'
+    '  unset _SU_NAME _SU_DIR\n'
+    'fi\n'
+)
+
+# GNUstep apps (v1.1.9, TextEdit.app) find their bundles (the display backend
+# libgnustep-back) through the /usr paths in /etc/GNUstep/GNUstep.conf; without GNUstep
+# on the host they stopped with "Unable to find backend back". AppRun writes a copy of
+# the bundled GNUstep.conf whose /usr paths point into the AppDir and names it in
+# GNUSTEP_CONFIG_FILE. GNUstep ignores a config file that others can write, so the
+# copy is made with mktemp (mode 600) and then moved into place.
+_SH_GNUSTEP = (
+    'if [ -f "$HERE/etc/GNUstep/GNUstep.conf" ]; then\n'
+    '  _GS_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"\n'
+    '  _GS_CONF="$_GS_DIR/pydeb2ai-GNUstep-$(id -u)-$(printf \'%s\' "$HERE" | cksum | cut -d \' \' -f 1).conf"\n'
+    '  _GS_HERE="$(printf \'%s\' "$HERE" | sed \'s/[\\\\|&]/\\\\&/g\')"\n'
+    '  if _GS_TMP="$(mktemp "$_GS_DIR/pydeb2ai-GNUstep.XXXXXX" 2>/dev/null)"; then\n'
+    '    if sed -e "/=\\/usr\\/local\\//!s|=/usr/|=$_GS_HERE/usr/|" "$HERE/etc/GNUstep/GNUstep.conf" > "$_GS_TMP" \\\n'
+    '        && mv -f "$_GS_TMP" "$_GS_CONF"; then\n'
+    '      export GNUSTEP_CONFIG_FILE="$_GS_CONF"\n'
+    '    else\n'
+    '      rm -f "$_GS_TMP"\n'
+    '    fi\n'
+    '  fi\n'
+    '  unset _GS_DIR _GS_CONF _GS_HERE _GS_TMP\n'
+    'fi\n'
+)
+
 # Native AppRun only (v1.1.7): a bundled Perl script whose #! names /usr/bin/perl
 # would run with the host's perl, which may lack the version the bundled XS modules
 # were built for or be only perl-base. Run it with the bundled perl; perl still reads
@@ -766,6 +806,8 @@ def render_libc_apprun(
         + _SH_PIXBUF_CACHE
         + _SH_PYTHON
         + _SH_PERL5LIB
+        + _SH_STABLE_USR
+        + _SH_GNUSTEP
         + _SH_GI_TYPELIB
         + _SH_LIBHEIF
         + gio_launch
@@ -989,6 +1031,8 @@ def render_native_apprun(
         + _SH_GSETTINGS
         + _SH_PYTHON
         + _SH_PERL5LIB
+        + _SH_STABLE_USR
+        + _SH_GNUSTEP
         + _SH_GI_TYPELIB
         + _SH_LIBHEIF
         + _SH_PIXBUF_CACHE
