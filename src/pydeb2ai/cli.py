@@ -78,6 +78,7 @@ from .appdir import (
     install_wrap_bins_shims,
     link_kf_kioexec,
     link_openssl_dir,
+    relocate_gjs_package_init,
     relocate_matplotlib_data,
     relocate_r_home,
     auto_wrap_named_helpers,
@@ -747,9 +748,11 @@ def run_build(args: argparse.Namespace) -> int:
         # Absolute links to files the AppDir has (wesnoth-data's fonts) point inside it (v1.1.3).
         relativize_bundled_links(appdir)
         # Language runtimes with /usr paths of their own (v1.1.12): Debian's matplotlib
-        # data dir (Pitivi, Graphs) and R's home and /etc/R files (RKWard).
+        # data dir (Pitivi, Graphs), R's home and /etc/R files (RKWard), and gjs
+        # launchers' imports.package.init prefix (GNOME Maps, v1.1.13).
         relocate_matplotlib_data(appdir)
         relocate_r_home(appdir)
+        relocate_gjs_package_init(appdir)
         # AppRun already cd's into usr/: relocate, too, the bundled files that name a
         # bundled /usr dir this host lacks (Stellarium's libindiclient, v1.1.3).
         if chdir_usr and not recipe.binpatch and recipe.auto_binpatch_files:

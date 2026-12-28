@@ -955,10 +955,36 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
     )
 
 
+# Packages whose part of the app runs as a separate D-Bus daemon (v1.1.13). The session
+# or system bus starts only the host's copy: a bundled one is never found by D-Bus, so
+# on a host without the package that part fails (GNOME Contacts: "Couldn't load EDS
+# SourceRegistry"; Plasma System Monitor: no ksystemstats). Values say what the daemon does.
+_DBUS_DAEMON_PACKAGES = {
+    "evolution-data-server": "contacts and calendars",
+    "geoclue-2.0": "location",
+    "gnome-keyring": "the password keyring",
+    "gnome-online-accounts": "online accounts",
+    "ksystemstats": "system statistics",
+    "localsearch": "file search",
+    "tracker-miner-fs": "file search",
+}
+
+
+def dbus_daemon_note(deps: Set[str]) -> str:
+    """The draft note naming the D-Bus daemon packages in `deps`, or "" (v1.1.13)."""
+    found = sorted(p for p in deps if p in _DBUS_DAEMON_PACKAGES)
+    if not found:
+        return ""
+    names = ", ".join(f"{p} ({_DBUS_DAEMON_PACKAGES[p]})" for p in found)
+    return ("D-Bus services the app uses run as their own daemons, which D-Bus starts only "
+            f"from the host: {names}. Hosts without these packages lose that part "
+            "(GNOME and KDE desktops usually have them).")
+
+
 # Exec= programs that start something else: their name says nothing about the window.
 _WM_CLASS_SKIP_PROGRAMS = frozenset({
     "sh", "bash", "dash", "env", "pkexec", "sudo", "python", "python3", "perl", "java",
-    "gjs", "wine", "flatpak", "xdg-open", "x-terminal-emulator", "xterm",
+    "gjs", "wine", "flatpak", "xdg-open", "x-terminal-emulator", "xterm", "gapplication",
 })
 
 
@@ -1573,6 +1599,9 @@ def draft_recipe_from_index(
     if gi_pkgs:
         packages.extend(gi_pkgs)
         notes.append("GObject typelibs the app asks for added: " + ", ".join(gi_pkgs) + ".")
+    daemon_note = dbus_daemon_note(deps)
+    if daemon_note:
+        notes.append(daemon_note)
 
     packages = _dedupe(packages)
     # Recommends the draft did not add (Kdenlive: frei0r-plugins, mediainfo, swh-plugins)

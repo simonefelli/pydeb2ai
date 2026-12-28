@@ -32,11 +32,12 @@ log = logging.getLogger("pydeb2ai.appdir")
 LIBC_LIBS = glibc_libs()
 
 # Desktop Entry keys whose value is a ';'-separated list; the spec requires the trailing ';'
-# that some packages omit.
+# that some packages omit. Not `Implements=`: desktop-file-validate (0.28) reads its
+# trailing ';' as an empty interface name and fails (v1.1.13, Nextcloud's
+# `Implements=org.freedesktop.CloudProviders`).
 DESKTOP_LIST_KEYS = (
     "Actions",
     "Categories",
-    "Implements",
     "Keywords",
     "MimeType",
     "NotShowIn",
@@ -789,7 +790,8 @@ def fix_desktop_file(desktop_path: Path) -> None:
       4. Relative `Icon=` values with file extensions (`.png`, `.svg`, `.svgz`, `.xpm`),
          which `appimagetool` / `desktop-file-validate` reject unless absolute paths.
       5. Semicolon-delimited list keys (`Categories=`, `MimeType=`, etc.) missing
-         their required trailing `;`.
+         their required trailing `;`, and a trailing `;` in `Implements=`, which
+         desktop-file-validate rejects.
     """
     raw = desktop_path.read_text(encoding="utf-8", errors="replace")
     lines = [line.rstrip("\r") for line in raw.splitlines()]
@@ -818,6 +820,9 @@ def fix_desktop_file(desktop_path: Path) -> None:
             if stripped_icon != line:
                 log.debug("Stripping icon extension from desktop entry: %s", line)
                 line = stripped_icon
+        # desktop-file-validate rejects a trailing ';' in Implements= (an empty interface name)
+        if line.startswith("Implements=") and line.endswith(";"):
+            line = line.rstrip(";")
         # Ensure list-type keys end with a trailing semicolon
         for key in DESKTOP_LIST_KEYS:
             if line.startswith(f"{key}=") and line != f"{key}=" and not line.endswith(";"):
@@ -1008,6 +1013,42 @@ def _desktop_rank(path: Path, lowerapp: str, appdir: Optional[Path] = None,
             1 if _desktop_no_display(path) else 0, len(path.name), path.name)
 
 
+def gapplication_exec(appdir: Path, value: str) -> Optional[str]:
+    """The direct Exec= value for `gapplication launch <app-id> [args]`, or None (v1.1.13).
+
+    `gapplication launch` asks the session bus to start the app, which works only when
+    the app's D-Bus service file is installed on the host (GNOME Maps). The bundled
+    service file `usr/share/dbus-1/services/<app-id>.service` names the program, so the
+    Exec= starts it directly: by its usr/bin name when one links to it, else by its path
+    inside the AppDir. The service's own options (`--gapplication-service`) are dropped
+    and the desktop file's arguments (`%U`) kept.
+    """
+    words = value.split()
+    if len(words) < 3 or Path(words[0]).name != "gapplication" or words[1] != "launch":
+        return None
+    service = appdir / "usr/share/dbus-1/services" / f"{words[2]}.service"
+    if not service.is_file():
+        return None
+    text = service.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"^Exec=(\S+)", text, re.MULTILINE)
+    if not m or not m.group(1).startswith("/usr/"):
+        return None
+    target = appdir / m.group(1).lstrip("/")
+    if not target.is_file():
+        return None
+    prog = m.group(1).lstrip("/")
+    bindir = appdir / "usr/bin"
+    if bindir.is_dir():
+        for cand in sorted(bindir.iterdir()):
+            try:
+                if cand.resolve() == target.resolve():
+                    prog = cand.name
+                    break
+            except OSError:
+                continue
+    return " ".join([prog] + words[3:])
+
+
 def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "",
                                    preferred: AbstractSet[str] = frozenset()) -> Path:
     """Locate, normalize, validate, and rewrite Exec= on the primary .desktop file."""
@@ -1051,7 +1092,17 @@ def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "",
     # name inside the AppDir, and appimagetool rejects absolute host paths.
     text = desktop.read_text(encoding="utf-8", errors="replace")
     new_lines: List[str] = []
+    direct = None
     for line in text.splitlines():
+        if line.startswith("Exec=") and direct is None:
+            direct = gapplication_exec(appdir, line[5:])
+            if direct is not None:
+                log.info("Desktop file %s: Exec=%s -> Exec=%s (gapplication launch asks D-Bus "
+                         "to start the app, which only the installed package registers)",
+                         desktop.name, line[5:], direct)
+                line = f"Exec={direct}"
+        if direct and line.strip().lower() == "dbusactivatable=true":
+            continue
         if line.startswith("Exec="):
             cleaned = clean_exec_value(line[5:])
             if cleaned != line[5:]:
@@ -2250,6 +2301,52 @@ def relocate_matplotlib_data(appdir: Path) -> List[str]:
             changed.append(init.relative_to(appdir).as_posix())
     if changed:
         log.info("matplotlib: its data dir is now found inside the AppImage (%s)", ", ".join(changed))
+    return changed
+
+
+# `imports.package.init({ ..., prefix: "/usr", libdir: "/usr/lib/<triplet>" })` in a gjs
+# launcher (GNOME Maps): the quoted /usr path of the prefix:, libdir: and datadir: keys.
+_GJS_PACKAGE_PATH_RE = re.compile(
+    r"""(?P<key>\b(?:prefix|libdir|datadir)\s*:\s*)(?P<q>["'])(?P<path>/usr(?:/[^"'\s]*)?)(?P=q)""")
+
+
+def relocate_gjs_package_init(appdir: Path) -> List[str]:
+    """Point gjs launchers' `imports.package.init` paths into the AppDir; return the files (v1.1.13).
+
+    GNOME Maps' launcher calls `imports.package.init({prefix: "/usr", ...})`, and gjs
+    loads the app's GResource bundles from that prefix: on a host without the app the
+    resources are missing ("Unable to load file ... resource:///org/gnome/Maps/src/main.js").
+    The paths become `(GLib.getenv("APPDIR") || "") + "/usr..."`: AppRun exports
+    APPDIR, and without it the path is the old one.
+    """
+    changed: List[str] = []
+    seen = set()
+    candidates = list(appdir.glob("usr/bin/*")) + list(appdir.glob("usr/share/*/*"))
+    for path in sorted(candidates):
+        try:
+            real = path.resolve()
+            if real in seen or not real.is_file() or real.stat().st_size > 256 * 1024:
+                continue
+            seen.add(real)
+            if appdir.resolve() not in real.parents:
+                continue
+            with open(real, "rb") as fh:
+                head = fh.readline()
+            if not head.startswith(b"#!") or b"gjs" not in head:
+                continue
+            text = real.read_text(encoding="utf-8", errors="surrogateescape")
+        except OSError:
+            continue
+        if "imports.package.init" not in text:
+            continue
+        new, n = _GJS_PACKAGE_PATH_RE.subn(
+            lambda m: (f'{m.group("key")}(imports.gi.GLib.getenv("APPDIR") || "") + '
+                       f'"{m.group("path")}"'), text)
+        if n:
+            real.write_text(new, encoding="utf-8", errors="surrogateescape")
+            changed.append(real.relative_to(appdir.resolve()).as_posix())
+    if changed:
+        log.info("gjs: imports.package.init paths now point inside the AppImage (%s)", ", ".join(changed))
     return changed
 
 

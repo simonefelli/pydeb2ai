@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.1.12, 2026-12-27)
+## Current State (v1.1.13, 2026-12-28)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 537 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 544 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -929,3 +929,13 @@ The user asked for fixes 1-7 of the first cross-release round: plain `--draft` o
 * **Not done (fix 8):** D-Bus-started daemons in the AppImage (Plasma System Monitor's `ksystemstats`, KDE Connect's daemon).
 * **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 13 tests in `tests/test_v1112.py` (537 total).
 
+## v1.1.13 (2026-12-28)
+The user asked for fixes 1-4 of the second cross-release round: plain `--draft` of 30 hard Debian forky apps, built and started on a trixie host and compared with the same apps on forky itself (built 29/30, worked 24/30; Tulip and Rapid Photo Downloader are broken in Debian too). No tag or release.
+* **`#!` launchers with a host interpreter (`apprun.render_libc_apprun`):** when the entrypoint's shebang names an interpreter the AppDir lacks, AppRun sets `SCRIPT_HOST` and execs the script itself instead of passing it to ld-linux. GPU-Viewer's `usr/bin/gpu-viewer` is `#!/bin/sh ... exec python3 gpu_viewer.py`; the bundled `python3` shim is found through `PATH`. The AppRun tests' fake programs are now ELF-headed or shebang-less so they still go through the fake loader.
+* **`Implements=` (`appdir.fix_desktop_file`):** dropped from `DESKTOP_LIST_KEYS`, and a trailing `;` is stripped: desktop-file-validate 0.28 (trixie and forky) rejects it as an empty interface name. Nextcloud's `Implements=org.freedesktop.CloudProviders` failed the build because the repair had added the `;`.
+* **`gapplication launch` (`appdir.gapplication_exec`, `normalize_and_validate_desktop`):** `Exec=gapplication launch <id> args` becomes the program from the bundled `usr/share/dbus-1/services/<id>.service` (`Exec=/usr/...`, its own options dropped), by the `usr/bin` name that resolves to it when there is one; `DBusActivatable=true` is removed. `drafter._WM_CLASS_SKIP_PROGRAMS` gains `gapplication`.
+* **gjs `imports.package.init` (`appdir.relocate_gjs_package_init`):** in gjs `#!` scripts under `usr/bin` and `usr/share/*/`, quoted `/usr...` values of `prefix:`, `libdir:` and `datadir:` become `(imports.gi.GLib.getenv("APPDIR") || "") + "/usr..."` (AppRun exports `APPDIR`). GNOME Maps loads its GResource bundles from `prefix`.
+* **D-Bus daemon note (`drafter.dbus_daemon_note`):** a draft note when the dependency closure has evolution-data-server, geoclue-2.0, gnome-keyring, gnome-online-accounts, ksystemstats, localsearch or tracker-miner-fs. GNOME Contacts on a host without EDS closes its setup window; Plasma System Monitor (v1.1.12 round) shows no sensors without ksystemstats.
+* **Checked:** see the rerun in the project notes for this round; the verified recipes were rebuilt with v1.1.12 and v1.1.13.
+* **Not ours:** Tulip has `lib/x86_64-1-gnu` compiled in (the `linux` macro) and aborts on forky too; Rapid Photo Downloader asks for GExiv2 0.10 in one module and 0.16 in another, and forky ships only 0.16.
+* **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 7 tests in `tests/test_v1113.py` (544 total).

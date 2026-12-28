@@ -884,6 +884,7 @@ def render_libc_apprun(
         'SCRIPT_INTERP=""\n'
         'SCRIPT_ARGS=""\n'
         'SCRIPT_INTERP_ELF=""\n'
+        'SCRIPT_HOST=""\n'
         'if [ "$(head -c 2 "$TARGET_BIN" 2>/dev/null)" = "#!" ]; then\n'
         '  _SHEBANG="$(head -n 1 "$TARGET_BIN" | sed \'s/^#![[:space:]]*//\')"\n'
         '  _INTERP_NAME="$(basename "$(echo "$_SHEBANG" | awk \'{i = 1; if ($1 ~ /\\/env$/) { i = 2; while (i < NF && $i ~ /^-/) i++ }; print $i}\')")"\n'
@@ -893,6 +894,12 @@ def render_libc_apprun(
         '    if [ "$(head -c 4 "$SCRIPT_INTERP" 2>/dev/null)" = "$(printf \'\\177ELF\')" ]; then\n'
         '      SCRIPT_INTERP_ELF=1\n'
         '    fi\n'
+        '  else\n'
+        # v1.1.13: a script whose interpreter is not bundled (a `#!/bin/sh` launcher, the
+        # host's shell) is started directly by the kernel; ld-linux would refuse the text
+        # file ("invalid ELF header": GPU-Viewer). Its commands find the bundled programs
+        # through PATH.
+        '    SCRIPT_HOST=1\n'
         '  fi\n'
         'fi\n'
         '\n'
@@ -920,6 +927,9 @@ def render_libc_apprun(
         '  if [ -n "$SCRIPT_INTERP" ]; then\n'
         '    exec "$SCRIPT_INTERP" $SCRIPT_ARGS "$TARGET_BIN" $BIN_ARGS "$@" >> "$APPIMAGE_DEBUG_LOG" 2>&1\n'
         '  fi\n'
+        '  if [ -n "$SCRIPT_HOST" ]; then\n'
+        '    exec "$TARGET_BIN" $BIN_ARGS "$@" >> "$APPIMAGE_DEBUG_LOG" 2>&1\n'
+        '  fi\n'
         '  exec "$LOADER" --library-path "$LIB_PATH" "$TARGET_BIN" $BIN_ARGS "$@" >> "$APPIMAGE_DEBUG_LOG" 2>&1\n'
         'fi\n'
         '\n'
@@ -929,6 +939,9 @@ def render_libc_apprun(
         'fi\n'
         'if [ -n "$SCRIPT_INTERP" ]; then\n'
         '  exec "$SCRIPT_INTERP" $SCRIPT_ARGS "$TARGET_BIN" $BIN_ARGS "$@"\n'
+        'fi\n'
+        'if [ -n "$SCRIPT_HOST" ]; then\n'
+        '  exec "$TARGET_BIN" $BIN_ARGS "$@"\n'
         'fi\n'
         '\n'
         'exec "$LOADER" --library-path "$LIB_PATH" "$TARGET_BIN" $BIN_ARGS "$@"\n'
