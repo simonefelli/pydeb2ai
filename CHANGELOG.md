@@ -11,6 +11,7 @@ Lessons from 30 hard Debian forky apps built from plain drafts on Debian trixie.
 * `#!/bin/sh` launchers start under `bundle_libc` (GPU-Viewer stopped with "invalid ELF header").
 * Desktop files with `Implements=` pass the desktop check: the repair no longer adds a `;` there (Nextcloud's build failed).
 * Apps whose `.desktop` file runs `gapplication launch` start from the AppImage, and gjs launchers load their resources from it (GNOME Maps).
+* A bundled libgweather finds its location database inside the AppImage (GNOME Maps crashed when it looked up a place).
 
 ### Added
 * `--draft` notes D-Bus daemons the app needs from the host, such as Evolution Data Server (GNOME Contacts).

@@ -689,6 +689,12 @@ PATH_ENV_DEFAULTS: Tuple[Tuple[str, Tuple[str, ...], str], ...] = (
     # /usr/share/pandoc; Cabal's Paths module lets `pandoc_datadir` move it (v1.0.61:
     # GhostWriter's pandoc preview failed "Could not find data file .../abbreviations").
     ("pandoc_datadir", ("usr/share/pandoc",), "dir"),
+    # libgweather's location database (gweather-locations): compiled in as
+    # /usr/lib/<triplet>/gweather-locations/Locations.bin. v1.1.13: GNOME Maps aborted
+    # ("Failed to open database ... Locations.bin", "assertion failed: (db)") on a host
+    # without the package once it looked up a place.
+    ("LIBGWEATHER_LOCATIONS_PATH", ("usr/lib/*/gweather-locations/Locations.bin",
+                                    "usr/share/libgweather*/Locations.bin"), "file"),
 )
 
 

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pydeb2ai.appdir import fix_desktop_file, gapplication_exec, relocate_gjs_package_init
+from pydeb2ai.appdir import fix_desktop_file, gapplication_exec, path_env_defaults, relocate_gjs_package_init
 from pydeb2ai.apprun import render_libc_apprun
 from pydeb2ai.drafter import dbus_daemon_note, guess_startup_wm_class
 
@@ -110,6 +110,18 @@ class GjsPackageInit(unittest.TestCase):
             self.assertIn('libdir: (imports.gi.GLib.getenv("APPDIR") || "") + "/usr/lib/x86_64-linux-gnu"', text)
             self.assertIn('prefix: "/usr"', other.read_text())
             self.assertEqual(relocate_gjs_package_init(appdir), [])
+
+
+class GweatherLocations(unittest.TestCase):
+    def test_bundled_database_is_pointed_at(self):
+        with tempfile.TemporaryDirectory() as td:
+            appdir = Path(td)
+            self.assertNotIn("LIBGWEATHER_LOCATIONS_PATH", path_env_defaults(appdir))
+            db = appdir / "usr/lib/x86_64-linux-gnu/gweather-locations/Locations.bin"
+            db.parent.mkdir(parents=True)
+            db.write_bytes(b"x")
+            self.assertEqual(path_env_defaults(appdir)["LIBGWEATHER_LOCATIONS_PATH"],
+                             "$HERE/usr/lib/x86_64-linux-gnu/gweather-locations/Locations.bin")
 
 
 class DbusDaemonNote(unittest.TestCase):
