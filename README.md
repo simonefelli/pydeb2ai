@@ -45,11 +45,17 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
 ## Quick Start
 
 ### Host Requirements (Debian)
+Install everything `pydeb2ai` uses on Debian trixie with one command:
+```sh
+sudo apt install python3 desktop-file-utils imagemagick xvfb dbus-daemon \
+    libglib2.0-bin shared-mime-info libgdk-pixbuf-2.0-0 \
+    sqv debian-archive-keyring ubuntu-keyring fuse3
+```
 * `python3` (3.9+)
 * `dpkg-deb` (or `ar` + `tar` + `zstd`)
 * `desktop-file-validate` (`desktop-file-utils`)
 * `sqv` or `gpgv` and the archive keyrings (`debian-archive-keyring`; `ubuntu-keyring` for Ubuntu sources on Debian), to check the signed APT indexes. Both come with APT; without them the indexes are used unverified, with an INFO line.
-* Optional: `xvfb` and `dbus-bin` (the smoke test after each build), `convert` (`imagemagick`, for SVG/XPM-to-PNG `.DirIcon` fallback), `glib-compile-schemas`, `update-mime-database`, `gcc` (only for legacy `union: true` recipes)
+* Optional: `xvfb` and `dbus-daemon` (the smoke test after each build), `convert` (`imagemagick`, for SVG/XPM-to-PNG `.DirIcon` fallback), `glib-compile-schemas`, `update-mime-database`, `gcc` (only for legacy `union: true` recipes)
 
 ### Running Built AppImages (FUSE 3 & FUSE-less Fallback)
 * **Default (`appimagetool` / SquashFS):** Uses the modern `AppImage/type2-runtime`, which works natively with **`fuse3`** (`fusermount3`) on Debian Trixie, Ubuntu 24.04+, and other modern distros—**legacy `libfuse2` is not required**. On hosts without FUSE, pass `--appimage-extract-and-run` (or set `APPIMAGE_EXTRACT_AND_RUN=1`).
@@ -96,7 +102,7 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
 ### Where Files Go, and Cleaning Up
 A build writes the AppImage to `./out/`, a debug log `./pydeb2ai-<recipe>-<timestamp>.log`, and a work directory `./<app>/` with the app's `.deb`s and the unpacked `<app>.AppDir`. Checked `.deb`s are also shared between recipes in `~/.cache/pydeb2ai/debs` (`$XDG_CACHE_HOME/pydeb2ai/debs` when that is set), next to the pinned `appimagetool` and runtime.
 
-The shared cache cleans itself: each build deletes `.deb`s unused for 90 days, and every cached `.deb` is checked against the index before use. The `./<app>/` directories do not: they keep every superseded `.deb` version. To free disk space, with no build running, delete `./<app>/*.deb` and `./<app>/<app>.AppDir`, and if you like `~/.cache/pydeb2ai/debs` (on one file system the two hold the same files as hard links, so emptying only the cache frees little). The next builds just download again. Details: [manual.md, Where pydeb2ai Keeps Files](manual.md#where-pydeb2ai-keeps-files-and-when-to-clean-up).
+The shared cache cleans itself: each build deletes `.deb`s unused for 90 days, and every cached `.deb` is checked against the index before use. The `./<app>/` directories do not: they keep every superseded `.deb` version. To free disk space, with no build running, delete `./<app>/*.deb` and `./<app>/<app>.AppDir`, and if you like empty the shared cache with `./pydeb2ai --clean-deb-cache` (v1.1.15: it shows the size and asks first; `--yes` skips the question) (on one file system the two hold the same files as hard links, so emptying only the cache frees little). The next builds just download again. Details: [manual.md, Where pydeb2ai Keeps Files](manual.md#where-pydeb2ai-keeps-files-and-when-to-clean-up).
 
 ---
 

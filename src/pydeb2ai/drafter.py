@@ -394,6 +394,8 @@ def _runtime_library_packages(
 _HARDCODED_USR_SCRIPT_RE = re.compile(
     rb"/usr/(?:share|lib)(?![A-Za-z0-9._+-])|/usr/(?:share|lib|libexec)/[A-Za-z0-9._+-]+")
 # A whole Python string literal holding a /usr/share or /usr/lib path (v1.1.8).
+# v1.1.15: a Python launcher's own-dir test, `== "/usr/bin"` (Flowblade).
+_PY_OWN_BIN_TEST_RE = re.compile(rb"""==\s*["']/usr/(?:bin|games)["']""")
 _PY_USR_LITERAL_RE = re.compile(r"""(["'])(/usr/(?:share|lib)/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*)\1""")
 
 
@@ -841,6 +843,12 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             # A helper script under usr/lib (v1.1.4) or a launcher script in usr/sbin,
             # usr/games or usr/libexec (v1.1.8): only full paths, checked below.
             pattern = _HARDCODED_USR_HELPER_SCRIPT_RE
+        elif (data.startswith(b"#!") and cand.parent == usr_bin
+              and b"python" in data.split(b"\n", 1)[0] and _PY_OWN_BIN_TEST_RE.search(data)):
+            # v1.1.15 (Flowblade): a Python launcher that compares its own dir with
+            # "/usr/bin" to find its modules; binpatch made that "././/bin", which never
+            # matched. The build's relocate_python_usr_literals rewrites its paths instead.
+            continue
         elif data.startswith(b"#!") and cand.parent == usr_bin:
             # A script launcher such as Foliate's `#!/usr/bin/gjs -m` reads its
             # resources from compiled-in absolute paths just like an ELF binary
@@ -889,7 +897,10 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             found.update(_find_sonames(data))
             rel_elf = cand.relative_to(root_dir).as_posix()
             if _SELF_EXE_RE.search(data):
-                self_exe_files.append(rel_elf)
+                # A static program (GearHead, v1.1.15) runs without the loader, so
+                # /proc/self/exe is already the program itself: no loader_in_bin.
+                if not _is_static_elf(cand):
+                    self_exe_files.append(rel_elf)
                 for m in _SIBLING_PROGRAM_RE.finditer(data):
                     sibling_programs.setdefault(m.group(1).decode("ascii"), rel_elf)
             for m in _QT_SQL_DRIVER_RE.finditer(data):
@@ -1083,6 +1094,28 @@ def inspect_root_deb_entry(entry: PackageEntry) -> Optional[DebInspection]:
         return inspect_extracted_deb(extract_dir, entry.name)
 
 
+def _is_static_elf(path: Path) -> bool:
+    """True for an ELF program without a PT_INTERP (needs no loader); False when unsure."""
+    import struct
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(64)
+            if len(head) < 64 or head[:4] != b"\x7fELF" or head[4] != 2 or head[5] != 1:
+                return False  # only 64-bit little-endian programs are checked
+            phoff, = struct.unpack_from("<Q", head, 0x20)
+            phentsize, phnum = struct.unpack_from("<HH", head, 0x36)
+            if not phnum or phentsize < 4:
+                return False
+            fh.seek(phoff)
+            table = fh.read(phentsize * phnum)
+    except OSError:
+        return False
+    if len(table) < phentsize * phnum:
+        return False
+    types = {struct.unpack_from("<I", table, i * phentsize)[0] for i in range(phnum)}
+    return 1 in types and not types & {2, 3}  # PT_LOAD, no PT_DYNAMIC / PT_INTERP
+
+
 def app_source_packages(index: AptIndex, entry: PackageEntry, deps: Set[str]) -> List[str]:
     """The app's sibling packages worth inspecting: same source package, installed.
 
@@ -1223,7 +1256,6 @@ def draft_recipe_from_index(
     has_qt6 = any(p.startswith(("libqt6core6", "libqt6gui6", "libqt6widgets6")) for p in deps)
     has_qt6_webengine = any(p.startswith("libqt6webenginecore") for p in deps)
     has_qt5 = any(p.startswith(("libqt5core5", "libqt5gui5", "libqt5widgets5")) for p in deps)
-    has_qt5_svg = any(p.startswith("libqt5svg5") for p in deps)
     if has_qt6 and has_qt5:
         # v1.1.7 (k4dirstat): a Qt5 app can pull in Qt6 through a library (polkit-qt6,
         # QCA) and was then drafted as a Qt6 app, so AppRun pointed QT_PLUGIN_PATH at the
@@ -1323,7 +1355,10 @@ def draft_recipe_from_index(
             env["QTWEBENGINE_DISABLE_SANDBOX"] = "1"
     elif has_qt5:
         env["QT_PLUGIN_PATH"] = f"$HERE/usr/lib/{triplet}/qt5/plugins"
-        if has_qt5_svg and _in_index("libqt5svg5"):
+        # v1.1.15: always, as for Qt6 (qt6-svg-plugins): qFlipper's QML images are SVG
+        # ("Unsupported image format") and it depends on no Qt SVG package; icon themes
+        # are SVG too. libqt5svg5 ships the svg imageformat and iconengine plugins.
+        if _in_index("libqt5svg5"):
             packages.append("libqt5svg5")
         if "libkf5sonnetcore5" in deps and _in_index("sonnet-plugins"):
             packages.append("sonnet-plugins")
@@ -1363,7 +1398,10 @@ def draft_recipe_from_index(
     # core elements and nothing else, so the host's plugins are never used: Lollypop
     # (GStreamer through Python GI, no direct link) quit at start because `playbin` was
     # missing.
-    if has_gui and not gst_plugin_pkgs and (links_gstreamer or (has_gstreamer and not bundle_libc)):
+    # v1.1.15: cross-release builds too. Cozy and GNOME Music (GStreamer through Python GI,
+    # resolute on trixie) stopped with "scaletempo is None" and "player is None": under
+    # bundle_libc AppRun's GST_PLUGIN_SYSTEM_PATH_1_0 hides the host's plugins as well.
+    if has_gui and not gst_plugin_pkgs and (links_gstreamer or has_gstreamer):
         playback = [
             "gstreamer1.0-plugins-base",
             "gstreamer1.0-plugins-good",

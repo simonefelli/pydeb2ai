@@ -935,6 +935,53 @@ def prune_shared_cache(cache: Path, max_days: int = SHARED_CACHE_MAX_DAYS) -> Tu
     return files, size
 
 
+def _shared_cache_files(cache: Path) -> List[Path]:
+    """The files `--clean-deb-cache` deletes: cached .debs and left-over `.part` files."""
+    if not cache.is_dir():
+        return []
+    return sorted(p for p in cache.iterdir()
+                  if p.is_file() and not p.is_symlink()
+                  and (p.name.endswith(".deb") or ".deb.part" in p.name))
+
+
+def shared_cache_usage(cache: Path) -> Tuple[int, int, int]:
+    """Return (files, bytes, bytes freed at once) of the shared .deb cache (v1.1.15).
+
+    A cached .deb is usually a hard link to the copy in an app's `./<app>/`; its
+    space only comes back when both are gone, so "freed at once" counts files
+    with a single link.
+    """
+    files = size = freed = 0
+    for path in _shared_cache_files(cache):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        files += 1
+        size += st.st_size
+        if st.st_nlink <= 1:
+            freed += st.st_size
+    return files, size, freed
+
+
+def clean_shared_cache(cache: Path) -> Tuple[int, int]:
+    """Delete every cached .deb (and `.part` file) in the shared cache; return (files, bytes) (v1.1.15).
+
+    Only those files are removed, never the directory itself or anything else in it,
+    so a mistaken `--deb-cache` path cannot lose other files.
+    """
+    files = size = 0
+    for path in _shared_cache_files(cache):
+        try:
+            st = path.stat()
+            path.unlink()
+        except OSError:
+            continue
+        files += 1
+        size += st.st_size
+    return files, size
+
+
 # Asset-name tokens tried in priority order when picking an amd64 `.deb` from a release.
 _GH_ARCH_TOKENS = ("x86_64", "amd64", "x64", "linux64")
 
