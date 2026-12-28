@@ -98,7 +98,8 @@ class TestQt6Conf(unittest.TestCase):
         (self.app / f"usr/lib/{T}/qt5").mkdir(parents=True)
         configure_qt_conf(self.app)
         self.assertEqual((self.app / "usr/bin/qt.conf").read_text(), f"[Paths]\nPrefix = ../lib/{T}/qt5\n")
-        self.assertFalse((self.app / f"usr/lib/{T}/qt.conf").exists())
+        # v1.1.14: and next to the bundled loader, which Qt5 sees as its executable.
+        self.assertEqual((self.app / f"usr/lib/{T}/qt.conf").read_text(), "[Paths]\nPrefix = qt5\n")
         self.assertEqual(qt6_env_defaults(self.app), {})
 
 

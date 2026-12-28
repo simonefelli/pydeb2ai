@@ -3,6 +3,21 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.14 (2026-12-28)
+
+Lessons from 30 random Ubuntu resolute and Debian forky apps built from plain drafts on Debian trixie.
+
+### Fixed
+* Java apps find the bundled Java runtime: `java` is linked into `usr/bin` (Jaxe), and Debian's java-wrappers look inside the AppImage (BaseX).
+* Qt5 apps under `bundle_libc` load their bundled QML modules (Lomiri Audio Recorder showed an empty window).
+* gjs apps whose entry module has no `#!` line load from the AppImage (GNOME Extensions).
+* Desktop files with `StartupNotify=True` or other wrong-case booleans pass the desktop check (SPIM's build failed).
+* Programs that start a helper of their own package by its full path find it (xvier).
+* OpenMW and OpenMW-CS read their bundled /etc/openmw config.
+
+### Added
+* `--draft` adds the Deepin style plugin (dde-qt6integration) for DTK apps (Deepin Log Viewer crashed at start).
+
 ## 1.1.13 (2026-12-28)
 
 Lessons from 30 hard Debian forky apps built from plain drafts on Debian trixie.

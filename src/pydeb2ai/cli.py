@@ -79,6 +79,9 @@ from .appdir import (
     link_kf_kioexec,
     link_openssl_dir,
     relocate_gjs_package_init,
+    relocate_java_wrappers,
+    link_java_runtime,
+    relocate_openmw_config,
     relocate_matplotlib_data,
     relocate_r_home,
     auto_wrap_named_helpers,
@@ -753,6 +756,8 @@ def run_build(args: argparse.Namespace) -> int:
         relocate_matplotlib_data(appdir)
         relocate_r_home(appdir)
         relocate_gjs_package_init(appdir)
+        # Java: java-wrappers' /usr paths (BaseX, v1.1.14).
+        relocate_java_wrappers(appdir)
         # AppRun already cd's into usr/: relocate, too, the bundled files that name a
         # bundled /usr dir this host lacks (Stellarium's libindiclient, v1.1.3).
         if chdir_usr and not recipe.binpatch and recipe.auto_binpatch_files:
@@ -809,6 +814,10 @@ def run_build(args: argparse.Namespace) -> int:
         link_kf_kioexec(appdir)
         # A bundled libcrypto finds the host's CA store through usr/lib/ssl (v1.1.1).
         link_openssl_dir(appdir)
+        # The bundled JRE's java in usr/bin, as update-alternatives makes it (Jaxe, v1.1.14).
+        link_java_runtime(appdir)
+        # OpenMW's /etc/openmw config as its local config (OpenMW-CS, v1.1.14).
+        relocate_openmw_config(appdir)
         # Host programs the app opens (browser, file manager) get the host's environment
         # back instead of AppRun's (v1.0.52, idea from Anylinux-AppImages' anylinux.so).
         if recipe.restore_host_env and apprun_is_generated(appdir):
