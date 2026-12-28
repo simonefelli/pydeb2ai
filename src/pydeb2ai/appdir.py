@@ -2682,10 +2682,13 @@ def relocate_matplotlib_data(appdir: Path) -> List[str]:
 
 # A quoted /usr/share/<x> or /usr/lib/<x> path in Python code, a trailing slash allowed
 # (Mugshot's '/usr/share/mugshot/', pyfiglet's '/usr/share/figlet/').
+# A whole Python string token that is one /usr data path (`r`/`u` prefixes allowed;
+# bytes and f-strings are left alone). Matched against tokens, never raw text, so a
+# path inside a longer string or after a prefix letter stays as it is (v1.1.15).
 _PY_USR_DATA_LITERAL_RE = re.compile(
-    r"""(?P<q>["'])(?P<path>/usr/(?:share|lib)/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*/?)(?P=q)""")
+    r"""(?P<prefix>[rRuU]?)(?P<q>["'])(?P<path>/usr/(?:share|lib)/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*/?)(?P=q)\Z""")
 # A Python launcher's own-dir test (Flowblade: `realpath(launch_dir) == "/usr/bin"`).
-_PY_USR_BIN_LITERAL_RE = re.compile(r"""(?P<q>["'])(?P<path>/usr/(?:bin|games))(?P=q)""")
+_PY_USR_BIN_LITERAL_RE = re.compile(r"""(?P<prefix>[rRuU]?)(?P<q>["'])(?P<path>/usr/(?:bin|games))(?P=q)\Z""")
 # Shared dirs whose /usr path stays the host's: the desktop's data, not the app's.
 _PY_HOST_SHARED_DIRS = frozenset({
     "share/locale", "share/icons", "share/applications", "share/pixmaps", "share/X11",
@@ -2733,6 +2736,38 @@ def _python_files_to_relocate(appdir: Path) -> List[Path]:
     return files
 
 
+def _replace_python_string_tokens(text: str, rules) -> Optional[str]:
+    """Apply `(regex, func)` rules to whole string tokens of Python source (v1.1.15).
+
+    Each STRING token that a rule's regex matches in full is replaced by `func(match)`.
+    Returns None when the source does not tokenize.
+    """
+    import io
+    import tokenize
+    line_starts = [0]
+    for line in io.StringIO(text):  # the lines tokenize reads (split at \n only)
+        line_starts.append(line_starts[-1] + len(line))
+    edits = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type != tokenize.STRING or "/usr/" not in tok.string:
+                continue
+            for rx, func in rules:
+                m = rx.match(tok.string)
+                if m:
+                    repl = func(m)
+                    if repl != tok.string:
+                        start = line_starts[tok.start[0] - 1] + tok.start[1]
+                        end = line_starts[tok.end[0] - 1] + tok.end[1]
+                        edits.append((start, end, repl))
+                    break
+    except (tokenize.TokenError, SyntaxError, IndentationError):
+        return None
+    for start, end, repl in reversed(edits):
+        text = text[:start] + repl + text[end:]
+    return text
+
+
 def relocate_python_usr_literals(appdir: Path) -> List[str]:
     """Point quoted /usr data paths in bundled Python code into the AppDir; return the files (v1.1.15).
 
@@ -2773,13 +2808,20 @@ def relocate_python_usr_literals(appdir: Path) -> List[str]:
             return ('__import__("os").path.join(__import__("os").path.dirname('
                     '__import__("os").path.abspath(__file__)), ' + repr(rel) + ')')
 
-        new = _PY_USR_DATA_LITERAL_RE.sub(literal, text)
+        def own_dir(m: "re.Match[str]") -> str:
+            """The replacement for a launcher's own `"/usr/bin"` (itself for other dirs)."""
+            if m.group("path") != "/" + rel_dir.as_posix():
+                return m.group()
+            return ('__import__("os").path.normpath(__import__("os").path.join('
+                    '__import__("os").path.dirname(__import__("os").path.realpath(__file__)), '
+                    + repr("../" + m.group("path")[len("/usr/"):]) + '))')
+
+        rules = [(_PY_USR_DATA_LITERAL_RE, literal)]
         if rel_dir.as_posix() in ("usr/bin", "usr/games"):
-            new = _PY_USR_BIN_LITERAL_RE.sub(
-                lambda m: ('__import__("os").path.normpath(__import__("os").path.join('
-                           '__import__("os").path.dirname(__import__("os").path.realpath(__file__)), '
-                           + repr("../" + m.group("path")[len("/usr/"):]) + '))')
-                if m.group("path") == "/" + rel_dir.as_posix() else m.group(), new)
+            rules.append((_PY_USR_BIN_LITERAL_RE, own_dir))
+        new = _replace_python_string_tokens(text, rules)
+        if new is None:
+            continue
         if new == text:
             continue
         try:

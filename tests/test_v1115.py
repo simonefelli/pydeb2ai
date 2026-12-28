@@ -155,6 +155,24 @@ class PythonUsrLiterals(unittest.TestCase):
             self.assertEqual(mod.NONE, "/usr/share/not-bundled")
             self.assertEqual(mod.ZONE, "/usr/share/zoneinfo")
 
+    def test_prefixed_and_embedded_strings(self):
+        # numpy's __config__.py has r"/usr/lib/x86_64-linux-gnu": the rewrite once left
+        # the r in front of the call (NameError: r__import__; Cura did not start).
+        with tempfile.TemporaryDirectory() as td:
+            app = Path(td) / "A.AppDir"
+            (app / "usr/lib/x86_64-linux-gnu").mkdir(parents=True)
+            rel = "usr/lib/python3/dist-packages/numpy/__config__.py"
+            _write(app / rel, 'RAW = r"/usr/lib/x86_64-linux-gnu"\nB = b"/usr/lib/x86_64-linux-gnu"\n'
+                              'F = f"/usr/lib/x86_64-linux-gnu"\n'
+                              'S = "see \'/usr/lib/x86_64-linux-gnu\' here"\n# \'/usr/lib/x86_64-linux-gnu\'\n')
+            self.assertEqual(relocate_python_usr_literals(app), [rel])
+            mod = self._run(app, rel)
+            self.assertEqual(Path(mod.RAW).resolve(), (app / "usr/lib/x86_64-linux-gnu").resolve())
+            self.assertEqual(mod.B, b"/usr/lib/x86_64-linux-gnu")
+            self.assertEqual(mod.F, "/usr/lib/x86_64-linux-gnu")
+            self.assertEqual(mod.S, "see '/usr/lib/x86_64-linux-gnu' here")
+            self.assertIn("# '/usr/lib/x86_64-linux-gnu'", (app / rel).read_text())
+
     def test_python_launcher_own_dir_test(self):
         with tempfile.TemporaryDirectory() as td:
             app = Path(td) / "A.AppDir"
