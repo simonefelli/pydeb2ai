@@ -335,6 +335,8 @@ HOST_ENV_BASE_VARS = (
     "PYTHONDONTWRITEBYTECODE",
     "QT_PLUGIN_PATH",
     "TCLLIBPATH",
+    "XDG_CONFIG_DIRS",
+    "ASPELL_CONF",
     "VIRTUAL_ENV",
     "VIRTUAL_ENV_PROMPT",
 )
@@ -718,6 +720,29 @@ _SH_TCLLIBPATH = (
     'if [ -n "$_TCL_PATH" ]; then export TCLLIBPATH="$_TCL_PATH${TCLLIBPATH:+ $TCLLIBPATH}"; fi\n'
 )
 
+# Data that bundled libraries look for at a compiled-in /usr or /etc path (v1.1.16):
+# * JNI libraries: a Java app's System.loadLibrary searches java.library.path, which is
+#   LD_LIBRARY_PATH plus the JVM's compiled-in /usr/lib/jni dirs (Jameica: "Could not
+#   load SWT library"; its launcher cd's elsewhere, so the binpatched ././ dirs miss).
+# * Config in /etc/xdg (Luakit: "couldn't find rc file"): the bundled etc/xdg goes after
+#   the host's dirs, so the host's own config still wins.
+# * aspell dictionaries (enchant, Lios: "/usr/lib/aspell/en can not be opened"): its
+#   data-dir and dict-dir are compiled in as /usr/lib/aspell.
+_SH_APP_DATA = (
+    'if [ -d "$HERE/usr/lib/jvm" ]; then\n'
+    '  for _JNI_DIR in "$HERE/usr/lib/jni" "$HERE"/usr/lib/*-linux-gnu*/jni; do\n'
+    '    if [ -d "$_JNI_DIR" ]; then LD_LIBRARY_PATH="$_JNI_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi\n'
+    '  done\n'
+    '  if [ -n "${LD_LIBRARY_PATH:-}" ]; then export LD_LIBRARY_PATH; fi\n'
+    'fi\n'
+    'if [ -d "$HERE/etc/xdg" ]; then\n'
+    '  export XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS:-/etc/xdg}:$HERE/etc/xdg"\n'
+    'fi\n'
+    'if [ -d "$HERE/usr/lib/aspell" ] && [ -z "${ASPELL_CONF:-}" ]; then\n'
+    '  export ASPELL_CONF="data-dir $HERE/usr/lib/aspell;dict-dir $HERE/usr/lib/aspell"\n'
+    'fi\n'
+)
+
 # `Exec=env NAME=VALUE ... prog args`: Audacity ships `Exec=env GDK_BACKEND=x11
 # audacity %F`. Launched as-is, `env` itself runs through the bundled loader but then
 # execs `prog` from PATH, so the kernel starts it with the HOST ld-linux and glibc and
@@ -870,6 +895,7 @@ def render_libc_apprun(
         + _SH_GI_TYPELIB
         + _SH_LIBHEIF
         + _SH_TCLLIBPATH
+        + _SH_APP_DATA
         + gio_launch
         + custom_env +
         '\n'
@@ -1111,6 +1137,7 @@ def render_native_apprun(
         + _SH_GI_TYPELIB
         + _SH_LIBHEIF
         + _SH_TCLLIBPATH
+        + _SH_APP_DATA
         + _SH_PIXBUF_CACHE
         + binpatch_pixbuf
         + gio_launch

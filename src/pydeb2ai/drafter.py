@@ -391,8 +391,11 @@ def _runtime_library_packages(
 # pkg.name, ...])`, so for scripts any `/usr/share` or `/usr/lib` component counts.
 # v1.1.8: also `/usr/libexec/<name>`, which counts only when the package ships it (see
 # inspect_extracted_deb): a launcher script that runs `exec /usr/libexec/<app>/<app>`.
+# v1.1.16: a bare `prefix=/usr` (`prefix="/usr"`) that the script joins its paths to:
+# Coot's launcher runs `${exec_prefix}/libexec/coot-1` ("/usr/libexec/coot-1: not found").
 _HARDCODED_USR_SCRIPT_RE = re.compile(
-    rb"/usr/(?:share|lib)(?![A-Za-z0-9._+-])|/usr/(?:share|lib|libexec)/[A-Za-z0-9._+-]+")
+    rb"/usr/(?:share|lib)(?![A-Za-z0-9._+-])|/usr/(?:share|lib|libexec)/[A-Za-z0-9._+-]+"
+    rb"""|(?<=[A-Za-z_]=)/usr(?=["']?\s)|(?<=[A-Za-z_]=["'])/usr(?=["'])""")
 # A whole Python string literal holding a /usr/share or /usr/lib path (v1.1.8).
 # v1.1.15: a Python launcher's own-dir test, `== "/usr/bin"` (Flowblade).
 _PY_OWN_BIN_TEST_RE = re.compile(rb"""==\s*["']/usr/(?:bin|games)["']""")
@@ -988,6 +991,8 @@ _DBUS_DAEMON_PACKAGES = {
     "ksystemstats": "system statistics",
     "localsearch": "file search",
     "tracker-miner-fs": "file search",
+    # v1.1.16: GNOME Activity Journal, "Cannot connect to zeitgeist daemon".
+    "zeitgeist-core": "the activity log",
 }
 
 
@@ -1422,6 +1427,14 @@ def draft_recipe_from_index(
             if not bundle_libc:
                 # Native recipes spell out the GST_* defaults (see below).
                 gst_plugin_pkgs = added
+
+    # libgweather-4's location database is its own package on Ubuntu (gweather-locations,
+    # only Recommended); without it PicPlanner aborted at start, "assertion failed: (db)"
+    # (v1.1.16).
+    if (any(d.startswith("libgweather-4") for d in deps) and "gweather-locations" not in deps
+            and _in_index("gweather-locations")):
+        packages.append("gweather-locations")
+        notes.append("gweather-locations added (libgweather's location database, only Recommended).")
 
     if gst_plugin_pkgs:
         packages.extend(p for p in gst_plugin_pkgs if p not in packages)

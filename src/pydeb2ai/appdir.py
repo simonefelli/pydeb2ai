@@ -714,7 +714,14 @@ PATH_ENV_DEFAULTS: Tuple[Tuple[str, Tuple[str, ...], str], ...] = (
     # ("Failed to open database ... Locations.bin", "assertion failed: (db)") on a host
     # without the package once it looked up a place.
     ("LIBGWEATHER_LOCATIONS_PATH", ("usr/lib/*/gweather-locations/Locations.bin",
+                                    "usr/lib/*/libgweather-4/Locations.bin",
                                     "usr/share/libgweather*/Locations.bin"), "file"),
+    # Tesseract's language data (v1.1.16): compiled in as /usr/share/tesseract-ocr/5/tessdata;
+    # Paperwork stopped with "TesseractError: unable to get languages".
+    ("TESSDATA_PREFIX", ("usr/share/tesseract-ocr/*/tessdata", "usr/share/tessdata"), "dir"),
+    # Tcl 8.6 modules (`.tm`, msgcat): Debian's tm.tcl names /usr/share/tcltk/tcl8.6/tcl8,
+    # which TCL_LIBRARY does not move (v1.1.16: SAOImage DS9, "can't find package msgcat").
+    ("TCL8_6_TM_PATH", ("usr/share/tcltk/tcl8.6/tcl8",), "dir"),
 )
 
 
@@ -1515,6 +1522,163 @@ def _find_bundled_loader(appdir: Path) -> Optional[Path]:
         if len(p.relative_to(appdir).parts) <= 4:
             return p
     return None
+
+
+def link_bin_share(appdir: Path) -> bool:
+    """Link usr/bin/share to ../share for relocated paths read from the program's dir (v1.1.16).
+
+    binpatch turns `/usr/share/<app>` into `././/share/<app>`, which AppRun's cd into
+    usr/ resolves. A Qt app that opens it relative to its own directory instead
+    (`QDir(applicationDirPath()).cd(DATA_DIR)`) looks in usr/bin/share/<app> once
+    `loader_in_bin` makes usr/bin its program's directory. Hedgewars: "Failed to open data
+    directory: .../usr/bin/Data". Returns whether the link was made.
+    """
+    link = appdir / "usr/bin/share"
+    if link.exists() or link.is_symlink() or not (appdir / "usr/share").is_dir() \
+            or not (appdir / "usr/bin").is_dir():
+        return False
+    link.symlink_to("../share")
+    log.info("loader_in_bin: usr/bin/share links to ../share, for relocated data paths the app "
+             "opens from its own directory")
+    return True
+
+
+def link_sibling_programs(appdir: Path) -> List[str]:
+    """Link the programs next to the app's real executable into usr/bin (v1.1.16).
+
+    With `loader_in_bin` the app sees usr/bin as its program's directory. One that
+    starts its helpers from there (Hedgewars runs `applicationDirPath() + "/hwengine"`;
+    the real files are in usr/lib/hedgewars/bin, reached through usr/games/hedgewars)
+    failed with "Unable to run engine at .../usr/bin/hwengine". For every link in
+    usr/bin or usr/games that points at a program outside those dirs, the other
+    programs in that program's directory get a link in usr/bin, unless the name is taken.
+    """
+    bin_dir = appdir / "usr/bin"
+    if not bin_dir.is_dir():
+        return []
+    root = appdir.resolve()
+    bin_dirs = {(appdir / d).resolve() for d in ("usr/bin", "usr/games", "bin", "usr/sbin")}
+    real_dirs = []
+    for d in ("usr/bin", "usr/games"):
+        for entry in sorted((appdir / d).glob("*")) if (appdir / d).is_dir() else []:
+            if not entry.is_symlink():
+                continue
+            target = entry.resolve()
+            if not target.is_file() or root not in target.parents or target.parent in bin_dirs:
+                continue
+            if target.parent not in real_dirs:
+                real_dirs.append(target.parent)
+    made: List[str] = []
+    for real_dir in real_dirs:
+        for prog in sorted(real_dir.iterdir()):
+            if not prog.is_file() or not os.access(prog, os.X_OK) or prog.name.endswith(".bin"):
+                continue
+            link = bin_dir / prog.name
+            if link.exists() or link.is_symlink():
+                continue
+            link.symlink_to(os.path.relpath(prog, bin_dir))
+            made.append(prog.name)
+    if made:
+        log.info("loader_in_bin: linked %d program(s) the app may start from its own directory "
+                 "into usr/bin: %s", len(made), ", ".join(made))
+    return made
+
+
+_PERL_DIAG_PRIVLIB = "my $privlib = $Config{privlibexp};"
+
+
+def patch_perl_diagnostics(appdir: Path) -> List[str]:
+    """Let a bundled Perl's `diagnostics.pm` find perldiag.pod next to itself (v1.1.16).
+
+    `use diagnostics` reads `$Config{privlibexp}/pod/perldiag.pod`, and Config.pm has
+    the compiled-in /usr/share/perl/5.x; on a host with another Perl (or none) the module
+    dies at compile time. Shutter stopped with "couldn't find diagnostic data in
+    /usr/share/perl/5.40/pods/perldiag.pod" and "BEGIN failed". diagnostics.pm lives in
+    privlib itself, so its own directory is used. Returns the patched files.
+    """
+    patched: List[str] = []
+    for pm in sorted(appdir.glob("usr/share/perl/*/diagnostics.pm")):
+        if pm.is_symlink():
+            continue
+        try:
+            text = pm.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if _PERL_DIAG_PRIVLIB not in text:
+            continue
+        mode = pm.stat().st_mode
+        pm.write_text(text.replace(
+            _PERL_DIAG_PRIVLIB,
+            "my $privlib = do { require File::Basename; File::Basename::dirname(__FILE__) };"
+            "  # pydeb2ai: perldiag.pod next to this file", 1), encoding="utf-8")
+        os.chmod(pm, stat.S_IMODE(mode) | stat.S_IWUSR)
+        patched.append(pm.relative_to(appdir).as_posix())
+    if patched:
+        log.info("Perl: diagnostics.pm reads perldiag.pod from the AppImage (%s)", ", ".join(patched))
+    return patched
+
+
+def build_aspell_hashes(appdir: Path, extra_lib_dirs: Sequence[str] = ()) -> List[str]:
+    """Build the aspell word lists that Debian makes in postinst (v1.1.16).
+
+    aspell dictionary packages ship `usr/share/aspell/<name>.cwl.gz` and a link
+    `usr/lib/aspell/<name>.rws -> /var/lib/aspell/<name>.rws`; aspell-autobuildhash
+    makes the .rws file at install time, which never happens for a bundle. With the
+    bundled aspell and precat, each missing .rws is built in place (Lios: "The file
+    /usr/lib/aspell/en-common.rws can not be opened for reading"). Returns the built names.
+    """
+    lib = appdir / "usr/lib/aspell"
+    share = appdir / "usr/share/aspell"
+    aspell = appdir / "usr/bin/aspell"
+    precat = appdir / "usr/bin/precat"
+    if not (lib.is_dir() and share.is_dir() and aspell.exists() and precat.exists()):
+        return []
+    env = dict(os.environ)
+    env["PATH"] = f"{appdir / 'usr/bin'}:{env.get('PATH', '/usr/bin:/bin')}"
+    env["LC_ALL"] = "C"
+    lib_dirs = [str(appdir / d) for d in extra_lib_dirs] + [
+        str(p) for p in sorted(appdir.glob("usr/lib/*-linux-gnu*")) if p.is_dir()]
+    # With a bundled libc the programs are ld-linux shims that set their own
+    # library path; LD_LIBRARY_PATH would hand that libc to the host's /bin/sh
+    # (precat is a shell script), which then fails to start.
+    if not any(appdir.glob("usr/lib/*-linux-gnu*/libc.so.6")) and not any(appdir.glob("lib*/**/libc.so.6")):
+        env["LD_LIBRARY_PATH"] = ":".join(lib_dirs + ([env["LD_LIBRARY_PATH"]] if env.get("LD_LIBRARY_PATH") else []))
+    built: List[str] = []
+    failed: List[str] = []
+    for rws in sorted(lib.glob("*.rws")):
+        if rws.exists() and rws.stat().st_size > 0:
+            continue
+        name = rws.name[:-len(".rws")]
+        cwl = share / f"{name}.cwl.gz"
+        if not cwl.is_file():
+            continue
+        lang = name.split("-", 1)[0]
+        if not (lib / f"{lang}.dat").exists() and (lib / f"{lang.split('_', 1)[0]}.dat").exists():
+            lang = lang.split("_", 1)[0]  # en_GB-ise-w_accents uses en.dat
+        tmp = lib / f".{name}.rws.pydeb2ai-tmp"
+        try:
+            words = subprocess.run([str(precat)], input=zlib.decompress(cwl.read_bytes(), 16 + zlib.MAX_WBITS),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=300, check=True).stdout
+            subprocess.run([str(aspell), f"--local-data-dir={lib}", f"--lang={lang}", "create", "master", str(tmp)],
+                           input=words, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=300, check=True)
+            if not tmp.is_file() or tmp.stat().st_size == 0 or not words:
+                raise OSError("empty word list")
+        except (OSError, subprocess.SubprocessError, zlib.error) as exc:
+            log.debug("aspell: could not build %s: %s", rws.name, exc)
+            failed.append(name)
+            if tmp.exists():
+                tmp.unlink()
+            continue
+        if rws.is_symlink() or rws.exists():
+            rws.unlink()
+        os.replace(tmp, rws)
+        built.append(name)
+    if built:
+        log.info("aspell: built %d dictionary word list(s) that Debian makes at install time (%s)",
+                 len(built), ", ".join(built[:6]) + (" ..." if len(built) > 6 else ""))
+    if failed:
+        log.info("aspell: could not build %s (spell checking in those languages stays off)", ", ".join(failed))
+    return built
 
 
 def install_loader_in_bin(appdir: Path, bundle_libc: bool, enabled: bool) -> Optional[Path]:

@@ -3,6 +3,22 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.16 (2026-12-28)
+
+Lessons from the first try of v1.1.15 on 90 new apps (30 hard resolute, 30 hard forky, 30 random) built from plain drafts on Debian trixie.
+
+### Fixed
+* Java apps find their bundled JNI libraries (Jameica: "Could not load SWT library").
+* Tcl 8.6 apps find Tcl's own modules such as msgcat (SAOImage DS9).
+* Apps find bundled data that libraries look for at compiled-in paths: aspell dictionaries (Lios), Tesseract's language data (Paperwork) and config in /etc/xdg (Luakit).
+* aspell's dictionary word lists, which Debian builds at install time, are built during the build.
+* Perl apps that `use diagnostics` start (Shutter).
+* Apps under `loader_in_bin` that open their relocated data from their own program directory find it, and helpers they start from that directory run (Hedgewars' game engine).
+* Shell launchers that build their paths from `prefix=/usr` are relocated (Coot).
+
+### Added
+* `--draft` adds `gweather-locations` for apps using libgweather 4, and AppRun also finds the database where trixie keeps it, `usr/lib/<triplet>/libgweather-4/Locations.bin` (PicPlanner), and notes zeitgeist among the D-Bus daemons that only the host can start (GNOME Activity Journal).
+
 ## 1.1.15 (2026-12-28)
 
 Lessons from 90 fresh apps (30 hard Ubuntu resolute, 30 hard Debian forky, 30 random) built from plain drafts on Debian trixie.
