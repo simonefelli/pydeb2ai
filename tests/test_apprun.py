@@ -186,7 +186,7 @@ class TestAppRunV1026(unittest.TestCase):
             rt_dir.mkdir()
             _write_exec(appdir / "lib64/ld-linux-x86-64.so.2",
                         '#!/bin/sh\necho "PIXBUF=$GDK_PIXBUF_MODULE_FILE"\n')
-            _write_exec(appdir / "usr/bin/demo", "#!/bin/false\n")
+            _write_exec(appdir / "usr/bin/demo", "\x7fELF\n")
             (appdir / "demo.desktop").write_text("[Desktop Entry]\nExec=demo %F\n")
             cache = appdir / "usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache"
             cache.parent.mkdir(parents=True)
@@ -227,7 +227,7 @@ class TestAppRunV1027(unittest.TestCase):
             (caller / "video.mkv").write_text("x")
             (appdir / "demo.desktop").parent.mkdir(parents=True)
             (appdir / "demo.desktop").write_text("[Desktop Entry]\nExec=demo %F\n")
-            _write_exec(appdir / "usr/bin/demo", '#!/bin/sh\necho "PWD=$PWD"\nfor a in "$@"; do echo "ARG=$a"; done\n')
+            _write_exec(appdir / "usr/bin/demo", 'echo "PWD=$PWD"\nfor a in "$@"; do echo "ARG=$a"; done\n')
             _write_exec(appdir / "AppRun", render_native_apprun(chdir_usr=True))
             res = subprocess.run(
                 [str(appdir / "AppRun"), "video.mkv", "--fullscreen", "missing.mkv", "a b"],
@@ -247,7 +247,7 @@ class TestAppRunV1027(unittest.TestCase):
             caller = Path(td) / "caller"
             caller.mkdir()
             _write_exec(appdir / "lib64/ld-linux-x86-64.so.2", '#!/bin/sh\necho "LOADER_PWD=$PWD"\n')
-            _write_exec(appdir / "usr/bin/demo", "#!/bin/false\n")
+            _write_exec(appdir / "usr/bin/demo", "\x7fELF\n")
             (appdir / "demo.desktop").write_text("[Desktop Entry]\nExec=demo\n")
             _write_exec(appdir / "AppRun", render_libc_apprun(chdir_usr=True))
             env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "APPIMAGE_DEBUG_LOG": "trace.log"}
@@ -327,7 +327,7 @@ class TestGiTypelibPrivateDirsV1032(unittest.TestCase):
 class TestExecEnvPrefixV1033(unittest.TestCase):
     """Audacity ships `Exec=env GDK_BACKEND=x11 audacity %F`: `env` must not launch the app."""
 
-    _SHOW = '#!/bin/sh\necho "ARGS=$*"\necho "GDK=$GDK_BACKEND"\necho "FOO=$FOO"\n'
+    _SHOW = 'echo "ARGS=$*"\necho "GDK=$GDK_BACKEND"\necho "FOO=$FOO"\n'
 
     def _run(self, render, exec_line, env_extra=None, with_loader=True):
         with tempfile.TemporaryDirectory() as td:
@@ -375,7 +375,7 @@ class TestLoaderPatternV1033(unittest.TestCase):
             appdir = Path(td) / "App.AppDir"
             libdir = appdir / "usr/lib/x86_64-linux-gnu"
             _write_exec(libdir / "ld-linux-x86-64.so.2", '#!/bin/sh\necho "REAL LOADER"\n')
-            _write_exec(appdir / "usr/bin/demo", "#!/bin/false\n")
+            _write_exec(appdir / "usr/bin/demo", "\x7fELF\n")
             (appdir / "demo.desktop").write_text("[Desktop Entry]\nExec=demo\n")
             _write_exec(appdir / "AppRun", render_libc_apprun())
             # Several aliases, so `find | head -n 1` would meet one of them first.
@@ -451,7 +451,7 @@ class TestLoaderInBinV1043(unittest.TestCase):
         appdir = Path(td) / "App.AppDir"
         libdir = appdir / "usr/lib/x86_64-linux-gnu"
         _write_exec(libdir / "ld-linux-x86-64.so.2", '#!/bin/sh\necho "LOADER $0"\n')
-        _write_exec(appdir / "usr/bin/demo", "#!/bin/false\n")
+        _write_exec(appdir / "usr/bin/demo", "\x7fELF\n")
         (appdir / "demo.desktop").write_text("[Desktop Entry]\nExec=demo\n")
         _write_exec(appdir / "AppRun", render_libc_apprun())
         return appdir

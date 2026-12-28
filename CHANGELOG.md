@@ -3,6 +3,19 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.13 (2026-12-28)
+
+Lessons from 30 hard Debian forky apps built from plain drafts on Debian trixie.
+
+### Fixed
+* `#!/bin/sh` launchers start under `bundle_libc` (GPU-Viewer stopped with "invalid ELF header").
+* Desktop files with `Implements=` pass the desktop check: the repair no longer adds a `;` there (Nextcloud's build failed).
+* Apps whose `.desktop` file runs `gapplication launch` start from the AppImage, and gjs launchers load their resources from it (GNOME Maps).
+* A bundled libgweather finds its location database inside the AppImage (GNOME Maps crashed when it looked up a place).
+
+### Added
+* `--draft` notes D-Bus daemons the app needs from the host, such as Evolution Data Server (GNOME Contacts).
+
 ## 1.1.12 (2026-12-27)
 
 Lessons from 30 hard Ubuntu 26.04 (resolute) apps built from plain drafts on Debian trixie.

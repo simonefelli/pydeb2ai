@@ -19,7 +19,7 @@ def _app(td: str, apprun: str) -> Path:
     appdir = Path(td) / "App.AppDir"
     for rel, text in (
         ("lib64/ld-linux-x86-64.so.2", '#!/bin/sh\necho "APP_LD_PRELOAD=${LD_PRELOAD-unset}"\n'),
-        ("usr/bin/demo", "#!/bin/false\n"),
+        ("usr/bin/demo", "\x7fELF\n"),
         ("AppRun", apprun),
     ):
         path = appdir / rel
