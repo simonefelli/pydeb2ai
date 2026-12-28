@@ -83,6 +83,7 @@ from .appdir import (
     fill_common_license_links,
     relocate_python_usr_literals,
     link_bin_share,
+    link_sibling_programs,
     patch_perl_diagnostics,
     build_aspell_hashes,
     patch_ctypes_find_library,
@@ -843,6 +844,9 @@ def run_build(args: argparse.Namespace) -> int:
         # Relocated `././share` paths opened from the program's dir (Hedgewars, v1.1.16).
         if bundle_libc and recipe.loader_in_bin and chdir_usr:
             link_bin_share(appdir)
+        # Helpers started from the program's dir (Hedgewars' hwengine, v1.1.16).
+        if bundle_libc and recipe.loader_in_bin:
+            link_sibling_programs(appdir)
         # Perl's `use diagnostics` (Shutter) and aspell's postinst word lists (Lios, v1.1.16).
         patch_perl_diagnostics(appdir)
         if system_arch == _detect_system_arch():

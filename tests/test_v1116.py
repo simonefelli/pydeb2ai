@@ -139,3 +139,26 @@ class GweatherLocations(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LinkSiblingProgramsTest(unittest.TestCase):
+    def test_links_helpers_next_to_real_program(self):
+        from pydeb2ai.appdir import link_sibling_programs
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp)
+            real = a / "usr/lib/hw/bin"
+            real.mkdir(parents=True)
+            for n in ("hw", "hwengine", "hwengine.bin", "data.txt"):
+                (real / n).write_text("x")
+                if n != "data.txt":
+                    os.chmod(real / n, 0o755)
+            (a / "usr/games").mkdir(parents=True)
+            (a / "usr/bin").mkdir(parents=True)
+            (a / "usr/games/hw").symlink_to("../lib/hw/bin/hw")
+            (a / "usr/bin/hwengine-taken").write_text("y")
+            made = link_sibling_programs(a)
+            self.assertEqual(made, ["hw", "hwengine"])
+            self.assertEqual(os.readlink(a / "usr/bin/hwengine"), "../lib/hw/bin/hwengine")
+            self.assertFalse((a / "usr/bin/data.txt").exists())
+            self.assertEqual(link_sibling_programs(a), [])
+

@@ -13,7 +13,7 @@ Lessons from the first try of v1.1.15 on 90 new apps (30 hard resolute, 30 hard 
 * Apps find bundled data that libraries look for at compiled-in paths: aspell dictionaries (Lios), Tesseract's language data (Paperwork) and config in /etc/xdg (Luakit).
 * aspell's dictionary word lists, which Debian builds at install time, are built during the build.
 * Perl apps that `use diagnostics` start (Shutter).
-* Apps under `loader_in_bin` that open their relocated data from their own program directory find it (Hedgewars).
+* Apps under `loader_in_bin` that open their relocated data from their own program directory find it, and helpers they start from that directory run (Hedgewars' game engine).
 * Shell launchers that build their paths from `prefix=/usr` are relocated (Coot).
 
 ### Added

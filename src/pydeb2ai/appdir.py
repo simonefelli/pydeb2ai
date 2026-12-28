@@ -1543,6 +1543,47 @@ def link_bin_share(appdir: Path) -> bool:
     return True
 
 
+def link_sibling_programs(appdir: Path) -> List[str]:
+    """Link the programs next to the app's real executable into usr/bin (v1.1.16).
+
+    With `loader_in_bin` the app sees usr/bin as its program's directory. One that
+    starts its helpers from there (Hedgewars runs `applicationDirPath() + "/hwengine"`;
+    the real files are in usr/lib/hedgewars/bin, reached through usr/games/hedgewars)
+    failed with "Unable to run engine at .../usr/bin/hwengine". For every link in
+    usr/bin or usr/games that points at a program outside those dirs, the other
+    programs in that program's directory get a link in usr/bin, unless the name is taken.
+    """
+    bin_dir = appdir / "usr/bin"
+    if not bin_dir.is_dir():
+        return []
+    root = appdir.resolve()
+    bin_dirs = {(appdir / d).resolve() for d in ("usr/bin", "usr/games", "bin", "usr/sbin")}
+    real_dirs = []
+    for d in ("usr/bin", "usr/games"):
+        for entry in sorted((appdir / d).glob("*")) if (appdir / d).is_dir() else []:
+            if not entry.is_symlink():
+                continue
+            target = entry.resolve()
+            if not target.is_file() or root not in target.parents or target.parent in bin_dirs:
+                continue
+            if target.parent not in real_dirs:
+                real_dirs.append(target.parent)
+    made: List[str] = []
+    for real_dir in real_dirs:
+        for prog in sorted(real_dir.iterdir()):
+            if not prog.is_file() or not os.access(prog, os.X_OK) or prog.name.endswith(".bin"):
+                continue
+            link = bin_dir / prog.name
+            if link.exists() or link.is_symlink():
+                continue
+            link.symlink_to(os.path.relpath(prog, bin_dir))
+            made.append(prog.name)
+    if made:
+        log.info("loader_in_bin: linked %d program(s) the app may start from its own directory "
+                 "into usr/bin: %s", len(made), ", ".join(made))
+    return made
+
+
 _PERL_DIAG_PRIVLIB = "my $privlib = $Config{privlibexp};"
 
 
