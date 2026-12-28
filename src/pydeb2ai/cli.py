@@ -82,6 +82,9 @@ from .appdir import (
     relocate_java_wrappers,
     fill_common_license_links,
     relocate_python_usr_literals,
+    link_bin_share,
+    patch_perl_diagnostics,
+    build_aspell_hashes,
     patch_ctypes_find_library,
     relativize_jar_class_paths,
     install_jar_launchers,
@@ -837,6 +840,13 @@ def run_build(args: argparse.Namespace) -> int:
         # A copy of ld-linux in usr/bin, preferred by AppRun and every shim, so apps see
         # usr/bin as their own executable's directory (/proc/self/exe).
         install_loader_in_bin(appdir, bundle_libc=bundle_libc, enabled=recipe.loader_in_bin)
+        # Relocated `././share` paths opened from the program's dir (Hedgewars, v1.1.16).
+        if bundle_libc and recipe.loader_in_bin and chdir_usr:
+            link_bin_share(appdir)
+        # Perl's `use diagnostics` (Shutter) and aspell's postinst word lists (Lios, v1.1.16).
+        patch_perl_diagnostics(appdir)
+        if system_arch == _detect_system_arch():
+            build_aspell_hashes(appdir, shim_lib_dirs)
         # KIO starts kioexec from the app's own directory before the host path (v1.0.60).
         link_kf_kioexec(appdir)
         # A bundled libcrypto finds the host's CA store through usr/lib/ssl (v1.1.1).

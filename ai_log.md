@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.1.15, 2026-12-28)
+## Current State (v1.1.16, 2026-12-28)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 577 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 587 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -973,3 +973,16 @@ The user set first-try goals for this release (plain `--draft` on a trixie host,
 * **`--clean-deb-cache` (`cli.run_clean_deb_cache`, `apt.shared_cache_usage`, `apt.clean_shared_cache`):** asked for by the user. Prints the shared cache's file count, size and the bytes freed at once (files with one link; the others are hard links to `./<app>/*.deb`), asks `Delete these N file(s)? [y/N]` and deletes only `*.deb` and `*.deb.part*` files in that directory (honours `--deb-cache`/`PYDEB2AI_DEB_CACHE`). `-y`/`--yes` skips the question; without a terminal and without `--yes` it stops with exit code 1 instead of asking.
 * **Install command:** README and manual give one `sudo apt install` line for every package pydeb2ai uses on trixie, checked in a trixie container; `dbus-run-session` is in `dbus-daemon`, not `dbus-bin` as the docs said.
 * **Docs & Tests:** `README.md`, `manual.md`, `CHANGELOG.md`, this file. Added 23 tests in `tests/test_v1115.py` (577 total).
+
+## v1.1.16 (2026-12-28)
+The real first try of v1.1.15 (main 3429107) on 90 apps no earlier round had tried (30 hard resolute, 30 hard forky, 15 + 15 random; plain drafts built and started on trixie, compared with each app on its own distro) worked for 19 of 25 testable hard resolute apps, 20 of 22 hard forky and 21 of 25 random (on all 30: 19, 20, 21; the others are broken on their own distro or need sound, a camera, JACK, the system bus or polkit, which the test desktop lacks). The user picked fixes 1-6 and a look at Shutter and Hedgewars. No tag or release.
+* **JNI libraries (`apprun._SH_APP_DATA`):** with a bundled `usr/lib/jvm`, AppRun puts `usr/lib/jni` and `usr/lib/<triplet>/jni` on `LD_LIBRARY_PATH`, which Java's `java.library.path` starts with. Jameica: "Could not load SWT library"; the JVM's compiled-in jni dirs had been binpatched to `././`, and Jameica's launcher cd's to its data dir.
+* **`/etc/xdg` (`_SH_APP_DATA`):** the bundled `etc/xdg` is appended to `XDG_CONFIG_DIRS`, after the host's. Luakit: "couldn't find rc file".
+* **aspell (`_SH_APP_DATA`, `appdir.build_aspell_hashes`):** `ASPELL_CONF` names the bundled `usr/lib/aspell` as data and dict dir, and the build makes each `.rws` word list that Debian's aspell-autobuildhash makes in postinst (the package only ships a link to `/var/lib/aspell`), with the bundled `precat` and `aspell` (no `LD_LIBRARY_PATH` with a bundled libc, as precat is a shell script; `en_GB-*` lists use `en.dat`). Lios: "The file /usr/lib/aspell/en can not be opened for reading".
+* **Tesseract and Tcl modules (`appdir.PATH_ENV_DEFAULTS`):** `TESSDATA_PREFIX` for `usr/share/tesseract-ocr/*/tessdata` (Paperwork: "unable to get languages") and `TCL8_6_TM_PATH` for `usr/share/tcltk/tcl8.6/tcl8`, which Debian's `tm.tcl` names by its /usr path (SAOImage DS9: "can't find package msgcat").
+* **Perl diagnostics (`appdir.patch_perl_diagnostics`):** `diagnostics.pm` takes privlib from its own directory instead of Config.pm's `/usr/share/perl/5.x`. Shutter: "couldn't find diagnostic data", "BEGIN failed".
+* **`usr/bin/share` (`appdir.link_bin_share`):** under `loader_in_bin` with relocated paths, `usr/bin/share` links to `../share`. Hedgewars opens its binpatched `././/share/games/hedgewars/` from its program's directory (`QDir(applicationDirPath()).cd(...)`), which `loader_in_bin` makes `usr/bin`: "Failed to open data directory: .../usr/bin/Data".
+* **`prefix=/usr` launchers (`drafter._HARDCODED_USR_SCRIPT_RE`):** a bare `/usr` assigned to a variable counts as a relocation target in usr/bin scripts. Coot's launcher runs `${exec_prefix}/libexec/coot-1`.
+* **`gweather-locations` and zeitgeist (`drafter`):** the draft adds `gweather-locations` (only Recommended on Ubuntu) when the closure has libgweather 4 (PicPlanner: "assertion failed: (db)"), and `LIBGWEATHER_LOCATIONS_PATH` also matches `usr/lib/*/libgweather-4/Locations.bin` (the rerun showed the trixie libgweather keeps it there), and `zeitgeist-core` joins the D-Bus daemon note (GNOME Activity Journal).
+* **Not fixed:** Lomiri Media Player finds its QML only when its program is in /usr/bin (it compares its own dir with "/usr/bin" in compiled code), Paje.app (GNUstep under the bundled loader).
+* **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 10 tests in `tests/test_v1116.py` (587 total).
