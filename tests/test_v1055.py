@@ -225,7 +225,7 @@ class TestRealRuns(unittest.TestCase):
             self.assertTrue(any(p.endswith("/libc.so.6") for p in seen[0]), seen)
             time.sleep(0.2)
             self.assertEqual(appdir_pids(str(appdir.resolve()) + "/"), [])
-            self.assertTrue((Path(td) / "smoke-test-output.log").is_file())
+            self.assertTrue((Path(td) / "smoke-test-Demo.log").is_file())
 
     def test_early_quit_with_loader_error(self):
         with tempfile.TemporaryDirectory() as td:
@@ -242,7 +242,7 @@ class TestRealRuns(unittest.TestCase):
             appdir = _appdir(Path(td), 'echo "home=$HOME" ; touch "$HOME/.config/written"\nkill -SEGV $$')
             res = run_smoke_test(appdir, Path(td), seconds=5)
             self.assertEqual(res.exit_code, -11)
-            out = (Path(td) / "smoke-test-output.log").read_text()
+            out = (Path(td) / "smoke-test-Demo.log").read_text()
             home = out.split("home=", 1)[1].split()[0]
             self.assertNotEqual(home, os.environ.get("HOME"))
             self.assertFalse(Path(home).exists())

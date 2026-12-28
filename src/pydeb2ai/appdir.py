@@ -17,7 +17,7 @@ import struct
 import subprocess
 import tempfile
 import zlib
-from typing import AbstractSet, Dict, List, Optional, Sequence, Tuple
+from typing import AbstractSet, Dict, List, Optional, Sequence, Set, Tuple
 
 from .apprun import BUNDLED_LIB_DIRS, LOADER_BIN_DIR, bundled_lib_path, detect_private_lib_dirs, render_ld_shim, sh_find_loader
 from .apt import download_file, read_list_file
@@ -625,13 +625,16 @@ def configure_qt_conf(appdir: Path) -> None:
     )
     if not matches:
         return
-    rel = str(matches[0].relative_to(appdir))
+    qt_tree = matches[0]
     # qt.conf lives in usr/bin, so the prefix is relative to it: usr/lib/x86_64-linux-gnu/qt5 ->
-    # ../lib/x86_64-linux-gnu/qt5.
-    qtpath = re.sub(r"^usr/", "../", rel)
-    qt_conf = appdir / "usr/bin/qt.conf"
-    qt_conf.parent.mkdir(parents=True, exist_ok=True)
-    qt_conf.write_text(f"[Paths]\nPrefix = {qtpath}\n", encoding="utf-8")
+    # ../lib/x86_64-linux-gnu/qt5. v1.1.14 (Lomiri Audio Recorder): and next to every
+    # bundled loader, because under bundle_libc Qt5, too, sees the loader as its
+    # executable. With only usr/bin/qt.conf it used the host's QML dir and found no
+    # bundled QML module ("module \"QtSystemInfo\" is not installed").
+    for conf_dir in qt6_conf_dirs(appdir):
+        qtpath = os.path.relpath(qt_tree.resolve(), conf_dir.resolve())
+        conf_dir.mkdir(parents=True, exist_ok=True)
+        (conf_dir / "qt.conf").write_text(f"[Paths]\nPrefix = {qtpath}\n", encoding="utf-8")
 
 
 def qt6_env_defaults(appdir: Path) -> Dict[str, str]:
@@ -783,6 +786,10 @@ def run_recipe_script(script_lines: Sequence[str], cwd: Path, label: str = "scri
 
 
 _DESKTOP_GROUP_RE = re.compile(r"^\[([^\]]+)\]$")
+# Boolean keys of the Desktop Entry spec with a value in the wrong case ("True").
+_DESKTOP_BOOL_RE = re.compile(
+    r"^(NoDisplay|Hidden|DBusActivatable|Terminal|StartupNotify|PrefersNonDefaultGPU|SingleMainWindow)"
+    r"=[ \t]*(true|false)[ \t]*$", re.IGNORECASE)
 
 
 def fix_desktop_file(desktop_path: Path) -> None:
@@ -798,6 +805,7 @@ def fix_desktop_file(desktop_path: Path) -> None:
       5. Semicolon-delimited list keys (`Categories=`, `MimeType=`, etc.) missing
          their required trailing `;`, and a trailing `;` in `Implements=`, which
          desktop-file-validate rejects.
+      6. Boolean values in the wrong case (`StartupNotify=True`, v1.1.14).
     """
     raw = desktop_path.read_text(encoding="utf-8", errors="replace")
     lines = [line.rstrip("\r") for line in raw.splitlines()]
@@ -826,6 +834,10 @@ def fix_desktop_file(desktop_path: Path) -> None:
             if stripped_icon != line:
                 log.debug("Stripping icon extension from desktop entry: %s", line)
                 line = stripped_icon
+        # Boolean keys take only "true"/"false" (v1.1.14, spim: "StartupNotify=True").
+        bm = _DESKTOP_BOOL_RE.match(line)
+        if bm and bm.group(2) != bm.group(2).lower():
+            line = f"{bm.group(1)}={bm.group(2).lower()}"
         # desktop-file-validate rejects a trailing ';' in Implements= (an empty interface name)
         if line.startswith("Implements=") and line.endswith(";"):
             line = line.rstrip(";")
@@ -2276,6 +2288,174 @@ def link_openssl_dir(appdir: Path) -> List[str]:
     return made
 
 
+def _bundled_java_home(appdir: Path) -> Optional[Path]:
+    """The bundled Java runtime's home in usr/lib/jvm: `default-java` first, else the newest."""
+    jvm = appdir / "usr/lib/jvm"
+    if not jvm.is_dir():
+        return None
+    homes = [jvm / "default-java"] + sorted(
+        (p for p in jvm.iterdir() if p.name != "default-java"),
+        key=lambda p: [int(x) for x in re.findall(r"\d+", p.name)[:1]] or [0], reverse=True)
+    root = appdir.resolve()
+    for home in homes:
+        java = home / "bin/java"
+        try:
+            if java.is_file() and root in java.resolve().parents:
+                return home
+        except OSError:
+            continue
+    return None
+
+
+def _relativize_java_etc_links(appdir: Path, home: Path) -> List[str]:
+    """Point the runtime's links to its bundled /etc/java-* files inside the AppDir (v1.1.14).
+
+    Debian's JRE keeps its configuration in /etc/java-<N>-openjdk and links it from
+    `<home>/conf` (`conf/security/java.security -> /etc/java-25-openjdk/security/...`):
+    on a host without that JRE, Jaxe stopped with "Error loading java.security file".
+    Only links whose target the AppDir has are changed; others (the CA store in
+    /etc/ssl/certs/java) stay the host's.
+    """
+    root = appdir.resolve()
+    changed: List[str] = []
+    for link in sorted(home.resolve().rglob("*")):
+        if not link.is_symlink():
+            continue
+        try:
+            target = os.readlink(link)
+        except OSError:
+            continue
+        if not target.startswith("/etc/java"):
+            continue
+        inside = root / target.lstrip("/")
+        if not (inside.exists() or inside.is_symlink()):
+            continue
+        link.unlink()
+        link.symlink_to(os.path.relpath(inside, link.parent))
+        changed.append(link.relative_to(root).as_posix())
+    if changed:
+        log.info("Java: %d runtime config link(s) now point at the bundled /etc/java files", len(changed))
+    return changed
+
+
+def link_java_runtime(appdir: Path) -> List[str]:
+    """Make the bundled Java runtime's programs reachable as usr/bin/<name>; return the links (v1.1.14).
+
+    Debian makes /usr/bin/java with update-alternatives in the JRE's postinst, which
+    never runs for a bundle, so launchers that run `java` from PATH (Jaxe: "exec:
+    java: not found") found no Java on a host without one. Each program in the
+    bundled runtime's bin/ that usr/bin lacks gets a relative link; the runtime's own
+    wrapper finds its home through `readlink -f`.
+    """
+    home = _bundled_java_home(appdir)
+    if home is None:
+        return []
+    _relativize_java_etc_links(appdir, home)
+    usr_bin = appdir / "usr/bin"
+    usr_bin.mkdir(parents=True, exist_ok=True)
+    made: List[str] = []
+    for prog in sorted((home / "bin").iterdir()):
+        if prog.name.endswith(".bin") or not prog.is_file():
+            continue
+        link = usr_bin / prog.name
+        if link.exists() or link.is_symlink():
+            continue
+        link.symlink_to(os.path.relpath(prog, usr_bin))
+        made.append(f"usr/bin/{prog.name}")
+    if made:
+        log.info("Java: linked the bundled runtime's %s into usr/bin (%s)",
+                 ", ".join(Path(m).name for m in made), home.name)
+    return made
+
+
+# Debian's java-wrappers (find_java_runtime, run_java), which Java launchers source:
+# sourced shell fragments without a `#!` line that name /usr/lib/jvm and
+# /usr/lib/java-wrappers by absolute path.
+_JAVA_WRAPPERS_DIR = "usr/lib/java-wrappers"
+
+
+def relocate_java_wrappers(appdir: Path) -> List[str]:
+    """Point the bundled java-wrappers at the AppDir; return the files changed (v1.1.14).
+
+    BaseX's launcher (made relative by binpatch) sources java-wrappers.sh, which sources
+    `/usr/lib/java-wrappers/jvm-list.sh` and looks for runtimes in /usr/lib/jvm: on a
+    host without java-wrappers the launcher stopped ("cannot open
+    /usr/lib/java-wrappers/jvm-list.sh"). Their /usr paths become `${_pydeb2ai_usr}`,
+    like a binpatched shell script's; the sourced fragments read it from PYDEB2AI_USR,
+    or from the launcher's own usr/ (they run with the launcher's `$0`).
+    """
+    base = appdir / _JAVA_WRAPPERS_DIR
+    if not base.is_dir():
+        return []
+    root = appdir.resolve()
+    changed: List[str] = []
+    seen: Set[Path] = set()
+    for entry in sorted(base.iterdir()):
+        # Debian's files are links into usr/share/java-wrappers.
+        try:
+            path = entry.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if path in seen or not path.is_file() or root not in path.parents:
+            continue
+        seen.add(path)
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if b"/usr" not in data or b"\0" in data[:4096]:
+            continue
+        if is_shell_script(data):
+            new = binpatch_shell_script(data, path.relative_to(appdir).as_posix(), appdir)
+        else:
+            # A sourced fragment: patched as if it were a script in usr/bin, whose `$0` it shares.
+            fake = b"#!/bin/sh\n"
+            new = binpatch_shell_script(fake + data, "usr/bin/" + path.name, appdir)
+            new = new[len(fake):] if new != fake + data else data
+        if new != data:
+            path.write_bytes(new)
+            changed.append(path.relative_to(root).as_posix())
+    if changed:
+        write_stable_usr_marker(appdir)
+        log.info("java-wrappers: /usr paths now point inside the AppImage (%s)",
+                 ", ".join(Path(c).name for c in changed))
+    return changed
+
+
+def relocate_openmw_config(appdir: Path) -> List[str]:
+    """Give OpenMW its config next to its executable; return the files written (v1.1.14).
+
+    OpenMW and OpenMW-CS read a "global" config from /etc/openmw (openmw-data), a
+    path built in code that binpatch cannot reach: on a host without OpenMW, OpenMW-CS
+    stopped with "No default settings file found". They read a "local" config first,
+    from their executable's directory, so the files are copied to each directory the
+    program may run from (usr/bin and the bundled loaders' directories, see
+    `qt6_conf_dirs`), with openmw.cfg's /usr paths made relative to it (`?local?`).
+    """
+    src = appdir / "etc/openmw"
+    if not (src / "openmw.cfg").is_file():
+        return []
+    usr = (appdir / "usr").resolve()
+    written: List[str] = []
+    for exe_dir in qt6_conf_dirs(appdir):
+        exe_dir.mkdir(parents=True, exist_ok=True)
+        rel = os.path.relpath(usr, exe_dir.resolve())
+        for f in sorted(src.iterdir()):
+            dest = exe_dir / f.name
+            if not f.is_file() or dest.exists() or dest.is_symlink():
+                continue
+            if f.name == "openmw.cfg":
+                text = f.read_text(encoding="utf-8", errors="surrogateescape")
+                text = re.sub(r"^([A-Za-z-]+=\"?)/usr/", lambda m: f"{m.group(1)}?local?{rel}/", text, flags=re.M)
+                dest.write_text(text, encoding="utf-8", errors="surrogateescape")
+            else:
+                shutil.copy2(f, dest)
+            written.append(os.path.relpath(dest.resolve(), appdir.resolve()))
+    if written:
+        log.info("OpenMW: its /etc/openmw config is now read from next to the program (%d files)", len(written))
+    return written
+
+
 # Debian's matplotlib (python3-matplotlib) keeps its data in /usr/share/matplotlib/mpl-data
 # and is patched to fall back to that path when no mpl-data dir sits next to the module.
 _MPL_DATA_RETURN_RE = re.compile(r"^(?P<indent>[ \t]+)return '/usr/share/matplotlib/mpl-data'[ \t]*$", re.M)
@@ -2316,6 +2496,9 @@ _GJS_PACKAGE_PATH_RE = re.compile(
     r"""(?P<key>\b(?:prefix|libdir|datadir)\s*:\s*)(?P<q>["'])(?P<path>/usr(?:/[^"'\s]*)?)(?P=q)""")
 
 
+_GJS_ES_IMPORT_RE = re.compile(r"^import\s.*\bfrom\s+['\"]", re.M)
+
+
 def relocate_gjs_package_init(appdir: Path) -> List[str]:
     """Point gjs launchers' `imports.package.init` paths into the AppDir; return the files (v1.1.13).
 
@@ -2323,7 +2506,9 @@ def relocate_gjs_package_init(appdir: Path) -> List[str]:
     loads the app's GResource bundles from that prefix: on a host without the app the
     resources are missing ("Unable to load file ... resource:///org/gnome/Maps/src/main.js").
     The paths become `(GLib.getenv("APPDIR") || "") + "/usr..."`: AppRun exports
-    APPDIR, and without it the path is the old one.
+    APPDIR, and without it the path is the old one. A file without a `#!` line counts
+    when it is in usr/share/<app>/ (v1.1.14: GNOME Extensions' entry module, which
+    its shell launcher starts as `gjs -m <file>`).
     """
     changed: List[str] = []
     seen = set()
@@ -2338,12 +2523,20 @@ def relocate_gjs_package_init(appdir: Path) -> List[str]:
                 continue
             with open(real, "rb") as fh:
                 head = fh.readline()
-            if not head.startswith(b"#!") or b"gjs" not in head:
+            # v1.1.14 (Extensions): an entry module started as `gjs -m <file>` by a shell
+            # launcher has no `#!` line; under usr/share/<app>/ it counts too.
+            if head.startswith(b"#!"):
+                if b"gjs" not in head:
+                    continue
+            elif path.parent.parent != appdir / "usr/share":
                 continue
             text = real.read_text(encoding="utf-8", errors="surrogateescape")
         except OSError:
             continue
         if "imports.package.init" not in text:
+            continue
+        if not head.startswith(b"#!") and not _GJS_ES_IMPORT_RE.search(text):
+            # Without `#!`, only an ES module (`gjs -m`) is taken as a gjs program.
             continue
         new, n = _GJS_PACKAGE_PATH_RE.subn(
             lambda m: (f'{m.group("key")}(imports.gi.GLib.getenv("APPDIR") || "") + '

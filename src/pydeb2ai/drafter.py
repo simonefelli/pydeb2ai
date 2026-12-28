@@ -419,6 +419,9 @@ def python_literal_script_lines(module: str, paths: Sequence[str]) -> List[str]:
 
 # Helper scripts under usr/lib (Wine's usr/lib/wine/wineserver, v1.1.4): full paths only.
 _HARDCODED_USR_HELPER_SCRIPT_RE = re.compile(rb"/usr/(?:share|lib|libexec)/[A-Za-z0-9._+-]+")
+# v1.1.14 (xvier): a program that starts a sibling program of its own package by its full
+# path (`/usr/games/xvier_prog`) found nothing on a host without the package.
+_HARDCODED_USR_PROG_RE = re.compile(rb"/usr/(?:bin|sbin|games)/[A-Za-z0-9._+-]+(?![A-Za-z0-9._+/-])")
 
 
 @dataclass
@@ -860,6 +863,13 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             # A bare "/usr/share" the program joins its own name to (GSmartControl 2.0's
             # data dir, v1.1.3).
             hits = sorted(set(hits) | {"/usr/share"})
+        if pattern is _HARDCODED_USR_RE:
+            # A sibling program the package ships, named by its full path (v1.1.14).
+            own = "/" + cand.relative_to(root_dir).as_posix()
+            progs = {m.group().decode("ascii", "replace") for m in _HARDCODED_USR_PROG_RE.finditer(data)}
+            progs = {h for h in progs if h != own and (root_dir / h.lstrip("/")).is_file()}
+            if progs:
+                hits = sorted(set(hits) | progs)
         if (pattern is _HARDCODED_USR_RE and (root_dir / "usr/libexec").is_dir()
                 and _BARE_USR_LIBEXEC_RE.search(data)):
             # A bare "/usr/libexec" joined to the name of a helper the package ships (v1.1.4).
@@ -1302,6 +1312,11 @@ def draft_recipe_from_index(
         # backends available!" and spell checking is off. Dictionaries come from the host.
         if "libkf6sonnetcore6" in deps and _in_index("sonnet6-plugins"):
             packages.append("sonnet6-plugins")
+        # Deepin's DTK widgets draw with the `chameleon` style from dde-qt6integration, a
+        # Recommends of libdtk6widget6; without any bundled style Deepin Log Viewer
+        # crashed at start in QStyle::proxy() (v1.1.14).
+        if "libdtk6widget6" in deps and _in_index("dde-qt6integration"):
+            packages.append("dde-qt6integration")
         if has_qt6_webengine:
             # The process, resources and locales are found through qt.conf and the
             # build's defaults; Chromium's sandbox cannot work inside the AppImage mount.
@@ -1312,6 +1327,8 @@ def draft_recipe_from_index(
             packages.append("libqt5svg5")
         if "libkf5sonnetcore5" in deps and _in_index("sonnet-plugins"):
             packages.append("sonnet-plugins")
+        if "libdtkwidget5" in deps and _in_index("dde-qt5integration"):
+            packages.append("dde-qt5integration")
 
     if has_gtk4:
         if _in_index("libgtk-4-common"):
