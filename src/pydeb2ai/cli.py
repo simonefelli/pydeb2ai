@@ -78,6 +78,8 @@ from .appdir import (
     install_wrap_bins_shims,
     link_kf_kioexec,
     link_openssl_dir,
+    relocate_matplotlib_data,
+    relocate_r_home,
     auto_wrap_named_helpers,
     auto_wrap_path_bins,
     install_loader_in_bin,
@@ -141,6 +143,7 @@ from .report import (
     log_compiled_usr_paths,
     compiled_usr_paths,
     auto_relocation_files,
+    plugin_loader_lib_files,
     env_covered_paths,
     log_outside_links,
     log_unwrapped_helpers,
@@ -743,11 +746,18 @@ def run_build(args: argparse.Namespace) -> int:
 
         # Absolute links to files the AppDir has (wesnoth-data's fonts) point inside it (v1.1.3).
         relativize_bundled_links(appdir)
+        # Language runtimes with /usr paths of their own (v1.1.12): Debian's matplotlib
+        # data dir (Pitivi, Graphs) and R's home and /etc/R files (RKWard).
+        relocate_matplotlib_data(appdir)
+        relocate_r_home(appdir)
         # AppRun already cd's into usr/: relocate, too, the bundled files that name a
         # bundled /usr dir this host lacks (Stellarium's libindiclient, v1.1.3).
         if chdir_usr and not recipe.binpatch and recipe.auto_binpatch_files:
             auto_files = auto_relocation_files(
                 appdir, compiled_usr_paths(appdir, env_covered_paths(apprun_env)))
+            # Plugin loaders found from the bare libdir (libpeas, v1.1.12).
+            for lib_file, lib_dirs in plugin_loader_lib_files(appdir).items():
+                auto_files.setdefault(lib_file, lib_dirs)
             if auto_files:
                 log.info("binpatch_files (automatic): %s name bundled dirs this host lacks (%s); "
                          "auto_binpatch_files: false turns this off",
