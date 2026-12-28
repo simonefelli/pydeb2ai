@@ -80,6 +80,11 @@ from .appdir import (
     link_openssl_dir,
     relocate_gjs_package_init,
     relocate_java_wrappers,
+    fill_common_license_links,
+    relocate_python_usr_literals,
+    patch_ctypes_find_library,
+    relativize_jar_class_paths,
+    install_jar_launchers,
     link_java_runtime,
     relocate_openmw_config,
     relocate_matplotlib_data,
@@ -718,6 +723,12 @@ def run_build(args: argparse.Namespace) -> int:
             if gst_defaults:
                 log.info("Bundled GStreamer detected: AppRun sets %s", ", ".join(sorted(gst_defaults)))
                 apprun_env = {**gst_defaults, **apprun_env}
+        if bundle_libc and not any(p.is_file() for p in appdir.glob("**/ld-linux*.so.[0-9]")):
+            # v1.1.15 (GearHead): a statically linked program needs no libc, so none was
+            # bundled, and the loader-based AppRun stopped with "Bundled ld-linux not found".
+            log.info("bundle_libc: no ld-linux was bundled (the programs are static or need no "
+                     "libc), so AppRun starts them directly")
+            bundle_libc = False
         write_apprun(
             appdir=appdir,
             bundle_libc=bundle_libc,
@@ -750,14 +761,23 @@ def run_build(args: argparse.Namespace) -> int:
 
         # Absolute links to files the AppDir has (wesnoth-data's fonts) point inside it (v1.1.3).
         relativize_bundled_links(appdir)
+        # Links to license texts of base-files, which is never bundled (PyChess, v1.1.15).
+        fill_common_license_links(appdir)
         # Language runtimes with /usr paths of their own (v1.1.12): Debian's matplotlib
         # data dir (Pitivi, Graphs), R's home and /etc/R files (RKWard), and gjs
         # launchers' imports.package.init prefix (GNOME Maps, v1.1.13).
         relocate_matplotlib_data(appdir)
+        # Quoted /usr data paths in every bundled Python module (Gaupol, pyfiglet, v1.1.15).
+        relocate_python_usr_literals(appdir)
+        # ctypes.util.find_library finds the bundled C libraries (Cine, Iotas, v1.1.15).
+        patch_ctypes_find_library(appdir)
         relocate_r_home(appdir)
         relocate_gjs_package_init(appdir)
         # Java: java-wrappers' /usr paths (BaseX, v1.1.14).
         relocate_java_wrappers(appdir)
+        # Debian jars' absolute Class-Path (JabRef) and executable-jar links (TerrainTool, v1.1.15).
+        relativize_jar_class_paths(appdir)
+        install_jar_launchers(appdir)
         # AppRun already cd's into usr/: relocate, too, the bundled files that name a
         # bundled /usr dir this host lacks (Stellarium's libindiclient, v1.1.3).
         if chdir_usr and not recipe.binpatch and recipe.auto_binpatch_files:

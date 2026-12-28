@@ -3,6 +3,21 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.15 (2026-12-28)
+
+Lessons from 90 fresh apps (30 hard Ubuntu resolute, 30 hard Debian forky, 30 random) built from plain drafts on Debian trixie.
+
+### Fixed
+* Java apps: java-wrappers pick the bundled Java runtime (JabRef, PLM), jar `Class-Path` entries that name `/usr/share/java` point inside the AppImage, and an executable `.jar` linked from `usr/bin` gets a launcher that runs it with `java -jar` (TerrainTool).
+* Python apps find their data when a bundled module other than the app's own names a `/usr/share` or `/usr/lib` path (Gaupol, ASCII Draw, Mugshot), and a Python launcher that checks for `/usr/bin` no longer gets binpatched (Flowblade).
+* Python `ctypes.util.find_library` finds the bundled libraries (Cine, Iotas).
+* Python apps that use GStreamer only through GObject introspection get its playback plugins (Cozy, GNOME Music).
+* Desktop files: only one main `.desktop` file is placed in the AppDir root (Calibre), an empty `Icon=` is dropped and unregistered `OnlyShowIn`/`NotShowIn` values are removed (Lomiri Gallery, Vimb).
+* `prune_docs` keeps documentation files other files link to (Veusz examples), and dangling links to `/usr/share/common-licenses` get the host's file (PyChess).
+* Tcl/Tk apps find their bundled Tcl packages through `TCLLIBPATH` (WaveSurfer).
+* A statically linked program no longer gets `bundle_libc` (GearHead).
+* Qt5 apps get the Qt SVG plugin, and QtWebEngine finds its bundled resources (OpenShot).
+
 ## 1.1.14 (2026-12-28)
 
 Lessons from 30 random Ubuntu resolute and Debian forky apps built from plain drafts on Debian trixie.

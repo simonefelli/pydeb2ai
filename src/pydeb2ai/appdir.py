@@ -480,8 +480,14 @@ def copy_desktop_files(appdir: Path, lowerapp: str,
         matches = [p for p in sorted(apps_dir.rglob("*.desktop"))
                    if p.is_file() and p.name.lower().startswith(prefix)]
     own = [p for p in matches if p.name in preferred]
-    for p in own or matches:
-        shutil.copy2(p, appdir / p.name)
+    # v1.1.15: only the best one. Calibre ships no calibre.desktop, so its four
+    # calibre-*.desktop files all landed in the AppDir root; pydeb2ai fixed the first by
+    # name (calibre-ebook-edit) while appimagetool took another (the e-book viewer, whose
+    # icon is missing) and failed. An AppDir has one root .desktop file.
+    candidates = own or matches
+    if candidates:
+        best = min(candidates, key=lambda p: _desktop_rank(p, lowerapp, appdir, preferred))
+        shutil.copy2(best, appdir / best.name)
 
 
 def _accidental_suffix_match(path: Path, suffix: str, appdir: Path) -> bool:
@@ -631,10 +637,21 @@ def configure_qt_conf(appdir: Path) -> None:
     # bundled loader, because under bundle_libc Qt5, too, sees the loader as its
     # executable. With only usr/bin/qt.conf it used the host's QML dir and found no
     # bundled QML module ("module \"QtSystemInfo\" is not installed").
+    # v1.1.15 (OpenShot): Debian's Qt5 keeps its data dir in usr/share/qt5, outside the
+    # prefix, and QtWebEngine 5 reads its resources (qtwebengine_resources.pak) from
+    # <Data>/resources. Without a `Data` key it looked under the loader's directory and the
+    # web view crashed with "Failed to load .../qtwebengine_resources.pak". Translations
+    # point into the bundle only when it has Qt's own catalogues, as for Qt6.
+    share_qt = appdir / "usr/share" / qt_tree.name
+    extra = ""
+    if (share_qt / "resources").is_dir():
+        extra += f"Data = {os.path.relpath(share_qt.resolve(), qt_tree.resolve())}\n"
+    if any((share_qt / "translations").glob("qtbase_*.qm")):
+        extra += f"Translations = {os.path.relpath((share_qt / 'translations').resolve(), qt_tree.resolve())}\n"
     for conf_dir in qt6_conf_dirs(appdir):
         qtpath = os.path.relpath(qt_tree.resolve(), conf_dir.resolve())
         conf_dir.mkdir(parents=True, exist_ok=True)
-        (conf_dir / "qt.conf").write_text(f"[Paths]\nPrefix = {qtpath}\n", encoding="utf-8")
+        (conf_dir / "qt.conf").write_text(f"[Paths]\nPrefix = {qtpath}\n{extra}", encoding="utf-8")
 
 
 def qt6_env_defaults(appdir: Path) -> Dict[str, str]:
@@ -792,6 +809,14 @@ _DESKTOP_BOOL_RE = re.compile(
     r"=[ \t]*(true|false)[ \t]*$", re.IGNORECASE)
 
 
+# Desktop names registered in the freedesktop menu spec (OnlyShowIn=/NotShowIn=).
+_REGISTERED_DESKTOPS = frozenset({
+    "GNOME", "GNOME-Classic", "GNOME-Flashback", "KDE", "LXDE", "LXQt", "MATE", "Razor", "ROX",
+    "TDE", "Unity", "XFCE", "EDE", "Cinnamon", "Pantheon", "Budgie", "Enlightenment", "DDE",
+    "Endless", "Old",
+})
+
+
 def fix_desktop_file(desktop_path: Path) -> None:
     """Normalize a .desktop file so it passes FreeDesktop `desktop-file-validate`.
 
@@ -806,6 +831,9 @@ def fix_desktop_file(desktop_path: Path) -> None:
          their required trailing `;`, and a trailing `;` in `Implements=`, which
          desktop-file-validate rejects.
       6. Boolean values in the wrong case (`StartupNotify=True`, v1.1.14).
+      7. `OnlyShowIn=`/`NotShowIn=` values that are not registered desktop names and
+         lack the `X-` prefix (v1.1.15, lomiri-gallery-app: `OnlyShowIn=Lomiri;`), and an
+         empty `Icon=` (v1.1.15, vimb), which `fix_desktop_icon_entry` then fills in.
     """
     raw = desktop_path.read_text(encoding="utf-8", errors="replace")
     lines = [line.rstrip("\r") for line in raw.splitlines()]
@@ -838,6 +866,19 @@ def fix_desktop_file(desktop_path: Path) -> None:
         bm = _DESKTOP_BOOL_RE.match(line)
         if bm and bm.group(2) != bm.group(2).lower():
             line = f"{bm.group(1)}={bm.group(2).lower()}"
+        # Unregistered desktop names (v1.1.15): dropped; the key goes when none is left.
+        sm = re.match(r"^(OnlyShowIn|NotShowIn)=(.*)$", line)
+        if sm:
+            names = [n for n in sm.group(2).split(";") if n.strip()]
+            kept = [n for n in names if n in _REGISTERED_DESKTOPS or n.startswith("X-")]
+            if kept != names:
+                log.info("Desktop file %s: dropped unregistered %s value(s) %s",
+                         desktop_path.name, sm.group(1), ", ".join(n for n in names if n not in kept))
+                if not kept:
+                    continue
+                line = f"{sm.group(1)}={';'.join(kept)};"
+        if line.strip() == "Icon=":
+            continue
         # desktop-file-validate rejects a trailing ';' in Implements= (an empty interface name)
         if line.startswith("Implements=") and line.endswith(";"):
             line = line.rstrip(";")
@@ -2374,6 +2415,34 @@ def link_java_runtime(appdir: Path) -> List[str]:
 _JAVA_WRAPPERS_DIR = "usr/lib/java-wrappers"
 
 
+_JVM_ALT_RE = re.compile(rb"^__jvm_alt=.*$", re.MULTILINE)
+
+
+def _prefer_bundled_jvm(appdir: Path, data: bytes) -> bytes:
+    """Make jvm-list.sh's `__jvm_alt` the bundled runtime (v1.1.15).
+
+    java-wrappers takes the runtime the host's alternatives system names
+    (`readlink /etc/alternatives/java`) when the launcher's list holds it, tested with
+    `fgrep "$__jvm_alt"`. On a host without Java that is empty, `fgrep ""` matches
+    every list, and find_java_runtime set an empty JAVA_HOME: JabRef and PLM stopped
+    with "No java runtime was found". With the bundled runtime's directory name the
+    test picks it whenever the launcher accepts its version.
+    """
+    home = _bundled_java_home(appdir)
+    if home is None:
+        return data
+    try:
+        name = home.resolve().name
+    except OSError:
+        return data
+    m = _JVM_ALT_RE.search(data)
+    if not m or b"pydeb2ai" in m.group():
+        return data
+    line = (b'__jvm_alt="${_pydeb2ai_usr}/lib/jvm/' + name.encode() +
+            b'"  # pydeb2ai: the bundled runtime, not the host\'s alternative')
+    return data[:m.start()] + line + data[m.end():]
+
+
 def relocate_java_wrappers(appdir: Path) -> List[str]:
     """Point the bundled java-wrappers at the AppDir; return the files changed (v1.1.14).
 
@@ -2405,6 +2474,8 @@ def relocate_java_wrappers(appdir: Path) -> List[str]:
             continue
         if b"/usr" not in data or b"\0" in data[:4096]:
             continue
+        if b"# pydeb2ai: this AppImage's usr/" in data:
+            continue  # already relocated (v1.1.15: a second run patched the marker line)
         if is_shell_script(data):
             new = binpatch_shell_script(data, path.relative_to(appdir).as_posix(), appdir)
         else:
@@ -2412,6 +2483,8 @@ def relocate_java_wrappers(appdir: Path) -> List[str]:
             fake = b"#!/bin/sh\n"
             new = binpatch_shell_script(fake + data, "usr/bin/" + path.name, appdir)
             new = new[len(fake):] if new != fake + data else data
+        if path.name == "jvm-list.sh":
+            new = _prefer_bundled_jvm(appdir, new)
         if new != data:
             path.write_bytes(new)
             changed.append(path.relative_to(root).as_posix())
@@ -2420,6 +2493,123 @@ def relocate_java_wrappers(appdir: Path) -> List[str]:
         log.info("java-wrappers: /usr paths now point inside the AppImage (%s)",
                  ", ".join(Path(c).name for c in changed))
     return changed
+
+
+def _manifest_fold(line: str) -> str:
+    """Fold one manifest line into 72-byte lines with a leading space (JAR spec)."""
+    raw = line.encode("utf-8")
+    parts = [raw[:72]]
+    raw = raw[72:]
+    while raw:
+        parts.append(b" " + raw[:71])
+        raw = raw[71:]
+    return "\r\n".join(p.decode("utf-8", "replace") for p in parts)
+
+
+def relativize_jar_class_paths(appdir: Path) -> List[str]:
+    """Make the `Class-Path:` of bundled jars relative; return the jars changed (v1.1.15).
+
+    Debian's jars name the jars they need by absolute path (jaxb-runtime.jar:
+    `Class-Path: /usr/share/java/jaxb-core.jar ...`). Java resolves them on the host,
+    so on a host without those packages JabRef stopped with "NoClassDefFoundError:
+    javax/xml/bind/JAXBException" and PLM with a missing class. Each /usr entry
+    becomes a path relative to the jar's own directory (`jaxb-core.jar`), which Java
+    resolves next to the jar inside the AppImage. Only the manifest changes; the other
+    entries are copied as they are.
+    """
+    import zipfile
+    root = appdir.resolve()
+    changed: List[str] = []
+    for base in ("usr/share/java", "usr/share", "usr/lib"):
+        d = appdir / base
+        if not d.is_dir():
+            continue
+        for jar in sorted(d.rglob("*.jar")):
+            if jar.is_symlink() or not jar.is_file():
+                continue
+            rel = jar.relative_to(appdir).as_posix()
+            if rel in changed:
+                continue
+            try:
+                with zipfile.ZipFile(jar) as zf:
+                    try:
+                        text = zf.read("META-INF/MANIFEST.MF").decode("utf-8")
+                    except KeyError:
+                        continue
+                    lines = re.sub(r"\r?\n ", "", text).splitlines()
+                    out: List[str] = []
+                    hit = False
+                    for line in lines:
+                        if line.startswith("Class-Path:") and "/usr/" in line:
+                            entries = line[len("Class-Path:"):].split()
+                            new_entries = [
+                                os.path.relpath(e.lstrip("/"), jar.parent.relative_to(appdir).as_posix())
+                                if e.startswith("/usr/") else e for e in entries]
+                            line = "Class-Path: " + " ".join(new_entries)
+                            hit = True
+                        out.append(line)
+                    if not hit:
+                        continue
+                    manifest = "\r\n".join(_manifest_fold(l) if l else l for l in out)
+                    if not manifest.endswith("\r\n"):
+                        manifest += "\r\n"
+                    tmp = jar.with_name(jar.name + ".pydeb2ai-tmp")
+                    with zipfile.ZipFile(tmp, "w") as new_zf:
+                        for info in zf.infolist():
+                            data = zf.read(info.filename)
+                            if info.filename == "META-INF/MANIFEST.MF":
+                                data = manifest.encode("utf-8")
+                            new_zf.writestr(info, data)
+            except (OSError, zipfile.BadZipFile, UnicodeDecodeError, ValueError):
+                continue
+            mode = jar.stat().st_mode
+            os.replace(tmp, jar)
+            os.chmod(jar, stat.S_IMODE(mode))
+            changed.append(rel)
+    if changed:
+        log.info("Java: %d bundled jar(s) name their Class-Path jars relatively now (were /usr paths)",
+                 len(changed))
+    return changed
+
+
+_JAR_LAUNCHER = """#!/bin/sh
+# Generated by pydeb2ai: Debian starts this executable jar through binfmt (jarwrapper),
+# which a host without Java lacks.
+exec java -jar "$(dirname "$(readlink -f "$0")")/{rel}" "$@"
+"""
+
+
+def install_jar_launchers(appdir: Path) -> List[str]:
+    """Replace program links to executable jars with `java -jar` launchers (v1.1.15).
+
+    TerrainTool's usr/bin/terraintool links to ../share/terraintool/terraintool.jar;
+    Debian runs such jars through binfmt_misc (jarwrapper), and the AppImage stopped
+    with "invalid ELF header". The link becomes a script that runs the jar with the
+    `java` on PATH (the bundled runtime's link, `link_java_runtime`).
+    """
+    made: List[str] = []
+    root = appdir.resolve()
+    for sub in ("usr/bin", "usr/games"):
+        d = appdir / sub
+        if not d.is_dir():
+            continue
+        for prog in sorted(d.iterdir()):
+            if not prog.is_symlink():
+                continue
+            try:
+                target = prog.resolve(strict=True)
+            except (OSError, RuntimeError):
+                continue
+            if target.suffix != ".jar" or root not in target.parents:
+                continue
+            rel = os.path.relpath(target, prog.parent.resolve())
+            prog.unlink()
+            prog.write_text(_JAR_LAUNCHER.format(rel=rel), encoding="utf-8")
+            prog.chmod(0o755)
+            made.append(prog.relative_to(appdir).as_posix())
+    if made:
+        log.info("Java: %s start their executable jar with java -jar", ", ".join(made))
+    return made
 
 
 def relocate_openmw_config(appdir: Path) -> List[str]:
@@ -2487,6 +2677,180 @@ def relocate_matplotlib_data(appdir: Path) -> List[str]:
             changed.append(init.relative_to(appdir).as_posix())
     if changed:
         log.info("matplotlib: its data dir is now found inside the AppImage (%s)", ", ".join(changed))
+    return changed
+
+
+# A quoted /usr/share/<x> or /usr/lib/<x> path in Python code, a trailing slash allowed
+# (Mugshot's '/usr/share/mugshot/', pyfiglet's '/usr/share/figlet/').
+_PY_USR_DATA_LITERAL_RE = re.compile(
+    r"""(?P<q>["'])(?P<path>/usr/(?:share|lib)/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*/?)(?P=q)""")
+# A Python launcher's own-dir test (Flowblade: `realpath(launch_dir) == "/usr/bin"`).
+_PY_USR_BIN_LITERAL_RE = re.compile(r"""(?P<q>["'])(?P<path>/usr/(?:bin|games))(?P=q)""")
+# Shared dirs whose /usr path stays the host's: the desktop's data, not the app's.
+_PY_HOST_SHARED_DIRS = frozenset({
+    "share/locale", "share/icons", "share/applications", "share/pixmaps", "share/X11",
+    "share/fonts", "share/mime", "share/doc", "share/man", "share/info", "share/glib-2.0",
+    "share/dbus-1", "share/themes", "share/sounds", "share/zoneinfo", "share/gir-1.0",
+    "share/metainfo", "share/appdata", "share/help", "share/gtk-doc", "share/common-licenses",
+    "share/xml", "share/sgml", "share/misc", "share/ca-certificates", "share/polkit-1",
+    "share/thumbnailers", "share/python3", "share/perl5", "share/hunspell", "share/myspell",
+    "share/dict", "share/mime-info", "share/backgrounds", "share/wallpapers",
+    "lib/locale", "lib/python3", "lib/girepository-1.0", "lib/os-release", "lib/systemd", "lib/udev",
+})
+
+
+def _python_files_to_relocate(appdir: Path) -> List[Path]:
+    """Bundled Python modules and launcher scripts that relocate_python_usr_literals reads."""
+    dirs = sorted(appdir.glob("usr/lib/python3*/dist-packages")) + sorted(
+        appdir.glob("usr/lib/python3/dist-packages"))
+    dirs += sorted(d for d in appdir.glob("usr/share/*") if d.name not in ("doc", "man", "locale", "icons"))
+    dirs += sorted(d for d in appdir.glob("usr/lib/*")
+                   if not d.name.startswith("python") and d.name != "jvm")
+    files: List[Path] = []
+    seen: Set[Path] = set()
+    for d in dirs:
+        if not d.is_dir() or d.is_symlink():
+            continue
+        for py in sorted(d.rglob("*.py")):
+            if py.is_file() and not py.is_symlink() and "__pycache__" not in py.parts and py not in seen:
+                seen.add(py)
+                files.append(py)
+    for sub in ("usr/bin", "usr/games"):
+        d = appdir / sub
+        if not d.is_dir():
+            continue
+        for prog in sorted(d.iterdir()):
+            if prog.is_symlink() or not prog.is_file() or prog in seen:
+                continue
+            try:
+                with prog.open("rb") as fh:
+                    head = fh.readline(200)
+            except OSError:
+                continue
+            if head.startswith(b"#!") and b"python" in head:
+                seen.add(prog)
+                files.append(prog)
+    return files
+
+
+def relocate_python_usr_literals(appdir: Path) -> List[str]:
+    """Point quoted /usr data paths in bundled Python code into the AppDir; return the files (v1.1.15).
+
+    v1.1.8 does this in the draft for the app's own modules only. Data paths sit in
+    other bundled modules too: Gaupol's `DATA_DIR = '/usr/share/gaupol'` is in
+    python3-aeidon, pyfiglet's `'/usr/share/figlet/'` (ASCII Draw: "FontNotFound:
+    standard") in a dependency, MyPaint's brush dir in mypaint-data; Mugshot's
+    `'/usr/share/mugshot/'` ends in a slash, which the draft's pattern missed. Each
+    literal whose path the AppDir has (and which is not one of the desktop's shared
+    dirs, `_PY_HOST_SHARED_DIRS`) becomes a path built from the file's own location.
+
+    A Python launcher in usr/bin or usr/games also gets its exact `"/usr/bin"`: Flowblade
+    tests `realpath(launch_dir) == "/usr/bin"` to find its modules. A file that no longer
+    compiles after the change is left as it was.
+    """
+    changed: List[str] = []
+    for py in _python_files_to_relocate(appdir):
+        try:
+            text = py.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "/usr/" not in text:
+            continue
+        rel_dir = py.parent.relative_to(appdir)
+        usr_up = "/".join([".."] * (len(rel_dir.parts) - 1)) or "."
+
+        def literal(m: "re.Match[str]") -> str:
+            """The replacement for one quoted /usr path (itself when it stays the host's)."""
+            path = m.group("path")
+            inner = path[len("/usr/"):].rstrip("/")
+            top = "/".join(inner.split("/")[:2])
+            if top in _PY_HOST_SHARED_DIRS or inner.startswith(("share/zoneinfo", "lib/python")):
+                return m.group()
+            target = appdir / "usr" / inner
+            if not (target.exists() or target.is_symlink()):
+                return m.group()
+            rel = f"{usr_up}/{path[len('/usr/'):]}"
+            return ('__import__("os").path.join(__import__("os").path.dirname('
+                    '__import__("os").path.abspath(__file__)), ' + repr(rel) + ')')
+
+        new = _PY_USR_DATA_LITERAL_RE.sub(literal, text)
+        if rel_dir.as_posix() in ("usr/bin", "usr/games"):
+            new = _PY_USR_BIN_LITERAL_RE.sub(
+                lambda m: ('__import__("os").path.normpath(__import__("os").path.join('
+                           '__import__("os").path.dirname(__import__("os").path.realpath(__file__)), '
+                           + repr("../" + m.group("path")[len("/usr/"):]) + '))')
+                if m.group("path") == "/" + rel_dir.as_posix() else m.group(), new)
+        if new == text:
+            continue
+        try:
+            compile(new, str(py), "exec")
+        except (SyntaxError, ValueError):
+            log.debug("Python /usr paths: %s would not compile after the change; left as it is",
+                      py.relative_to(appdir).as_posix())
+            continue
+        mode = py.stat().st_mode
+        py.write_text(new, encoding="utf-8")
+        os.chmod(py, stat.S_IMODE(mode))
+        changed.append(py.relative_to(appdir).as_posix())
+    if changed:
+        log.info("Python: quoted /usr data paths now point inside the AppImage (%d file(s): %s)",
+                 len(changed), ", ".join(Path(c).name for c in changed[:8]) + (" ..." if len(changed) > 8 else ""))
+    return changed
+
+
+_CTYPES_MARKER = "# pydeb2ai: find_library looks in the AppImage first"
+_CTYPES_WRAPPER = """
+
+""" + _CTYPES_MARKER + """ (v1.1.15)
+def _pydeb2ai_find_library(_host_find_library):
+    import glob as _glob
+    import os as _os
+    import re as _re
+    _usr = _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.dirname(
+        _os.path.realpath(__file__)))))
+    _dirs = sorted(_glob.glob(_os.path.join(_usr, "lib", "*-linux-gnu*"))) + [
+        _os.path.join(_usr, "lib")] + sorted(_glob.glob(_os.path.join(_usr, "..", "lib", "*-linux-gnu*")))
+
+    def find_library(name):
+        for _d in _dirs:
+            _hits = [_h for _h in _glob.glob(_os.path.join(_d, "lib%s.so*" % name))
+                     if _re.match(r"lib%s\\.so(\\.[0-9]+)*$" % _re.escape(name), _os.path.basename(_h))]
+            # The soname (libmpv.so.2) before the dev link (libmpv.so) and full versions.
+            _hits.sort(key=lambda _h: (_os.path.basename(_h).count(".") != 2, len(_h), _h))
+            if _hits:
+                return _hits[0]
+        return _host_find_library(name)
+    return find_library
+
+
+find_library = _pydeb2ai_find_library(find_library)
+"""
+
+
+def patch_ctypes_find_library(appdir: Path) -> List[str]:
+    """Make the bundled Python's `ctypes.util.find_library` look in the AppDir first (v1.1.15).
+
+    Python modules that load a C library through ctypes ask `find_library()`, which
+    reads the host's ldconfig cache (or runs gcc/ld): a library only the AppImage has
+    is never found. Cine stopped with "Cannot find libmpv" (python-mpv) and Iotas with
+    "The 'enchant' C library was not found" (pyenchant). The wrapper returns the
+    bundled `lib<name>.so.<N>` by its full path, and asks the host otherwise.
+    """
+    changed: List[str] = []
+    for util in sorted(appdir.glob("usr/lib/python3*/ctypes/util.py")):
+        if util.is_symlink() or not util.is_file():
+            continue
+        try:
+            text = util.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if _CTYPES_MARKER in text or "def find_library" not in text:
+            continue
+        util.write_text(text + _CTYPES_WRAPPER, encoding="utf-8")
+        changed.append(util.relative_to(appdir).as_posix())
+    if changed:
+        log.info("Python: ctypes.util.find_library looks in the AppImage's library dirs first (%s)",
+                 ", ".join(changed))
     return changed
 
 
@@ -2888,8 +3252,86 @@ def drop_python_sitecustomize_links(appdir: Path) -> List[str]:
     return removed
 
 
+def _keep_linked_doc_files(appdir: Path) -> List[str]:
+    """Replace links from outside PRUNE_DOC_DIRS into them by the files they name (v1.1.15).
+
+    Some packages keep data the app reads in usr/share/doc and link to it: Veusz's
+    `usr/share/veusz/examples -> ../doc/veusz/examples` (its Examples menu stopped the
+    start with "No such file or directory"), PyChess's `usr/share/pychess/LICENSE`
+    (its main window stayed empty). Those files are copied to the link's place before
+    the doc dirs go.
+    """
+    root = appdir.resolve()
+    doc_roots = [(root / rel) for rel in PRUNE_DOC_DIRS]
+    kept: List[str] = []
+    for dirpath, dirnames, filenames in os.walk(appdir):
+        here = Path(dirpath)
+        rel_here = here.relative_to(appdir).as_posix()
+        if any(rel_here == r or rel_here.startswith(r + "/") for r in PRUNE_DOC_DIRS):
+            dirnames[:] = []
+            continue
+        for name in list(dirnames) + filenames:
+            link = here / name
+            if not link.is_symlink():
+                continue
+            try:
+                target = link.resolve(strict=True)
+            except (OSError, RuntimeError):
+                continue
+            if not any(d == target or d in target.parents for d in doc_roots):
+                continue
+            link.unlink()
+            if target.is_dir():
+                shutil.copytree(target, link, symlinks=True)
+            else:
+                shutil.copy2(target, link)
+            kept.append(link.relative_to(appdir).as_posix())
+    if kept:
+        log.info("prune_docs: kept %s, which bundled links name (copied out of the doc dirs)",
+                 ", ".join(kept))
+    return kept
+
+
+def fill_common_license_links(appdir: Path, host_root: Path = Path("/")) -> List[str]:
+    """Give dangling links into usr/share/common-licenses the build host's text (v1.1.15).
+
+    PyChess reads `usr/share/pychess/LICENSE -> ../common-licenses/GPL-3` for its About
+    and log windows; base-files, which ships those texts, is never bundled, so the link
+    dangled and PyChess's main window stayed empty ("No such file or directory"). The
+    license file is copied from the building host (every Debian/Ubuntu has it).
+    """
+    filled: List[str] = []
+    lic_dir = appdir / "usr/share/common-licenses"
+    for dirpath, dirnames, filenames in os.walk(appdir / "usr"):
+        for name in filenames + dirnames:
+            link = Path(dirpath) / name
+            if not link.is_symlink() or link.exists():
+                continue
+            try:
+                target = os.readlink(link)
+            except OSError:
+                continue
+            dest = Path(os.path.normpath(link.parent / target)) if not target.startswith("/") \
+                else appdir / target.lstrip("/")
+            try:
+                rel = dest.relative_to(lic_dir)
+            except ValueError:
+                continue
+            src = host_root / "usr/share/common-licenses" / rel
+            if not src.is_file():
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+            filled.append(link.relative_to(appdir).as_posix())
+    if filled:
+        log.info("Copied the host's license text for %s (links into usr/share/common-licenses)",
+                 ", ".join(filled))
+    return filled
+
+
 def prune_doc_dirs(appdir: Path) -> List[str]:
     """Delete `PRUNE_DOC_DIRS` from the AppDir and return the ones that existed."""
+    _keep_linked_doc_files(appdir)
     removed: List[str] = []
     for rel in PRUNE_DOC_DIRS:
         target = appdir / rel

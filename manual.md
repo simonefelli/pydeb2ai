@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.1.14`  
+**Version:** `1.1.15`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -43,7 +43,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.1.14.zip -d pydeb2ai
+unzip pydeb2ai-v1.1.15.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -121,7 +121,7 @@ The exit code is 1 when any build failed. With several recipes `-o` must be a di
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.1.14` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.1.15` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -326,6 +326,11 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
 * Since v1.1.13 an `Exec=gapplication launch <app-id> ...` line is rewritten to the program the bundled `usr/share/dbus-1/services/<app-id>.service` names (its `usr/bin` name when one links to it), keeping the `.desktop` arguments, and `DBusActivatable=true` is dropped: `gapplication launch` asks the session bus to start the app, which only works when the package is installed. gjs launchers' `imports.package.init({prefix: "/usr", libdir: ...})` paths become `(GLib.getenv("APPDIR") || "") + "/usr..."`, so gjs loads the app's GResource files from the AppImage. GNOME Maps quit with "The name org.gnome.Maps was not provided by any .service files" and then "Unable to load file ... resource:///org/gnome/Maps/src/main.js". `--draft` no longer guesses `startup_wm_class: gapplication`.
 * Since v1.1.13 AppRun sets `LIBGWEATHER_LOCATIONS_PATH` to the bundled `usr/lib/<triplet>/gweather-locations/Locations.bin` (unless the recipe sets it). libgweather has that path compiled in as `/usr/...`, and GNOME Maps aborted with "Failed to open database .../Locations.bin" on a host without `gweather-locations` as soon as it looked up a place.
 * Since v1.1.13 `--draft` writes a note when the app's dependency tree has a package whose part runs as its own D-Bus daemon (evolution-data-server, ksystemstats, gnome-keyring, geoclue-2.0, gnome-online-accounts, localsearch): D-Bus starts only the host's copy, so a host without the package loses that part. GNOME Contacts on a host without Evolution Data Server closed its setup window.
+* Since v1.1.15 Java apps work without a host Java: java-wrappers pick the bundled runtime, `/usr` entries in bundled jars' `Class-Path:` become relative, and a `usr/bin` link to an executable `.jar` becomes a `java -jar` launcher.
+* Since v1.1.15 the build rewrites quoted `/usr/share/...` and `/usr/lib/...` paths in all bundled Python modules (not only the app's own) when the AppDir has that path, relative to the module's own location, and a bundled Python's `ctypes.util.find_library` looks in the AppImage first.
+* Since v1.1.15 AppRun sets `TCLLIBPATH` to the bundled Tcl package dirs, a statically linked program is started without the bundled loader, and the Qt5 `qt.conf` names the bundled data dir when QtWebEngine's resources are bundled.
+* Since v1.1.15 only one `.desktop` file is placed in the AppDir root, an empty `Icon=` and unregistered `OnlyShowIn`/`NotShowIn` values are removed, and `prune_docs` keeps doc files that other bundled files link to.
+* Since v1.1.15 `--draft` adds GStreamer's playback plugins for apps that use GStreamer through GObject introspection, and the Qt SVG plugin for every Qt5 app.
 * Since v1.1.14 the bundled Java runtime's programs (`java`, ...) are linked into `usr/bin` when it has them, as Debian's update-alternatives does, and the `/usr` paths of a bundled `usr/lib/java-wrappers` (sourced by Java launchers such as BaseX's) become `${_pydeb2ai_usr}`.
 * Since v1.1.14 a Qt5 bundle gets its `qt.conf` (`Prefix` = the bundled `qt5` tree) next to every bundled loader too, not only in `usr/bin`: under `bundle_libc` Qt sees the loader as its executable, and without it Qt5 used the host's QML directory.
 * Since v1.1.14 `imports.package.init` paths are also relocated in a gjs ES module without a `#!` line in `usr/share/<app>/` (GNOME Extensions' launcher runs `gjs -m <file>`).
@@ -891,6 +896,7 @@ All tests use Python's built-in `unittest` module and verify:
 * The v1.1.7 lessons from 30 random trixie apps: absolute and missing `Icon=` repaired, a Qt5 app with Qt6 in its tree, `PERL5LIB` and the bundled perl for Perl scripts, the app's Perl modules relocated, engine plugins in `--draft`, bundled programs named by `/usr/bin` path relocated automatically, vifm (`tests/test_v117.py`)
 * The v1.1.12 lessons from 30 hard resolute apps on trixie: the Guile and `MATPLOTLIBRC` AppRun blocks, matplotlib's data dir and R's home relocated, libpeas plugin loaders, typelib packages and UTF-16 Qt SQL names in `--draft`, Python constants under `usr/lib` (`tests/test_v1112.py`)
 * The v1.1.13 lessons from 30 hard forky apps on trixie: `#!` launchers with a host interpreter, `Implements=`, `gapplication launch` and gjs `imports.package.init`, and the D-Bus daemon note in `--draft` (`tests/test_v1113.py`)
+* The v1.1.15 lessons from 90 fresh apps on trixie: Java runtime, jar manifests and executable jars, Python `/usr` paths and `find_library`, GStreamer for gi apps, `.desktop` repairs, linked doc files, `TCLLIBPATH`, static programs, Qt5 SVG and the QtWebEngine data dir (`tests/test_v1115.py`)
 * The v1.1.14 lessons from 30 random resolute and forky apps on trixie: the Java runtime and java-wrappers, Qt5 `qt.conf` next to the loader, gjs modules without `#!`, `.desktop` booleans, sibling program paths in `--draft`, OpenMW's config and the DTK style plugin (`tests/test_v1114.py`)
 * The v1.1.11 leftovers: the `[session]` exclude section, `/usr/local` and polkit agent paths kept by the binpatch, the polkit draft warning, portable AppImage file names (`tests/test_v1111.py`)
 * The v1.1.10 lessons from 30 more hard Anylinux apps: the main package's `.desktop` file first (Extension Manager), `Qml2Imports` for Qt5 next to Qt6 (KTouch), Python constants in pruned doc files skipped (Hatari), error-dialog and QML-error smoke warnings, `startup_wm_class` from the `Exec=` program (`tests/test_v1110.py`)

@@ -334,6 +334,7 @@ HOST_ENV_BASE_VARS = (
     "PYTHONPATH",
     "PYTHONDONTWRITEBYTECODE",
     "QT_PLUGIN_PATH",
+    "TCLLIBPATH",
     "VIRTUAL_ENV",
     "VIRTUAL_ENV_PROMPT",
 )
@@ -706,6 +707,17 @@ _SH_LIBHEIF = (
     "fi\n"
 )
 
+# Tcl finds its packages through auto_path, which Debian's tcl compiles to the host's
+# /usr/lib/tcltk and /usr/share/tcltk (v1.1.15, WaveSurfer: "can't find package snack
+# 2.2"). TCLLIBPATH (a Tcl list: space-separated) puts the bundled dirs first.
+_SH_TCLLIBPATH = (
+    '_TCL_PATH=""\n'
+    'for _TCL_DIR in "$HERE"/usr/lib/tcltk/*-linux-gnu "$HERE/usr/lib/tcltk" "$HERE/usr/share/tcltk"; do\n'
+    '  if [ -d "$_TCL_DIR" ]; then _TCL_PATH="${_TCL_PATH:+$_TCL_PATH }$_TCL_DIR"; fi\n'
+    "done\n"
+    'if [ -n "$_TCL_PATH" ]; then export TCLLIBPATH="$_TCL_PATH${TCLLIBPATH:+ $TCLLIBPATH}"; fi\n'
+)
+
 # `Exec=env NAME=VALUE ... prog args`: Audacity ships `Exec=env GDK_BACKEND=x11
 # audacity %F`. Launched as-is, `env` itself runs through the bundled loader but then
 # execs `prog` from PATH, so the kernel starts it with the HOST ld-linux and glibc and
@@ -857,6 +869,7 @@ def render_libc_apprun(
         + _SH_MATPLOTLIB
         + _SH_GI_TYPELIB
         + _SH_LIBHEIF
+        + _SH_TCLLIBPATH
         + gio_launch
         + custom_env +
         '\n'
@@ -1097,6 +1110,7 @@ def render_native_apprun(
         + _SH_MATPLOTLIB
         + _SH_GI_TYPELIB
         + _SH_LIBHEIF
+        + _SH_TCLLIBPATH
         + _SH_PIXBUF_CACHE
         + binpatch_pixbuf
         + gio_launch
