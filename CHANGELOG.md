@@ -18,6 +18,12 @@ Lessons from 90 fresh apps (30 hard Ubuntu resolute, 30 hard Debian forky, 30 ra
 * A statically linked program no longer gets `bundle_libc` (GearHead).
 * Qt5 apps get the Qt SVG plugin, and QtWebEngine finds its bundled resources (OpenShot).
 
+### Added
+* `--clean-deb-cache` empties the shared `.deb` cache: it shows the cache's size and how much deleting frees, asks `[y/N]`, and deletes only its `.deb` files. `-y`/`--yes` skips the question.
+
+### Docs
+* README and manual give one `sudo apt install ...` command for every package pydeb2ai uses on trixie. The smoke test's `dbus-run-session` is in `dbus-daemon` (the docs said `dbus-bin`).
+
 ## 1.1.14 (2026-12-28)
 
 Lessons from 30 random Ubuntu resolute and Debian forky apps built from plain drafts on Debian trixie.

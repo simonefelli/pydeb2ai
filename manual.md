@@ -50,6 +50,17 @@ cd pydeb2ai
 
 The launcher script `./pydeb2ai` is executable (`0755`) and automatically adds `./src` to `sys.path`.
 
+### Installing the Required Packages (Debian Trixie)
+One command installs everything `pydeb2ai` uses on a Debian trixie host (most of it is already there on a desktop install):
+```sh
+sudo apt install python3 desktop-file-utils imagemagick xvfb dbus-daemon \
+    libglib2.0-bin shared-mime-info libgdk-pixbuf-2.0-0 \
+    sqv debian-archive-keyring ubuntu-keyring fuse3
+```
+* Needed for every build: `python3`, `desktop-file-utils` (`dpkg` is always installed).
+* Used when present, recommended: `imagemagick` (icon conversion), `xvfb` and `dbus-daemon` (the smoke test after each build; `dbus-run-session` is in `dbus-daemon`), `libglib2.0-bin`, `shared-mime-info` and `libgdk-pixbuf-2.0-0` (schemas, MIME database and pixbuf cache), `sqv` and the keyrings (signed APT indexes; `ubuntu-keyring` only for Ubuntu sources such as resolute), `fuse3` (to run the AppImages you build).
+* Only for legacy `union: true` recipes: `build-essential`.
+
 ### Required Host Tools
 | Tool | Debian Package | Purpose |
 | :--- | :--- | :--- |
@@ -68,7 +79,7 @@ The launcher script `./pydeb2ai` is executable (`0755`) and automatically adds `
 | `glib-compile-schemas` | `libglib2.0-bin` | Compiles bundled GSettings XML schemas |
 | `update-mime-database` | `shared-mime-info` | Compiles bundled MIME databases |
 | `gdk-pixbuf-query-loaders` | `libgdk-pixbuf-2.0-0` | Generates `loaders.cache` for native (non-`bundle_libc`) builds. Since v1.1.6 the bundled copy is used first, then one in `PATH` or `/usr/lib/<triplet>/gdk-pixbuf-2.0/` (where Debian keeps it) |
-| `Xvfb`, `dbus-run-session` | `xvfb`, `dbus-bin` | The smoke test after each build (v1.0.55): a private X display and session bus for the app. Without `Xvfb` the test is skipped with an INFO line |
+| `Xvfb`, `dbus-run-session` | `xvfb`, `dbus-daemon` | The smoke test after each build (v1.0.55): a private X display and session bus for the app. Without `Xvfb` the test is skipped with an INFO line |
 | `sqv` or `gpgv` | `sqv` / `gpgv` | Check each source's signed `InRelease` (v1.0.65). One of them comes with APT on every Debian or Ubuntu system. Without either, the indexes are used unverified, with an INFO line |
 | APT keyrings | `debian-archive-keyring`, `ubuntu-keyring` | The keys `sqv`/`gpgv` check against. Building from Ubuntu sources on Debian needs `ubuntu-keyring`; a PPA needs its key in `/etc/apt/keyrings` and `[signed-by=...]` on its `sources:` line |
 | `ar`, `tar`, `zstd` | `binutils`, `tar`, `zstd` | Fallback extraction when `dpkg-deb` is missing |
@@ -112,6 +123,8 @@ The exit code is 1 when any build failed. With several recipes `-o` must be a di
 | `--allow-unknown-keys` | — | Disable strict YAML key validation (useful for experimental or third-party recipes). |
 | `--deb-cache DIR` | `PYDEB2AI_DEB_CACHE` | Directory of `.deb`s shared by every recipe's build (v1.0.64, default `~/.cache/pydeb2ai/debs`, see [Shared `.deb` Cache](#shared-deb-cache-v1064)). |
 | `--no-deb-cache` | — | Keep downloaded `.deb`s only in the app's own directory, as before v1.0.64. |
+| `--clean-deb-cache` | — | Show the [shared `.deb` cache](#shared-deb-cache-v1064)'s size, ask `Delete these N file(s)? [y/N]`, then delete its `.deb`s (v1.1.15). Honours `--deb-cache`/`PYDEB2AI_DEB_CACHE`. Builds nothing. |
+| `-y`, `--yes` | — | With `--clean-deb-cache`: delete without asking (needed in scripts: without a terminal it does not ask and stops). |
 | `--outdated PATH...` | — | List the bundled packages that have newer versions in the sources recorded in these AppImages, AppDirs, manifest files or directories of AppImages (v1.0.64, see [Bundle Manifest and `--outdated`](#bundle-manifest-and---outdated-v1064)). Builds nothing. |
 | `--lint RECIPE...` | — | Check recipes (files or directories) for lines that are wrong, do nothing or are no longer needed, without building (v1.0.65, see [Recipe Lint](#recipe-lint---lint-v1065)). Exit code 1 when a recipe has an error. |
 | `--no-verify-release` | `PYDEB2AI_NO_VERIFY_RELEASE=1` | Do not check the sources' signed `InRelease` files (v1.0.65, see [Signed APT Indexes](#signed-apt-indexes-v1065)). |
@@ -499,9 +512,11 @@ A build writes in the directory you start it from and in your cache directory:
 * when you want the next builds to download everything again from the mirrors.
 
 ```sh
-du -sh ~/.cache/pydeb2ai/debs             # how big it is
-rm -rf ~/.cache/pydeb2ai/debs             # empty it (no build may be running)
+./pydeb2ai --clean-deb-cache              # shows its size, asks, then deletes its .debs (v1.1.15)
+./pydeb2ai --clean-deb-cache --yes        # the same without asking (scripts)
+./pydeb2ai --clean-deb-cache --deb-cache DIR   # a cache moved with --deb-cache
 ```
+It prints how many files the cache holds, their size and how much deleting them frees at once (see the hard links below), and deletes only the `.deb` files (and left-over `.part` downloads) in that directory, never other files or the app directories' copies. No build may be running. By hand, `du -sh ~/.cache/pydeb2ai/debs` shows the size and `rm -f ~/.cache/pydeb2ai/debs/*.deb` empties it.
 
 **Clearing only the shared cache often frees little.** On one file system a cached `.deb` and the copy in `./<app>/` are hard links to the same file, so its space is only freed when both are gone. `find ~/.cache/pydeb2ai/debs -links 1` lists the cached `.deb`s that no app directory holds any more (the ones deleting the cache would free at once). To free the most space, also delete the `.deb`s in the app directories, which keep superseded versions forever:
 ```sh
@@ -896,7 +911,7 @@ All tests use Python's built-in `unittest` module and verify:
 * The v1.1.7 lessons from 30 random trixie apps: absolute and missing `Icon=` repaired, a Qt5 app with Qt6 in its tree, `PERL5LIB` and the bundled perl for Perl scripts, the app's Perl modules relocated, engine plugins in `--draft`, bundled programs named by `/usr/bin` path relocated automatically, vifm (`tests/test_v117.py`)
 * The v1.1.12 lessons from 30 hard resolute apps on trixie: the Guile and `MATPLOTLIBRC` AppRun blocks, matplotlib's data dir and R's home relocated, libpeas plugin loaders, typelib packages and UTF-16 Qt SQL names in `--draft`, Python constants under `usr/lib` (`tests/test_v1112.py`)
 * The v1.1.13 lessons from 30 hard forky apps on trixie: `#!` launchers with a host interpreter, `Implements=`, `gapplication launch` and gjs `imports.package.init`, and the D-Bus daemon note in `--draft` (`tests/test_v1113.py`)
-* The v1.1.15 lessons from 90 fresh apps on trixie: Java runtime, jar manifests and executable jars, Python `/usr` paths and `find_library`, GStreamer for gi apps, `.desktop` repairs, linked doc files, `TCLLIBPATH`, static programs, Qt5 SVG and the QtWebEngine data dir (`tests/test_v1115.py`)
+* The v1.1.15 lessons from 90 fresh apps on trixie: Java runtime, jar manifests and executable jars, Python `/usr` paths and `find_library`, GStreamer for gi apps, `.desktop` repairs, linked doc files, `TCLLIBPATH`, static programs, Qt5 SVG, the QtWebEngine data dir and `--clean-deb-cache` (`tests/test_v1115.py`)
 * The v1.1.14 lessons from 30 random resolute and forky apps on trixie: the Java runtime and java-wrappers, Qt5 `qt.conf` next to the loader, gjs modules without `#!`, `.desktop` booleans, sibling program paths in `--draft`, OpenMW's config and the DTK style plugin (`tests/test_v1114.py`)
 * The v1.1.11 leftovers: the `[session]` exclude section, `/usr/local` and polkit agent paths kept by the binpatch, the polkit draft warning, portable AppImage file names (`tests/test_v1111.py`)
 * The v1.1.10 lessons from 30 more hard Anylinux apps: the main package's `.desktop` file first (Extension Manager), `Qml2Imports` for Qt5 next to Qt6 (KTouch), Python constants in pruned doc files skipped (Hatari), error-dialog and QML-error smoke warnings, `startup_wm_class` from the `Exec=` program (`tests/test_v1110.py`)

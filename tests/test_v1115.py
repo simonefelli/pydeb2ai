@@ -5,7 +5,9 @@ find_library (Cine, Iotas), GStreamer plugins for gi-only apps (Cozy), .desktop 
 (Calibre, vimb, lomiri-gallery-app), linked doc and license files (Veusz, PyChess),
 TCLLIBPATH (WaveSurfer), static programs (GearHead), libqt5svg5 (qFlipper) and Qt5's
 data dir for QtWebEngine (OpenShot)."""
+import contextlib
 import importlib.util
+import io
 import os
 import struct
 import subprocess
@@ -346,3 +348,56 @@ class Qt5DataDir(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CleanDebCache(unittest.TestCase):
+    """--clean-deb-cache (v1.1.15): asks, deletes only the cache's .deb files."""
+
+    def _setup(self, td):
+        cache = Path(td) / "debs"
+        app = Path(td) / "app"
+        cache.mkdir()
+        app.mkdir()
+        (cache / "a_1_amd64.deb").write_bytes(b"x" * 10)
+        (app / "b_1_amd64.deb").write_bytes(b"y" * 20)
+        os.link(app / "b_1_amd64.deb", cache / "b_1_amd64.deb")
+        (cache / "c_1_amd64.deb.part123").write_bytes(b"z")
+        (cache / "notes.txt").write_text("keep")
+        return cache, app
+
+    def _args(self, cache, yes=False):
+        import argparse
+        return argparse.Namespace(deb_cache=str(cache), yes=yes)
+
+    def test_usage_counts_hard_links(self):
+        from pydeb2ai.apt import shared_cache_usage
+        with tempfile.TemporaryDirectory() as td:
+            cache, _ = self._setup(td)
+            self.assertEqual(shared_cache_usage(cache), (3, 31, 11))
+
+    def test_no_answer_deletes_nothing(self):
+        from pydeb2ai.cli import run_clean_deb_cache
+        with tempfile.TemporaryDirectory() as td:
+            cache, _ = self._setup(td)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(run_clean_deb_cache(self._args(cache), ask=lambda _p: "n"), 0)
+            self.assertEqual(len(list(cache.iterdir())), 4)
+
+    def test_yes_deletes_only_debs(self):
+        from pydeb2ai.cli import run_clean_deb_cache
+        with tempfile.TemporaryDirectory() as td:
+            cache, app = self._setup(td)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(run_clean_deb_cache(self._args(cache), ask=lambda _p: "y"), 0)
+            self.assertEqual([p.name for p in cache.iterdir()], ["notes.txt"])
+            self.assertTrue((app / "b_1_amd64.deb").exists())
+            self.assertIn("Deleted 3 file(s)", out.getvalue())
+
+    def test_empty_cache(self):
+        from pydeb2ai.cli import run_clean_deb_cache
+        with tempfile.TemporaryDirectory() as td:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(run_clean_deb_cache(self._args(Path(td) / "none", yes=True)), 0)
+            self.assertIn("already empty", out.getvalue())

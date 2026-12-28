@@ -8,7 +8,7 @@
 
 ## Current State (v1.1.15, 2026-12-28)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 573 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 577 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -970,4 +970,6 @@ The user set first-try goals for this release (plain `--draft` on a trixie host,
 * **Static programs (`drafter._is_static_elf`, `cli`):** an ELF without `PT_INTERP` is no longer a loader target in the draft, and a `bundle_libc` build without a bundled loader writes the plain AppRun. GearHead: "Bundled ld-linux not found".
 * **Qt5 SVG and QtWebEngine (`drafter`, `appdir.configure_qt_conf`):** Qt5 drafts always add `libqt5svg5` (qFlipper's QML images are SVG). The Qt5 `qt.conf` gets `Data =` when `usr/share/qt5/resources` is bundled and `Translations =` when the bundle has Qt translations: QtWebEngine looks for its resources in Qt's data dir and otherwise searched next to the loader and crashed (OpenShot).
 * **Looked into, not fixed:** GNUstep apps under `bundle_libc` (PikoPixel, ProjectCenter): with the loader as the process, GNUstep finds no main bundle; a loader copy named after the app fixes the main program, but its helpers read `/proc/self/cmdline` and see the loader's arguments. That needs the programs' `PT_INTERP` rewritten, which pydeb2ai does not do.
-* **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 19 tests in `tests/test_v1115.py` (573 total).
+* **`--clean-deb-cache` (`cli.run_clean_deb_cache`, `apt.shared_cache_usage`, `apt.clean_shared_cache`):** asked for by the user. Prints the shared cache's file count, size and the bytes freed at once (files with one link; the others are hard links to `./<app>/*.deb`), asks `Delete these N file(s)? [y/N]` and deletes only `*.deb` and `*.deb.part*` files in that directory (honours `--deb-cache`/`PYDEB2AI_DEB_CACHE`). `-y`/`--yes` skips the question; without a terminal and without `--yes` it stops with exit code 1 instead of asking.
+* **Install command:** README and manual give one `sudo apt install` line for every package pydeb2ai uses on trixie, checked in a trixie container; `dbus-run-session` is in `dbus-daemon`, not `dbus-bin` as the docs said.
+* **Docs & Tests:** `README.md`, `manual.md`, `CHANGELOG.md`, this file. Added 23 tests in `tests/test_v1115.py` (577 total).

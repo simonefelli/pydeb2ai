@@ -121,6 +121,8 @@ from .apt import (
     index_local_deb,
     load_excludedeblist,
     prune_shared_cache,
+    shared_cache_usage,
+    clean_shared_cache,
     read_list_file,
 )
 from .drafter import draft_recipe
@@ -380,6 +382,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Directory of .debs shared by every recipe's build (default ~/.cache/pydeb2ai/debs)")
     p.add_argument("--no-deb-cache", action="store_true",
                    help="Keep downloaded .debs only in the app's own directory, as before v1.0.64")
+    p.add_argument("--clean-deb-cache", action="store_true",
+                   help="Delete the .debs in the shared .deb cache (--deb-cache or the default), "
+                        "after asking; builds nothing")
+    p.add_argument("-y", "--yes", action="store_true",
+                   help="Do not ask before --clean-deb-cache deletes")
     p.add_argument("--outdated", nargs="+", metavar="PATH", default=None,
                    help="List bundled packages that have newer versions in the sources recorded in "
                         "these AppImages, AppDirs, manifest files or directories of AppImages")
@@ -1092,6 +1099,35 @@ def run_draft(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_clean_deb_cache(args: argparse.Namespace, ask=input) -> int:
+    """`--clean-deb-cache`: show the shared .deb cache's size, ask, then empty it (v1.1.15)."""
+    cache = Path(args.deb_cache or _cache_dir() / "debs").expanduser()
+    files, size, freed = shared_cache_usage(cache)
+    if not files:
+        print(f"The shared .deb cache {cache} is already empty.")
+        return 0
+    print(f"Shared .deb cache: {cache}")
+    print(f"  {files} file(s), {_human_size(size)}; deleting them frees {_human_size(freed)} at once.")
+    if freed < size:
+        print(f"  The other {_human_size(size - freed)} are hard links to the .debs in app directories "
+              "(./<app>/*.deb), freed only when those are deleted too.")
+    print("  No build may be running. The next builds download what they need again.")
+    if not args.yes:
+        if ask is input and not sys.stdin.isatty():
+            print("ERROR: not asking without a terminal; add --yes to delete without asking.", file=sys.stderr)
+            return 1
+        try:
+            answer = ask(f"Delete these {files} file(s)? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Nothing deleted.")
+            return 0
+    deleted, deleted_size = clean_shared_cache(cache)
+    print(f"Deleted {deleted} file(s) ({_human_size(deleted_size)}) from {cache}.")
+    return 0 if deleted == files else 1
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """CLI entry point: parse arguments and dispatch to `run_draft()` or `run_build()`."""
     parser = build_parser()
@@ -1104,6 +1140,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.no_verify_release:
         # Every APT index read (build, --draft, --outdated) follows this variable.
         os.environ["PYDEB2AI_NO_VERIFY_RELEASE"] = "1"
+    if args.clean_deb_cache:
+        return run_clean_deb_cache(args)
     if args.outdated:
         return run_outdated(args)
     if args.lint:
