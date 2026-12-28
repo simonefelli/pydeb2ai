@@ -583,7 +583,8 @@ def run_smoke_test(
     ones (see `classify_host_libs`); without it every host library counts as expected.
     `left_to_host(soname)` says whether the AppImage leaves a library to the host; with
     it, such libraries that the app could not open are reported (`missing_host_libs`).
-    The app's output goes to `<work_dir>/smoke-test-output.log`.
+    The app's output goes to `<work_dir>/smoke-test-<app>.log` (v1.1.14; named after
+    the AppDir, `<app>.AppDir`).
     """
     result = SmokeResult(timeout=seconds, as_root=(os.geteuid() == 0))
     apprun = appdir / "AppRun"
@@ -597,7 +598,8 @@ def run_smoke_test(
 
     appdir = appdir.resolve()
     appdir_prefix = str(appdir) + "/"
-    output_file = work_dir / "smoke-test-output.log"
+    app_name = appdir.name[:-len(".AppDir")] if appdir.name.endswith(".AppDir") else appdir.name
+    output_file = work_dir / f"smoke-test-{app_name or 'app'}.log"
     result.output_file = output_file
     home = Path(tempfile.mkdtemp(prefix="pydeb2ai-smoke-"))
     for sub in (".config", ".local/share", ".cache", ".local/state", "runtime"):

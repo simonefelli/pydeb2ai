@@ -18,6 +18,9 @@ Lessons from 30 random Ubuntu resolute and Debian forky apps built from plain dr
 ### Added
 * `--draft` adds the Deepin style plugin (dde-qt6integration) for DTK apps (Deepin Log Viewer crashed at start).
 
+### Changed
+* The smoke test writes the app's output to `<app>/smoke-test-<app>.log` instead of `smoke-test-output.log`.
+
 ## 1.1.13 (2026-12-28)
 
 Lessons from 30 hard Debian forky apps built from plain drafts on Debian trixie.
