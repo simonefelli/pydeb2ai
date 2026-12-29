@@ -859,7 +859,7 @@ def run_build(args: argparse.Namespace) -> int:
             auto_wrap_named_helpers(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
             # ... and the bundled D-Bus services AppRun may start (v1.1.19, GNOME Notes' EDS).
             svc_progs = sorted({cmd.split()[0] for _, cmd in bundled_dbus_services(appdir)})
-            if svc_progs:
+            if svc_progs and bundle_libc:
                 install_wrap_bins_shims(appdir, svc_progs, bundle_libc=bundle_libc,
                                         extra_lib_dirs=shim_lib_dirs, quiet=True)
         # A copy of ld-linux in usr/bin, preferred by AppRun and every shim, so apps see

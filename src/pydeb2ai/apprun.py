@@ -1192,7 +1192,9 @@ def bundled_gi_typelib_dirs(appdir: Path) -> List[str]:
 _DBUS_SERVICE_SKIP_RE = re.compile(
     r"^(org\.freedesktop\.(LocalSearch3|Tracker3|portal|impl\.portal|secrets)\b"
     r"|org\.gnome\.keyring\b|org\.kde\.kded\d*$|org\.a11y\.|org\.gtk\.vfs\."
-    r"|org\.gtk\.GLib\.PACRunner$|.*\.SearchProvider\d*$)")
+    r"|org\.gtk\.GLib\.PACRunner$|.*\.SearchProvider\d*$"
+    # Desktop settings stores, wallets and the sound server belong to the host session.
+    r"|ca\.desrt\.dconf$|org\.xfce\.Xfconf$|org\.kde\.kwalletd\d*$|org\.jackaudio\.)")
 
 
 def bundled_dbus_services(appdir: Path) -> List[Tuple[str, str]]:

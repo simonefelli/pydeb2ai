@@ -174,6 +174,8 @@ class DbusServices(unittest.TestCase):
                "[D-BUS Service]\nName=org.gnome.Terminal\nExec=/usr/libexec/gnome-terminal-server\n")
         _touch(svc / "org.freedesktop.portal.Desktop.service",
                "[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/usr/libexec/xdg-desktop-portal\n")
+        _touch(svc / "ca.desrt.dconf.service", "[D-BUS Service]\nName=ca.desrt.dconf\nExec=/usr/libexec/dconf-service\n")
+        _touch(appdir / "usr/libexec/dconf-service", b"\x7fELF", 0o755)
         _touch(svc / "org.gnome.Missing.service",
                "[D-BUS Service]\nName=org.gnome.Missing\nExec=/usr/libexec/missing\n")
         _touch(svc / "org.gnome.App.service", "[D-BUS Service]\nName=org.gnome.App\nExec=/usr/bin/app --gapp\n")
@@ -192,6 +194,7 @@ class DbusServices(unittest.TestCase):
             self.assertEqual(out.get("+org.gnome.Terminal"), "usr/libexec/gnome-terminal-server")
             self.assertNotIn("org.freedesktop.portal.Desktop", out)
             self.assertNotIn("org.gnome.Missing", out)
+            self.assertNotIn("ca.desrt.dconf", out)
             self.assertNotIn("org.gnome.App", out)
             self.assertNotIn("+org.gnome.App", out)
 
