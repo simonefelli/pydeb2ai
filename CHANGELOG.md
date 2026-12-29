@@ -3,6 +3,16 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.18 (2026-12-29)
+
+Lessons from the first try of v1.1.17 on a fourth set of 90 new apps (30 hard resolute, 30 hard forky, 30 random) built from plain drafts on Debian trixie.
+
+### Fixed
+* Python apps find their data in more cases: raw strings (eric), a bare `/usr/share` data root (Hamster), a path built from `"/", "usr", "share"` (Bookletimposer), and launcher scripts in `usr/bin` (Video Downloader).
+* Shell launchers that a `usr/bin` link or a `.desktop` file points to outside the bin folders find the AppImage's Python and data (Kupfer, Fracatux).
+* Tcl scripts that restart themselves with `wish` start (tkrev).
+* Games that change into their own folder find their data (Lugaru), and games that know about AppImages themselves are left as they are (FreedroidRPG).
+
 ## 1.1.17 (2026-12-29)
 
 Lessons from the first try of v1.1.16 on a third set of 90 new apps (30 hard resolute, 30 hard forky, 30 random) built from plain drafts on Debian trixie.

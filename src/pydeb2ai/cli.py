@@ -83,6 +83,7 @@ from .appdir import (
     fill_common_license_links,
     relocate_python_usr_literals,
     link_bin_share,
+    link_games_share,
     link_sibling_programs,
     patch_perl_diagnostics,
     relocate_tcl_pkgindex,
@@ -845,6 +846,9 @@ def run_build(args: argparse.Namespace) -> int:
         # Relocated `././share` paths opened from the program's dir (Hedgewars, v1.1.16).
         if bundle_libc and recipe.loader_in_bin and chdir_usr:
             link_bin_share(appdir)
+        # Relocated paths a game opens after changing into usr/games (FreedroidRPG, v1.1.18).
+        if chdir_usr:
+            link_games_share(appdir, list(recipe.binpatch_files))
         # Helpers started from the program's dir (Hedgewars' hwengine, v1.1.16).
         if bundle_libc and recipe.loader_in_bin:
             link_sibling_programs(appdir)

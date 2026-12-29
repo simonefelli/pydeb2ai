@@ -210,7 +210,9 @@ class PythonUsrLiterals(unittest.TestCase):
             _write(root / "usr/bin/other", "#!/usr/bin/python3\np = \"/usr/share/flowblade\"\n", 0o755)
             insp = inspect_extracted_deb(root, "flowblade")
             self.assertNotIn("usr/bin/flowblade", insp.hardcoded_usr_paths)
-            self.assertIn("usr/bin/other", insp.hardcoded_usr_paths)
+            # Since v1.1.18 no Python launcher whose data paths the package ships is
+            # binpatched: the build's relocate_python_usr_literals rewrites them.
+            self.assertNotIn("usr/bin/other", insp.hardcoded_usr_paths)
 
 
 class CtypesFindLibrary(unittest.TestCase):

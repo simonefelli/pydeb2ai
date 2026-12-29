@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.1.17, 2026-12-29)
+## Current State (v1.1.18, 2026-12-29)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 598 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 610 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -998,3 +998,18 @@ The first try of v1.1.16 (main c6c6e82) on a third set of 90 apps no earlier rou
 * **UTF-16 binpatch (`appdir._binpatch_utf16`, drafter detection):** `/usr/...` strings stored as UTF-16LE are relocated when they name a bundled file; `//usr/` becomes `./././`. Lomiri Clock's `QStringLiteral("/usr/share/lomiri-clock-app")`: "Invalid empty URL"; Lomiri Music now starts too.
 * **Not fixed:** Lomiri Camera (relative base URL doubles its QML path), Bloboats, Critterding, Tennix, twclock (not picked).
 * **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 10 tests in `tests/test_v1117.py` (598 total).
+
+## v1.1.18 (2026-12-29)
+The first try of v1.1.17 (main 94ac036) on a fourth set of 90 apps no earlier round had tried (30 hard resolute, 30 hard forky, 15 + 15 random; plain drafts built and started on trixie and on their own distro) worked for 19 of 23 testable hard resolute apps, 21 of 24 hard forky and 19 of 23 random (on all 30: 19, 21, 19). All 90 built. The user picked fixes 1-7. No tag or release.
+* **Raw strings (`drafter.python_literal_script_lines`):** the sed lines also take an `r`/`R` prefix. eric's `r"/usr/lib/python3/dist-packages/eric7"` had become `r__import__(...)`: "NameError: name 'r__import__' is not defined".
+* **Bare `/usr/share` (`appdir.relocate_python_usr_literals`, `_owns_share_dir`):** relocated only in a file that also quotes the name of a usr/share dir the AppDir ships. Hamster's `DATA_DIR = "/usr/share"` with `PACKAGE = "hamster"`: "Failed to open file /usr/share/hamster/date_range.ui".
+* **Split `os.path.join` (`appdir._relocate_split_usr_join`):** `os.path.join("/", "usr", ...)` starts from the AppDir's usr/ in such a file (Bookletimposer: "Failed to open file bookletimposer/bookletimposer.ui").
+* **Python launchers in usr/bin (`drafter`):** not binpatched when every path they name is shipped; the build's literal rewrite handles them. Video Downloader's `'.' + "/usr/share/video-downloader"` had become "/.././/share/...".
+* **`$APPDIR`-aware programs (`drafter`):** an ELF file with the C string `APPDIR` is not binpatched. FreedroidRPG prefixes its `FD_DATADIR` with `$APPDIR`, which the binpatch turned into "$APPDIR././/share": "Data dirs not found".
+* **Linked and `Exec=` launchers (`drafter`):** a `#!` script under usr/share that a usr/bin or usr/games link, or a `.desktop` `Exec=`, points to is checked like a helper script. Kupfer's `kupfer-activate.sh` set `PYTHON="/usr/bin/python3"`, so the host's Python ran with the AppImage's `PYTHONHOME`: "No module named 'encodings'".
+* **`Exec=` outside the bin dirs (`appdir._link_exec_program`):** a usr/bin link to the program. Fracatux's `Exec=/usr/share/fracatux/run_fracatux`: "Could not locate executable 'run_fracatux'".
+* **Tcl in sh (`appdir.binpatch_tcl_in_sh`):** scripts with `# ... \` and `exec wish "$0"` get `$::env(PYDEB2AI_USR)` in their Tcl part (and for the app's own `/etc` files), set by a Tcl line after the exec line. tkrev: "can't read PYDEB2AI_USR..." from the shell line on line 2, then "can't read cvscfg(vcspref)" without `/etc/tkrev/tkrev_def.tcl`.
+* **`usr/games/share` (`appdir.link_games_share`):** linked to `../share` when a binpatched program is in usr/games (Lugaru: "././/share/games/lugaru/Animations/Run could not be found").
+* **Not fixed:** ASC (PhysFS ignores its relocated search path), Hamster (now loads its UI, but needs its `org.gnome.Hamster` D-Bus service, which only the installed package registers), Batmon.app (GNUstep). Tor Browser Launcher works when the host has gnupg, which desktops have; the test desktop lacked it.
+* **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 12 tests in `tests/test_v1118.py` (610 total); a v1.1.15 test now expects Python launchers to be left to the literal rewrite.
+
