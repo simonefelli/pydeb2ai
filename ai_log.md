@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.1.19, 2026-12-29)
+## Current State (v1.1.20, 2026-12-30)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 628 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 637 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -1025,3 +1025,12 @@ The first try of v1.1.18 (main 227bcdc) on a fifth set of 90 apps no earlier rou
 * **Endless Sky (`drafter._DATA_BESIDE_EXE_APPS`):** a draft `script:` links usr/share/games/endless-sky/* into usr/; the game looks for credits.txt from its executable's folder up ("Unable to find the resource directories!").
 * **Not a bug:** Scantpaper's main window waits behind its own "missing optional tools" dialog (djvulibre-bin, unpaper, qpdf).
 * **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 18 tests in `tests/test_v1119.py` (628 total).
+
+## v1.1.20 (2026-12-30)
+The first try of v1.1.19 (main 0cb0f61) on a sixth set of 90 apps no earlier round had tried (30 hard resolute, 30 hard forky, 15 + 15 random; the pool of apps with two or more hard dependencies is nearly used up, so the hard sets were topped up with one-dependency apps): testable 20/23, 24/29, 25/26. The coordinator picked fixes 1-5 (Simone can change it).
+* **Triple quotes (`appdir._PY_QUOTE`, `drafter.python_literal_script_lines`):** the token patterns and the draft's sed lines take `"""` and `'''` first. IDJC's launcher had `sys.path.insert(0, """/usr/lib/idjc/site-packages""")` ("No module named 'idjc'"), and its `__init__.py` became `""__import__(...)""` under the old sed lines.
+* **`env` shebangs (`appdir.env_python_shebangs`):** executable bundled scripts outside the standard library with `#!/usr/bin/python3[.N]` and no arguments get `#!/usr/bin/env python3[.N]` when usr/bin has that interpreter. system-config-printer's sh launcher execs share/system-config-printer/system-config-printer.py, which the kernel ran with the host's Python 3.13 and the AppImage's PYTHONHOME ("Failed to import encodings module").
+* **Perl `$^X` (`apprun.install_perl_self_module`, `_SH_PERL5LIB`):** under bundle_libc usr/lib/pydeb2ai/perl/PyDeb2AIPerlSelf.pm sets `$^X` from PYDEB2AI_PERL (the usr/bin/perl shim); AppRun adds its dir to PERL5LIB and `-MPyDeb2AIPerlSelf` to PERL5OPT. PERL5OPT and PYDEB2AI_PERL are restored for host programs. Auto Multiple Choice's launcher runs `exec($^X, "AMC-gui.pl")`, which was ld-linux on a Perl file.
+* **`/` in Name= (`packager._desktop_name_value`):** appimagetool gets an explicit output file name (`safe_file_name` with `/` as a space). HelpMan: "Could not create destination file".
+* **Not fixed:** Lifeograph (GLib's `g_filename_to_uri` needs an absolute path; the binpatch gives `././/share/...`), X-Moto (PhysFS, like ASC), Filius, Mana, DreamChess (causes not found).
+* **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 9 tests in `tests/test_v1120.py` (637 total).

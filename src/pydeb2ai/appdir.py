@@ -3028,13 +3028,16 @@ def relocate_matplotlib_data(appdir: Path) -> List[str]:
 
 # A quoted /usr/share/<x> or /usr/lib/<x> path in Python code, a trailing slash allowed
 # (Mugshot's '/usr/share/mugshot/', pyfiglet's '/usr/share/figlet/').
+# A string token's quotes, triple ones too (v1.1.20, IDJC's
+# `sys.path.insert(0, """/usr/lib/idjc/site-packages""")`).
+_PY_QUOTE = '(?P<q>"""|\'\'\'|["\'])'
 # A whole Python string token that is one /usr data path (`r`/`u` prefixes allowed;
 # bytes and f-strings are left alone). Matched against tokens, never raw text, so a
 # path inside a longer string or after a prefix letter stays as it is (v1.1.15).
 _PY_USR_DATA_LITERAL_RE = re.compile(
-    r"""(?P<prefix>[rRuU]?)(?P<q>["'])(?P<path>/usr/(?:share|lib)/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*/?)(?P=q)\Z""")
+    r"""(?P<prefix>[rRuU]?)""" + _PY_QUOTE + r"""(?P<path>/usr/(?:share|lib)/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*/?)(?P=q)\Z""")
 # A bare data root (Hamster's `DATA_DIR = "/usr/share"`, v1.1.18).
-_PY_BARE_USR_SHARE_LITERAL_RE = re.compile(r"""(?P<prefix>[rRuU]?)(?P<q>["'])(?P<path>/usr/share/?)(?P=q)\Z""")
+_PY_BARE_USR_SHARE_LITERAL_RE = re.compile(r"""(?P<prefix>[rRuU]?)""" + _PY_QUOTE + r"""(?P<path>/usr/share/?)(?P=q)\Z""")
 # A quoted plain name, a candidate for the app's own usr/share/<name> dir.
 _PY_NAME_LITERAL_RE = re.compile(r"""["']([A-Za-z0-9][A-Za-z0-9._+-]{2,})["']""")
 
@@ -3070,7 +3073,7 @@ def _owns_share_dir(text: str, appdir: Path) -> bool:
 
 
 # A Python launcher's own-dir test (Flowblade: `realpath(launch_dir) == "/usr/bin"`).
-_PY_USR_BIN_LITERAL_RE = re.compile(r"""(?P<prefix>[rRuU]?)(?P<q>["'])(?P<path>/usr/(?:bin|games))(?P=q)\Z""")
+_PY_USR_BIN_LITERAL_RE = re.compile(r"""(?P<prefix>[rRuU]?)""" + _PY_QUOTE + r"""(?P<path>/usr/(?:bin|games))(?P=q)\Z""")
 # Shared dirs whose /usr path stays the host's: the desktop's data, not the app's.
 _PY_HOST_SHARED_DIRS = frozenset({
     "share/locale", "share/icons", "share/applications", "share/pixmaps", "share/X11",
@@ -3148,6 +3151,53 @@ def _replace_python_string_tokens(text: str, rules) -> Optional[str]:
     for start, end, repl in reversed(edits):
         text = text[:start] + repl + text[end:]
     return text
+
+
+_PY_SHEBANG_RE = re.compile(rb"#![ \t]*/usr/bin/(python3(?:\.[0-9]+)?)[ \t]*\n")
+_PY_STDLIB_DIR_RE = re.compile(r"^usr/lib/python3\.[0-9]+/")
+
+
+def env_python_shebangs(appdir: Path) -> List[str]:
+    """`#!/usr/bin/python3` -> `#!/usr/bin/env python3` in bundled scripts (v1.1.20).
+
+    A script that another bundled program runs by its path (system-config-printer's
+    shell launcher execs share/system-config-printer/system-config-printer.py) is
+    started by the kernel, which read `/usr/bin/python3`: the host's Python 3.13 with
+    the AppImage's PYTHONHOME for 3.14 ("Failed to import encodings module"). Through
+    `env`, PATH finds the bundled interpreter, which AppRun puts first. Only when the
+    AppImage ships that interpreter; shebangs with arguments and the standard library
+    are left alone. Returns the files changed.
+    """
+    usr = appdir / "usr"
+    if not usr.is_dir():
+        return []
+    changed: List[str] = []
+    for path in usr.rglob("*"):
+        try:
+            if path.is_symlink() or not path.is_file() or not (path.stat().st_mode & 0o111):
+                continue
+            rel = path.relative_to(appdir).as_posix()
+            if _PY_STDLIB_DIR_RE.match(rel):
+                continue
+            with path.open("rb") as fh:
+                head = fh.read(64)
+            m = _PY_SHEBANG_RE.match(head)
+            if not m:
+                continue
+            interp = m.group(1).decode()
+            if not (usr / "bin" / interp).exists():
+                continue
+            data = path.read_bytes()
+            mode = path.stat().st_mode
+            path.write_bytes(b"#!/usr/bin/env " + m.group(1) + b"\n" + data[m.end():])
+            os.chmod(path, stat.S_IMODE(mode))
+            changed.append(rel)
+        except OSError:
+            continue
+    if changed:
+        log.info("Python scripts run the bundled Python through env (%d file(s): %s)", len(changed),
+                 ", ".join(Path(c).name for c in changed[:6]) + (" ..." if len(changed) > 6 else ""))
+    return changed
 
 
 def relocate_python_usr_literals(appdir: Path) -> List[str]:

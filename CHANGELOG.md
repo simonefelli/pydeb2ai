@@ -3,6 +3,16 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.20 (2026-12-30)
+
+Lessons from the first try of v1.1.19 on a sixth set of 90 new apps (30 hard resolute, 30 hard forky, 30 random) built from plain drafts on Debian trixie.
+
+### Fixed
+* Python apps whose paths are written in triple quotes find their modules (IDJC).
+* Python scripts that another bundled program starts by its path use the AppImage's Python (system-config-printer: "Failed to import encodings module").
+* Perl apps that re-run perl for their parts start under `bundle_libc` (Auto Multiple Choice: "invalid ELF header").
+* Apps with a `/` in their name build (HelpMan).
+
 ## 1.1.19 (2026-12-29)
 
 Lessons from the first try of v1.1.18 on a fifth set of 90 new apps (30 hard resolute, 30 hard forky, 30 random) built from plain drafts on Debian trixie.
