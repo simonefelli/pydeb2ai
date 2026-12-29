@@ -419,7 +419,9 @@ def python_literal_script_lines(module: str, paths: Sequence[str]) -> List[str]:
                 '__import__("os").path.realpath(__file__)), "' + rel + '")')
         pat = path.replace(".", "\\.")
         # Both quote styles; '"'"' is a single quote inside the single-quoted program.
-        out.append(f"sed -i -e 's|\"{pat}\"|{expr}|g' -e 's|'\"'\"'{pat}'\"'\"'|{expr}|g' {module}")
+        # v1.1.18 (eric): a raw-string prefix goes too (`r"/usr/..."` became `r__import__`).
+        out.append(f"sed -i -e 's|\\(\\b[rR]\\)\\?\"{pat}\"|{expr}|g' "
+                   f"-e 's|\\(\\b[rR]\\)\\?'\"'\"'{pat}'\"'\"'|{expr}|g' {module}")
     return out
 
 
@@ -730,6 +732,49 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         for p in sorted(usr_bin.iterdir()):
             if p.is_file() and not p.is_symlink():
                 candidates.append(p)
+    # v1.1.18 (Kupfer): usr/bin/kupfer is a link to usr/share/kupfer/kupfer-activate.sh,
+    # a shell launcher with `PYTHONDIR="/usr/share/kupfer"` and `PYTHON="/usr/bin/python3"`.
+    # A launcher script that a usr/bin or usr/games link points to elsewhere in the
+    # package is checked like a helper script (full paths it ships).
+    linked_launchers: Set[Path] = set()
+    for sub in ("usr/bin", "usr/games"):
+        sub_dir = root_dir / sub
+        if not sub_dir.is_dir():
+            continue
+        for p in sorted(sub_dir.iterdir()):
+            if not p.is_symlink():
+                continue
+            try:
+                root_real = root_dir.resolve()
+                target = root_dir / p.resolve().relative_to(root_real)
+                target.relative_to(root_dir / "usr/share")
+            except (OSError, ValueError, RuntimeError):
+                continue
+            try:
+                with target.open("rb") as fh:
+                    head = fh.read(2)
+            except OSError:
+                continue
+            if head == b"#!" and target.is_file() and target not in linked_launchers:
+                linked_launchers.add(target)
+                candidates.append(target)
+    # The same for a launcher script a .desktop file starts by its path outside the bin
+    # dirs (Fracatux's `Exec=/usr/share/fracatux/run_fracatux`, which `cd`s to its dir).
+    for desktop in sorted(root_dir.glob("usr/share/applications/*.desktop")):
+        try:
+            dtext = desktop.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for m in re.finditer(r"^Exec=\s*\"?(/usr/share/[^\s\"]+)", dtext, re.MULTILINE):
+            target = root_dir / m.group(1).lstrip("/")
+            try:
+                with target.open("rb") as fh:
+                    head = fh.read(2)
+            except OSError:
+                continue
+            if head == b"#!" and target.is_file() and not target.is_symlink() and target not in linked_launchers:
+                linked_launchers.add(target)
+                candidates.append(target)
     # ELF programs in the other program dirs (v1.1.3): GSmartControl's usr/sbin/gsmartcontrol
     # reads its UI from /usr/share/gsmartcontrol, Wesnoth's usr/games/wesnoth-1.18 its data
     # from /usr/share/games/wesnoth, GParted's usr/libexec/gpartedbin is the real program.
@@ -842,7 +887,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         elif data.startswith(b"\x7fELF"):
             pattern = _HARDCODED_USR_RE
         elif data.startswith(b"#!") and cand.parent != usr_bin and (
-                usr_lib in cand.parents
+                cand in linked_launchers or usr_lib in cand.parents
                 or any(root_dir / sub in cand.parents for sub in ("usr/sbin", "usr/games", "usr/libexec"))):
             # A helper script under usr/lib (v1.1.4) or a launcher script in usr/sbin,
             # usr/games or usr/libexec (v1.1.8): only full paths, checked below.
@@ -892,6 +937,19 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
                 and _BARE_USR_LIBEXEC_RE.search(data)):
             # A bare "/usr/libexec" joined to the name of a helper the package ships (v1.1.4).
             hits = sorted(set(hits) | {"/usr/libexec"})
+        if (hits and pattern is _HARDCODED_USR_SCRIPT_RE and b"python" in data.split(b"\n", 1)[0]
+                and all((root_dir / h.lstrip("/")).exists() for h in hits)):
+            # v1.1.18 (Video Downloader): a Python launcher's data paths are rewritten by
+            # the build's relocate_python_usr_literals; a binpatch first turned
+            # `'.' + "/usr/share/x"` into "/.././/share/x", which never matched.
+            log.debug("Not binpatching Python launcher %s: the build rewrites its paths",
+                      cand.relative_to(root_dir).as_posix())
+            hits = []
+        if hits and pattern is _HARDCODED_USR_RE and b"\x00APPDIR\x00" in data:
+            # v1.1.18 (FreedroidRPG): an AppImage-aware program puts $APPDIR in front of
+            # its compiled-in /usr paths itself; binpatch made that "$APPDIR././/share".
+            log.debug("Not binpatching %s: it reads $APPDIR itself", cand.relative_to(root_dir).as_posix())
+            hits = []
         if hits and all(h in _NO_RELOCATION_HITS for h in hits):
             # Only translations and docs (HandBrake's ghb, GParted's gpartedbin): relocating
             # would make AppRun cd into usr/, and that became HandBrake's default "Save As"

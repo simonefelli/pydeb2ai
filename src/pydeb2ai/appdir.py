@@ -1012,6 +1012,28 @@ def clean_exec_value(value: str) -> str:
     return f"{cmd} {rest}".rstrip() if rest else cmd
 
 
+def _link_exec_program(appdir: Path, value: str) -> None:
+    """Link an Exec= program outside the bin dirs into usr/bin (v1.1.18).
+
+    Fracatux's `Exec=/usr/share/fracatux/run_fracatux` became `Exec=run_fracatux`, which
+    AppRun looks up in usr/bin and the other bin dirs only ("Could not locate
+    executable"). A usr/bin link to the bundled program (when the name is free) fixes it.
+    """
+    prog, _rest = _exec_first_word(value)
+    prog = prog.strip('"')
+    if not prog.startswith("/usr/") or os.path.dirname(prog) in ("/usr/bin", "/usr/sbin", "/usr/games"):
+        return
+    target = appdir / prog.lstrip("/")
+    if not target.is_file() or not os.access(target, os.X_OK):
+        return
+    link = appdir / "usr/bin" / target.name
+    if link.exists() or link.is_symlink():
+        return
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(os.path.relpath(target, link.parent))
+    log.info("Desktop Exec=%s is outside the bin dirs: linked usr/bin/%s to it", prog, target.name)
+
+
 def _desktop_no_display(path: Path) -> bool:
     """True when the .desktop file hides itself from menus (`NoDisplay=true`/`Hidden=true`)."""
     try:
@@ -1173,6 +1195,7 @@ def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "",
         if direct and line.strip().lower() == "dbusactivatable=true":
             continue
         if line.startswith("Exec="):
+            _link_exec_program(appdir, line[5:])
             cleaned = clean_exec_value(line[5:])
             if cleaned != line[5:]:
                 log.debug("Desktop file %s: Exec=%s -> Exec=%s", desktop.name, line[5:], cleaned)
@@ -1561,6 +1584,26 @@ def link_bin_share(appdir: Path) -> bool:
     link.symlink_to("../share")
     log.info("loader_in_bin: usr/bin/share links to ../share, for relocated data paths the app "
              "opens from its own directory")
+    return True
+
+
+def link_games_share(appdir: Path, binpatched: Sequence[str]) -> bool:
+    """Link usr/games/share to ../share when a binpatched program is in usr/games (v1.1.18).
+
+    FreedroidRPG changes into its own directory before it opens its relocated
+    `././/share/freedroidrpg` ("Data dirs not found! (current directory: .../usr/games)").
+    With the link, the path resolves from usr/games as well as from usr/. Returns
+    whether the link was made.
+    """
+    if not any(p.startswith("usr/games/") for p in binpatched):
+        return False
+    link = appdir / "usr/games/share"
+    if link.exists() or link.is_symlink() or not (appdir / "usr/share").is_dir() \
+            or not (appdir / "usr/games").is_dir():
+        return False
+    link.symlink_to("../share")
+    log.info("usr/games/share links to ../share, for relocated data paths a game opens "
+             "after changing into its own directory")
     return True
 
 
@@ -2937,6 +2980,42 @@ def relocate_matplotlib_data(appdir: Path) -> List[str]:
 # path inside a longer string or after a prefix letter stays as it is (v1.1.15).
 _PY_USR_DATA_LITERAL_RE = re.compile(
     r"""(?P<prefix>[rRuU]?)(?P<q>["'])(?P<path>/usr/(?:share|lib)/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*/?)(?P=q)\Z""")
+# A bare data root (Hamster's `DATA_DIR = "/usr/share"`, v1.1.18).
+_PY_BARE_USR_SHARE_LITERAL_RE = re.compile(r"""(?P<prefix>[rRuU]?)(?P<q>["'])(?P<path>/usr/share/?)(?P=q)\Z""")
+# A quoted plain name, a candidate for the app's own usr/share/<name> dir.
+_PY_NAME_LITERAL_RE = re.compile(r"""["']([A-Za-z0-9][A-Za-z0-9._+-]{2,})["']""")
+
+
+# `os.path.join("/", "usr", "share", ...)` (Bookletimposer, v1.1.18): the path in parts.
+_PY_SPLIT_USR_JOIN_RE = re.compile(r"""os\.path\.join\(\s*(["'])/\1\s*,\s*(["'])usr\2\s*,""")
+
+
+def _relocate_split_usr_join(text: str, usr_up: str, appdir: Path) -> str:
+    """Point `os.path.join("/", "usr", ...)` at the AppDir's usr/ in a file that names its data dir."""
+    if not _PY_SPLIT_USR_JOIN_RE.search(text):
+        return text
+    if not any((appdir / "usr/share" / m.group(1)).is_dir()
+               and f"share/{m.group(1)}" not in _PY_HOST_SHARED_DIRS
+               for m in _PY_NAME_LITERAL_RE.finditer(text)):
+        return text
+    usr = ('__import__("os").path.normpath(__import__("os").path.join(__import__("os").path.dirname('
+           '__import__("os").path.realpath(__file__)), ' + repr(usr_up) + '))')
+    return _PY_SPLIT_USR_JOIN_RE.sub(lambda m: "os.path.join(" + usr + ",", text)
+
+
+def _owns_share_dir(text: str, appdir: Path) -> bool:
+    """True when `text` quotes a bare /usr/share and the name of a usr/share dir the AppDir ships."""
+    if not re.search(r"""["']/usr/share/?["']""", text):
+        return False
+    for m in _PY_NAME_LITERAL_RE.finditer(text):
+        name = m.group(1)
+        if f"share/{name}" in _PY_HOST_SHARED_DIRS:
+            continue
+        if (appdir / "usr/share" / name).is_dir():
+            return True
+    return False
+
+
 # A Python launcher's own-dir test (Flowblade: `realpath(launch_dir) == "/usr/bin"`).
 _PY_USR_BIN_LITERAL_RE = re.compile(r"""(?P<prefix>[rRuU]?)(?P<q>["'])(?P<path>/usr/(?:bin|games))(?P=q)\Z""")
 # Shared dirs whose /usr path stays the host's: the desktop's data, not the app's.
@@ -3039,10 +3118,21 @@ def relocate_python_usr_literals(appdir: Path) -> List[str]:
             text = py.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        if "/usr/" not in text:
-            continue
         rel_dir = py.parent.relative_to(appdir)
         usr_up = "/".join([".."] * (len(rel_dir.parts) - 1)) or "."
+        split = _relocate_split_usr_join(text, usr_up, appdir)
+        if "/usr/" not in split:
+            if split != text:
+                try:
+                    compile(split, str(py), "exec")
+                except (SyntaxError, ValueError):
+                    continue
+                mode = py.stat().st_mode
+                py.write_text(split, encoding="utf-8")
+                os.chmod(py, stat.S_IMODE(mode))
+                changed.append(py.relative_to(appdir).as_posix())
+            continue
+        text_orig, text = text, split
 
         def literal(m: "re.Match[str]") -> str:
             """The replacement for one quoted /usr path (itself when it stays the host's)."""
@@ -3058,6 +3148,12 @@ def relocate_python_usr_literals(appdir: Path) -> List[str]:
             return ('__import__("os").path.join(__import__("os").path.dirname('
                     '__import__("os").path.realpath(__file__)), ' + repr(rel) + ')')
 
+        def bare_share(m: "re.Match[str]") -> str:
+            """The replacement for a bare `"/usr/share"` (with or without a final slash)."""
+            rel = f"{usr_up}/share" + ("/" if m.group("path").endswith("/") else "")
+            return ('__import__("os").path.join(__import__("os").path.dirname('
+                    '__import__("os").path.realpath(__file__)), ' + repr(rel) + ')')
+
         def own_dir(m: "re.Match[str]") -> str:
             """The replacement for a launcher's own `"/usr/bin"` (itself for other dirs)."""
             if m.group("path") != "/" + rel_dir.as_posix():
@@ -3067,12 +3163,17 @@ def relocate_python_usr_literals(appdir: Path) -> List[str]:
                     + repr("../" + m.group("path")[len("/usr/"):]) + '))')
 
         rules = [(_PY_USR_DATA_LITERAL_RE, literal)]
+        if _owns_share_dir(text, appdir):
+            # v1.1.18 (Hamster): `DATA_DIR = "/usr/share"` next to `PACKAGE = "hamster"`,
+            # joined later into /usr/share/hamster/*.ui. Only in a file that names a data
+            # dir the AppImage ships, so a module that means the desktop's /usr/share keeps it.
+            rules.append((_PY_BARE_USR_SHARE_LITERAL_RE, bare_share))
         if rel_dir.as_posix() in ("usr/bin", "usr/games"):
             rules.append((_PY_USR_BIN_LITERAL_RE, own_dir))
         new = _replace_python_string_tokens(text, rules)
         if new is None:
             continue
-        if new == text:
+        if new == text_orig:
             continue
         try:
             compile(new, str(py), "exec")
@@ -3530,9 +3631,52 @@ def binpatch_shell_script(data: bytes, rel_path: str, appdir: Optional[Path] = N
     return head + patched
 
 
+# A Tcl script started by sh (tkrev, v1.1.18): `# ... \` then `exec wish "$0" ...`. Tcl
+# reads the backslash line and the exec line as one comment; sh runs the exec.
+_TCL_IN_SH_RE = re.compile(rb"\A#![^\n]*\n(?:#[^\n]*\n)*?#[^\n]*\\\n[ \t]*exec[ \t]+\S*(?:wish|tclsh)[^\n]*\n")
+_TCL_ETC_RE = re.compile(rb"(?<![A-Za-z0-9_.+/$-])/etc/([A-Za-z0-9][A-Za-z0-9_.+-]*)(?=/)")
+_TCL_USR_RE = re.compile(rb"(?<![A-Za-z0-9_.+/$-])/usr(?=/(?:share|lib|bin|games)(?![A-Za-z0-9_.+-]))")
+
+
+def binpatch_tcl_in_sh(data: bytes, rel_path: str, appdir: Optional[Path]) -> Optional[bytes]:
+    """Relocate the /usr paths of a Tcl script that sh restarts with wish/tclsh (v1.1.18).
+
+    The shell's `_pydeb2ai_usr=` line on line 2 was read by Tcl too, and tkrev stopped
+    with "can't read PYDEB2AI_USR...". The sh part only runs `exec`, so the paths are
+    rewritten in the Tcl part to `$::env(PYDEB2AI_USR)`, which a Tcl line right after the
+    exec line sets from the script's own location when AppRun did not. Returns None when
+    `data` is not such a script.
+    """
+    m = _TCL_IN_SH_RE.match(data)
+    if not m:
+        return None
+    head, body = data[:m.end()], data[m.end():]
+    new = _TCL_USR_RE.sub(b"$::env(PYDEB2AI_USR)", body)
+    if appdir is not None:
+        # The app's own /etc files it ships (tkrev's /etc/tkrev/tkrev_def.tcl holds its
+        # defaults: "can't read cvscfg(vcspref)" without it).
+        def etc(m: "re.Match[bytes]") -> bytes:
+            """`/etc/<name>/...` -> the AppDir's etc/ when the AppDir has that dir."""
+            name = m.group(1).decode("ascii", "replace")
+            if (appdir / "etc" / name).exists():
+                return b"$::env(PYDEB2AI_USR)/../etc/" + m.group(1)
+            return m.group(0)
+        new = _TCL_ETC_RE.sub(etc, new)
+    if new == body:
+        return data
+    up = "/".join([".."] * len(Path(rel_path).parent.parts)) or "."
+    setter = ("if {![info exists ::env(PYDEB2AI_USR)]} {set ::env(PYDEB2AI_USR) [file normalize "
+              f"[file join [file dirname [file normalize [info script]]] {up}/usr]]}}"
+              "  ;# pydeb2ai: this AppImage's usr/\n").encode()
+    return head + setter + new
+
+
 def _binpatch_file_bytes(data: bytes, rel_path: str, appdir: Optional[Path]) -> bytes:
     """`binpatch_shell_script` for shell scripts, the same-length `_binpatch_bytes` otherwise."""
     if is_shell_script(data):
+        tcl = binpatch_tcl_in_sh(data, rel_path, appdir)
+        if tcl is not None:
+            return tcl
         return binpatch_shell_script(data, rel_path, appdir)
     return _binpatch_bytes(data, appdir)
 
