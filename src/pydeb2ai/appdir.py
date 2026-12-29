@@ -962,9 +962,14 @@ def _unwrap_sh_c(prog: str, rest: str) -> Optional[str]:
     sh got `"wesnoth-1.18` as its command and Wesnoth 1.18 never started (v1.1.3)."""
     if os.path.basename(prog) not in _EXEC_SH_NAMES or not rest.startswith("-c "):
         return None
-    inner, tail = _exec_first_word(rest[3:])
-    if tail or not rest[3:].lstrip().startswith('"'):
-        return None
+    quoted = rest[3:].lstrip()
+    if quoted.startswith("'") and quoted.endswith("'") and quoted.count("'") == 2:
+        # `sh -c 'NAME=/usr/... prog'` (Netgen, v1.1.17): single quotes, no escapes inside.
+        inner, tail = quoted[1:-1], ""
+    else:
+        inner, tail = _exec_first_word(rest[3:])
+        if tail or not quoted.startswith('"'):
+            return None
     cmd = inner
     while True:
         stripped = _EXEC_REDIRECT_RE.sub("", cmd)
@@ -972,8 +977,22 @@ def _unwrap_sh_c(prog: str, rest: str) -> Optional[str]:
             break
         cmd = stripped
     cmd = cmd.strip()
+    # Leading `NAME=value` assignments (Netgen's `LD_LIBRARY_PATH=/usr/lib/<triplet>/netgen
+    # NETGENDIR=/usr/share/netgen /usr/bin/netgen`, v1.1.17). Values naming /usr would point
+    # AppRun's app at the host, so those are dropped (the AppImage's own library path and
+    # relocation cover them); the rest become an `env` prefix, which AppRun applies itself.
+    words = cmd.split()
+    assigns = []
+    while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+        word = words.pop(0)
+        if not word.split("=", 1)[1].startswith("/usr"):
+            assigns.append(word)
+    cmd = " ".join(words)
     if not cmd or any(ch in _EXEC_SHELL_CHARS for ch in cmd):
         return None
+    if assigns:
+        words[0] = os.path.basename(words[0])
+        return "env " + " ".join(assigns) + " " + " ".join(words)
     return cmd
 
 
@@ -1138,22 +1157,6 @@ def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "",
     fix_desktop_file(desktop)
     add_missing_categories(desktop)
 
-    if shutil.which("desktop-file-validate"):
-        res = subprocess.run(
-            ["desktop-file-validate", str(desktop)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        # desktop-file-validate prints hints on stdout and errors on stderr; only a non-zero
-        # exit stops the build.
-        if res.stdout.strip():
-            log.info("%s", res.stdout.strip())
-        if res.stderr.strip():
-            log.warning("%s", res.stderr.strip())
-        if res.returncode != 0:
-            raise RuntimeError(f"desktop-file-validate failed for {desktop.name}")
-
     # Reduce `Exec=/usr/bin/foo --arg` to `Exec=foo --arg`: AppRun resolves the bare
     # name inside the AppDir, and appimagetool rejects absolute host paths.
     text = desktop.read_text(encoding="utf-8", errors="replace")
@@ -1177,6 +1180,24 @@ def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "",
         else:
             new_lines.append(line)
     desktop.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+    # Validated after the Exec= clean-up (v1.1.17): Netgen's `sh -c 'NAME=/usr/... prog'`
+    # failed validation for its quoting, which the clean-up removes.
+    if shutil.which("desktop-file-validate"):
+        res = subprocess.run(
+            ["desktop-file-validate", str(desktop)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        # desktop-file-validate prints hints on stdout and errors on stderr; only a non-zero
+        # exit stops the build.
+        if res.stdout.strip():
+            log.info("%s", res.stdout.strip())
+        if res.stderr.strip():
+            log.warning("%s", res.stderr.strip())
+        if res.returncode != 0:
+            raise RuntimeError(f"desktop-file-validate failed for {desktop.name}")
     return desktop
 
 
@@ -1585,6 +1606,60 @@ def link_sibling_programs(appdir: Path) -> List[str]:
 
 
 _PERL_DIAG_PRIVLIB = "my $privlib = $Config{privlibexp};"
+
+
+_TCL_USR_PATH = re.compile(r"(?<![\w/.$])/usr(/[^\s\]\}\"\[;]*)?")
+
+
+def relocate_tcl_pkgindex(appdir: Path) -> List[str]:
+    """Rewrite /usr paths in bundled Tcl pkgIndex.tcl files to `$dir`-relative ones (v1.1.17).
+
+    Debian's Tk index loads its library by full path,
+    `[file join /usr/lib/x86_64-linux-gnu libtk8.6.so]`, so a bundled Tcl looked for
+    Tk on the host (Scid: "couldn't load file /usr/lib/.../libtk8.6.so"). Tcl sets `dir`
+    to the index's own directory while it reads the file, so each /usr path that exists
+    in the AppDir becomes `$dir/<up to usr>/...`. Paths inside braces, where `$dir` would
+    not be substituted, and paths not bundled are left alone. Returns the changed files.
+    """
+    changed: List[str] = []
+    usr = appdir / "usr"
+    if not usr.is_dir():
+        return changed
+    for index in sorted(usr.rglob("pkgIndex.tcl")):
+        if index.is_symlink() or not index.is_file():
+            continue
+        try:
+            text = index.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "/usr" not in text:
+            continue
+        up = "/".join([".."] * (len(index.parent.relative_to(usr).parts)))
+        out_lines = []
+        for line in text.splitlines(keepends=True):
+            if line.lstrip().startswith("#") or "/usr" not in line:
+                out_lines.append(line)
+                continue
+
+            def repl(m: "re.Match[str]", line: str = line) -> str:
+                """The `$dir`-relative path for one /usr match, or the match when it stays."""
+                before = line[:m.start()]
+                if before.count("{") > before.count("}"):
+                    return m.group(0)
+                rest = (m.group(1) or "").lstrip("/")
+                if rest and not (usr / rest).exists():
+                    return m.group(0)
+                return "$dir/" + up + ("/" + rest if rest else "")
+
+            out_lines.append(_TCL_USR_PATH.sub(repl, line))
+        new_text = "".join(out_lines)
+        if new_text != text:
+            index.write_text(new_text, encoding="utf-8")
+            changed.append(index.relative_to(appdir).as_posix())
+    if changed:
+        log.info("Tcl: %d pkgIndex.tcl file(s) load their libraries from the AppImage: %s",
+                 len(changed), ", ".join(changed[:6]))
+    return changed
 
 
 def patch_perl_diagnostics(appdir: Path) -> List[str]:
@@ -2199,6 +2274,17 @@ def install_wrap_bins_shims(
             log.debug("Skipping non-ELF wrap_bins target (already a script?): %s",
                       target.relative_to(appdir_for_target))
             continue
+        if from_pattern:
+            # A pattern over a program's directory (`usr/lib/klayout/*`, v1.1.16) also
+            # matches its shared libraries, which are often executable; a shim in place of
+            # one makes the loader fail with "invalid ELF header". Only programs (with a
+            # PT_INTERP) are wrapped from patterns.
+            from .report import read_elf_info
+            info = read_elf_info(target)
+            if info is not None and not info.has_interp:
+                log.debug("Skipping shared library or static program matched by wrap_bins pattern: %s",
+                          target.relative_to(appdir_for_target))
+                continue
 
         shutil.move(str(target), str(backup))
         # The backup is only ever started as `ld-linux <backup>`, which needs no
@@ -2835,7 +2921,7 @@ def relocate_matplotlib_data(appdir: Path) -> List[str]:
         rel = os.path.relpath(data_dir, init.parent)
         new, n = _MPL_DATA_RETURN_RE.subn(
             lambda m: (f"{m.group('indent')}return os.path.normpath(os.path.join("
-                       f"os.path.dirname(os.path.abspath(__file__)), {rel!r}))"), text)
+                       f"os.path.dirname(os.path.realpath(__file__)), {rel!r}))"), text)
         if n:
             init.write_text(new, encoding="utf-8", errors="surrogateescape")
             changed.append(init.relative_to(appdir).as_posix())
@@ -2970,7 +3056,7 @@ def relocate_python_usr_literals(appdir: Path) -> List[str]:
                 return m.group()
             rel = f"{usr_up}/{path[len('/usr/'):]}"
             return ('__import__("os").path.join(__import__("os").path.dirname('
-                    '__import__("os").path.abspath(__file__)), ' + repr(rel) + ')')
+                    '__import__("os").path.realpath(__file__)), ' + repr(rel) + ')')
 
         def own_dir(m: "re.Match[str]") -> str:
             """The replacement for a launcher's own `"/usr/bin"` (itself for other dirs)."""
@@ -3247,7 +3333,43 @@ def _binpatch_bytes(data: bytes, appdir: Optional[Path] = None) -> bytes:
                 and not (appdir is not None and (appdir / ("usr" + rest.decode("ascii"))).exists())):
             return m.group(0)
         return b"././" + (rest or b"")
-    return _BINPATCH_PATH_RE.sub(repl, data)
+    data = _BINPATCH_PATH_RE.sub(repl, data)
+    if appdir is not None and _USR16 in data:
+        data = _binpatch_utf16(data, appdir)
+    return data
+
+
+_USR16 = "/usr/".encode("utf-16-le")
+_RELOC16 = "././".encode("utf-16-le")
+
+
+def _binpatch_utf16(data: bytes, appdir: Path) -> bytes:
+    """Relocate `/usr/...` strings stored as UTF-16LE (Qt's QStringLiteral, v1.1.17).
+
+    Lomiri Clock looks for its main QML in `QStringLiteral("/usr/share/lomiri-clock-app")`,
+    which the byte pattern never matched, so the AppImage looked on the host ("Invalid
+    empty URL"). Only paths whose target the AppDir has are relocated: UTF-16 strings are
+    also how Qt code names host files it merely reads.
+    """
+    out = bytearray(data)
+    start = data.find(_USR16)
+    while start >= 0:
+        end = start + len(_USR16)
+        # Read the rest of the path while the code units are printable ASCII.
+        while end + 1 < len(data) and data[end + 1] == 0 and 0x21 <= data[end] < 0x7f \
+                and chr(data[end]) not in "\"'<>|;,":
+            end += 2
+        path = data[start:end:2].decode("ascii")
+        rel = path[len("/usr/"):].rstrip("/")
+        if rel and not rel.startswith("local") and (appdir / "usr" / rel).exists():
+            if start >= 2 and data[start - 2:start] == b"/\x00":
+                # `//usr/share/...` (Lomiri Clock's QStringLiteral): `/././/share` would be
+                # the absolute /share, so the six units become `./././`.
+                out[start - 2:start + len(_USR16)] = "./././".encode("utf-16-le")
+            else:
+                out[start:start + len(_RELOC16)] = _RELOC16
+        start = data.find(_USR16, end)
+    return bytes(out)
 
 
 # Shell scripts (v1.1.9, Fritzing). A same-length `././` only works for paths that the

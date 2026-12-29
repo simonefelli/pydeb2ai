@@ -35,7 +35,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from .appdir import PRUNE_DOC_DIRS, _desktop_rank, extract_deb
 from .apt import REMOTE_URL_PREFIXES, AptIndex, PackageEntry, deb_arch_from_system, download_file, read_list_file
 from .recipe import load_recipe_text
-from .report import python_module_package as _python_module_package, scan_python_imports
+from .report import python_module_package as _python_module_package, scan_python_imports, utf16_usr_strings
 
 log = logging.getLogger("pydeb2ai.drafter")
 
@@ -245,6 +245,7 @@ _SHARED_LIB_DIRS = frozenset(
                                     "arm-linux-gnueabihf")]
 )
 
+_USR16 = "/usr/".encode("utf-16-le")
 _HARDCODED_USR_RE = re.compile(rb"/usr/(?:share/|lib/(?!debug/)|libexec/)[A-Za-z0-9._+-]+")
 
 # Host system data that a bundle never carries: relocating these strings would make the
@@ -415,7 +416,7 @@ def python_literal_script_lines(module: str, paths: Sequence[str]) -> List[str]:
     for path in paths:
         rel = f"{up}/{path[len('/usr/'):]}"
         expr = ('__import__("os").path.join(__import__("os").path.dirname('
-                '__import__("os").path.abspath(__file__)), "' + rel + '")')
+                '__import__("os").path.realpath(__file__)), "' + rel + '")')
         pat = path.replace(".", "\\.")
         # Both quote styles; '"'"' is a single quote inside the single-quoted program.
         out.append(f"sed -i -e 's|\"{pat}\"|{expr}|g' -e 's|'\"'\"'{pat}'\"'\"'|{expr}|g' {module}")
@@ -861,6 +862,12 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         else:
             continue
         hits = sorted({m.group().decode("ascii", "replace") for m in pattern.finditer(data)})
+        if pattern is _HARDCODED_USR_RE and _USR16 in data:
+            # Qt's QStringLiteral stores paths as UTF-16 (Lomiri Clock, v1.1.17); binpatch
+            # relocates those that name a bundled file.
+            hits16 = {m.group().decode("ascii", "replace")
+                      for chunk in utf16_usr_strings(data) for m in pattern.finditer(chunk)}
+            hits = sorted(set(hits) | {h for h in hits16 if (root_dir / h.lstrip("/")).exists()})
         hits = [h for h in hits if not _HOST_DATA_USR_RE.match(h)]
         if pattern is _HARDCODED_USR_HELPER_SCRIPT_RE:
             # A helper script outside usr/bin (or a Perl module) counts only for paths its
@@ -1556,6 +1563,22 @@ def draft_recipe_from_index(
         notes.append(
             f"Recommends built from the app's source package '{app_src}' added: " + ", ".join(same_source) + "."
         )
+
+    # A package with no Depends at all whose program comes from what it recommends
+    # (FreeDM, v1.1.17: a game data package with a launcher script that runs whichever
+    # Doom engine is installed, `Recommends: dsda-doom | doom-engine`). Without the
+    # engine the AppDir held no program and appimagetool could not tell its
+    # architecture. The first available choice of each Recommends group is added.
+    if not entry.depends and entry.recommends:
+        runtime_recs: List[str] = []
+        for group in entry.recommends:
+            pick = next((alt for alt in group if _in_index(alt)), "")
+            if pick and pick not in packages and pick not in runtime_recs:
+                runtime_recs.append(pick)
+        if runtime_recs:
+            packages.extend(runtime_recs)
+            notes.append("The app depends on nothing, so what it recommends is added "
+                         "(it provides the program): " + ", ".join(runtime_recs) + ".")
 
     # LV2 hosts (v1.1.5): an app that loads LV2 plugins through lilv often only recommends
     # the plugin packages, and they are its features: every EasyEffects effect is one of
