@@ -85,6 +85,7 @@ from .appdir import (
     link_bin_share,
     link_sibling_programs,
     patch_perl_diagnostics,
+    relocate_tcl_pkgindex,
     build_aspell_hashes,
     patch_ctypes_find_library,
     relativize_jar_class_paths,
@@ -849,6 +850,7 @@ def run_build(args: argparse.Namespace) -> int:
             link_sibling_programs(appdir)
         # Perl's `use diagnostics` (Shutter) and aspell's postinst word lists (Lios, v1.1.16).
         patch_perl_diagnostics(appdir)
+        relocate_tcl_pkgindex(appdir)
         if system_arch == _detect_system_arch():
             build_aspell_hashes(appdir, shim_lib_dirs)
         # KIO starts kioexec from the app's own directory before the host path (v1.0.60).

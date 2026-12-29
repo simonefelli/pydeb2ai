@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.1.16, 2026-12-28)
+## Current State (v1.1.17, 2026-12-29)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 588 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 598 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -986,3 +986,15 @@ The real first try of v1.1.15 (main 3429107) on 90 apps no earlier round had tri
 * **`gweather-locations` and zeitgeist (`drafter`):** the draft adds `gweather-locations` (only Recommended on Ubuntu) when the closure has libgweather 4 (PicPlanner: "assertion failed: (db)"), and `LIBGWEATHER_LOCATIONS_PATH` also matches `usr/lib/*/libgweather-4/Locations.bin` (the rerun showed the trixie libgweather keeps it there), and `zeitgeist-core` joins the D-Bus daemon note (GNOME Activity Journal).
 * **Not fixed:** Lomiri Media Player finds its QML only when its program is in /usr/bin (it compares its own dir with "/usr/bin" in compiled code), Paje.app (GNUstep under the bundled loader).
 * **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 11 tests in `tests/test_v1116.py` (588 total).
+
+## v1.1.17 (2026-12-29)
+The first try of v1.1.16 (main c6c6e82) on a third set of 90 apps no earlier round had tried (30 hard resolute, 30 hard forky, 15 + 15 random; plain drafts built and started on trixie, failures also started on their own distro) worked for 22 of 23 testable hard resolute apps, 19 of 26 hard forky and 20 of 25 random (on all 30: 22, 19, 20). The user picked fixes 1-7. No tag or release.
+* **`wrap_bins` patterns (`appdir.install_wrap_bins_shims`):** a file matched by a glob is wrapped only when it has a `PT_INTERP`. The draft's `usr/lib/klayout/*` had replaced KLayout's executable `libklayout_*.so` files with shims: "invalid ELF header".
+* **`realpath(__file__)` (`drafter.python_literal_script_lines`, `appdir.relocate_python_usr_literals` and the matplotlib rewrite):** Ghextris runs `usr/games/ghextris`, a link to `usr/share/games/ghextris/ghextris.py`, and `abspath` gave the link's directory: "Failed to open file .../usr/games/../../../share/games/ghextris/ghextris.glade".
+* **Tcl `pkgIndex.tcl` (`appdir.relocate_tcl_pkgindex`):** `/usr` paths that name a bundled file become `$dir/<up>/...`, outside braces only. Debian's Tk index loads `[file join /usr/lib/x86_64-linux-gnu libtk8.6.so]` (Scid: "package require Tk" failed).
+* **ctypes host libraries (`report.host_library_report`):** excluded sonames quoted in bundled Python modules are listed as host-provided. python-usb1 opens `'libusb-1.0.so.0'`; the report had not named `libusb-1.0-0`, which the test host then lacked (SC Controller).
+* **`sh -c '...'` Exec (`appdir._unwrap_sh_c`, `normalize_and_validate_desktop`):** single-quoted commands are unwrapped; leading `NAME=value` words become an `env` prefix (dropped when the value names /usr); the root .desktop is validated after the clean-up. Netgen's build stopped at desktop-file-validate.
+* **Packages without Depends (`drafter`):** the first available choice of each Recommends group is added. FreeDM (`Recommends: dsda-doom | doom-engine`) is data plus a launcher script; with no program appimagetool could not guess the architecture.
+* **UTF-16 binpatch (`appdir._binpatch_utf16`, drafter detection):** `/usr/...` strings stored as UTF-16LE are relocated when they name a bundled file; `//usr/` becomes `./././`. Lomiri Clock's `QStringLiteral("/usr/share/lomiri-clock-app")`: "Invalid empty URL"; Lomiri Music now starts too.
+* **Not fixed:** Lomiri Camera (relative base URL doubles its QML path), Bloboats, Critterding, Tennix, twclock (not picked).
+* **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 10 tests in `tests/test_v1117.py` (598 total).

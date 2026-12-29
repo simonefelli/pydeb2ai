@@ -3,6 +3,21 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.17 (2026-12-29)
+
+Lessons from the first try of v1.1.16 on a third set of 90 new apps (30 hard resolute, 30 hard forky, 30 random) built from plain drafts on Debian trixie.
+
+### Fixed
+* A `wrap_bins:` pattern over a program's directory no longer wraps the shared libraries in it (KLayout: "invalid ELF header").
+* Python apps started through a link find their data (Ghextris).
+* Tcl/Tk apps load Tk from the AppImage (Scid: "couldn't load file /usr/lib/.../libtk8.6.so").
+* Qt apps whose paths are stored as UTF-16 find their bundled files (Lomiri Clock, Lomiri Music).
+* A `.desktop` file whose `Exec=` runs `sh -c '...'` with variable assignments builds (Netgen).
+* Packages that depend on nothing and get their program from what they recommend build (FreeDM).
+
+### Added
+* The build report names excluded libraries that Python modules open with ctypes among those the host must provide (SC Controller: `libusb-1.0-0`).
+
 ## 1.1.16 (2026-12-28)
 
 Lessons from the first try of v1.1.15 on 90 new apps (30 hard resolute, 30 hard forky, 30 random) built from plain drafts on Debian trixie.

@@ -222,7 +222,32 @@ def host_library_report(
                 # A regular file needs it too: a real problem, not an optional one.
                 report.optional_missing.pop(soname, None)
                 report.missing[soname] = rel
+    # Python modules that open an excluded library with ctypes by name (python-usb1's
+    # 'libusb-1.0.so.0', v1.1.17) need it from the host just the same, but name it in a
+    # string, not in DT_NEEDED. SC Controller stopped with "cannot find a suitable
+    # libusb-1.0" on a host without libusb-1.0-0, and the report had not named it.
+    for py in _iter_python_files(appdir):
+        try:
+            text = py.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if ".so" not in text:
+            continue
+        for soname in _PY_SONAME_RE.findall(text):
+            if soname in present or soname in report.host_provided or soname not in excluded_libs:
+                continue
+            report.host_provided[soname] = soname_package(package_names or set(), soname)
     return report
+
+
+_PY_SONAME_RE = re.compile(r"""['"](lib[A-Za-z0-9_+.-]+?\.so(?:\.[0-9]+)+)['"]""")
+
+
+def _iter_python_files(appdir: Path):
+    """Python modules in the AppDir's usr/lib/python3* trees."""
+    for base in sorted(appdir.glob("usr/lib/python3*")):
+        if base.is_dir() and not base.is_symlink():
+            yield from (p for p in base.rglob("*.py") if p.is_file() and not p.is_symlink())
 
 
 # Libraries shipped in a package not named after them.
