@@ -28,7 +28,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 
 log = logging.getLogger("pydeb2ai.apprun")
@@ -1170,6 +1170,121 @@ def bundled_gi_typelib_dirs(appdir: Path) -> List[str]:
     return found
 
 
+
+# ---------------------------------------------------------------------------
+# Bundled D-Bus services the host's session bus cannot start (v1.1.19).
+#
+# The session bus activates a service from the `.service` files in the host's
+# /usr/share/dbus-1/services only, so a bundled one is never started: GNOME Notes
+# stopped with "Cannot connect to D-Bus service org.gnome.evolution.dataserver.Sources5"
+# (evolution-data-server is bundled) and GNOME Terminal with "The name
+# org.gnome.Terminal was not provided by any .service files" (its server is bundled).
+# AppRun now starts each bundled service whose name the bus neither has nor can
+# activate, waits up to 3 s for it, and stops it again when the app exits. A service
+# that runs the app's own program (a DBusActivatable app's `--gapplication-service`)
+# is left out: that is the app itself.
+# ---------------------------------------------------------------------------
+
+# Services never started this way: desktop-wide daemons whose side effects reach past
+# the app (a file indexer crawling $HOME, a second keyring or secret store, portals,
+# KDE's kded, accessibility, GVFS, proxy and search-provider helpers). The app does
+# without them, as it would on a host that lacks them.
+_DBUS_SERVICE_SKIP_RE = re.compile(
+    r"^(org\.freedesktop\.(LocalSearch3|Tracker3|portal|impl\.portal|secrets)\b"
+    r"|org\.gnome\.keyring\b|org\.kde\.kded\d*$|org\.a11y\.|org\.gtk\.vfs\."
+    r"|org\.gtk\.GLib\.PACRunner$|.*\.SearchProvider\d*$"
+    # Desktop settings stores, wallets and the sound server belong to the host session.
+    r"|ca\.desrt\.dconf$|org\.xfce\.Xfconf$|org\.kde\.kwalletd\d*$|org\.jackaudio\.)")
+
+
+def bundled_dbus_services(appdir: Path) -> List[Tuple[str, str]]:
+    """(bus name, AppDir-relative command) for each bundled session service to start."""
+    services = appdir / "usr/share/dbus-1/services"
+    if not services.is_dir():
+        return []
+    own_ids: Set[str] = set()
+    own_progs: Set[str] = set()
+    for desk in list(appdir.glob("*.desktop")) + list((appdir / "usr/share/applications").glob("**/*.desktop")):
+        own_ids.add(desk.name[:-len(".desktop")])
+        try:
+            text = desk.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = re.search(r"^Exec=\s*(\S+)", text, re.MULTILINE)
+        if m:
+            own_progs.add(os.path.basename(m.group(1).strip('"')))
+    out: List[Tuple[str, str]] = []
+    for svc in sorted(services.glob("*.service")):
+        try:
+            text = svc.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        name = re.search(r"^Name=\s*(\S+)", text, re.MULTILINE)
+        exe = re.search(r"^Exec=\s*(.+)$", text, re.MULTILINE)
+        if not name or not exe or _DBUS_SERVICE_SKIP_RE.match(name.group(1)):
+            continue
+        words = exe.group(1).split()
+        prog = words[0]
+        if not prog.startswith("/") or os.path.basename(prog) in own_progs:
+            continue
+        if not (appdir / prog.lstrip("/")).is_file():
+            continue
+        if not _ENV_NAME_RE.match(name.group(1).replace(".", "_").replace("-", "_")):
+            continue
+        if any(not re.match(r"^[A-Za-z0-9_./=:,+-]+$", w) for w in words):
+            continue
+        # The app's own server (GNOME Terminal's org.gnome.Terminal, named like its
+        # .desktop file) outlives the client that asked for it and quits by itself, so it
+        # is not stopped with the app: marked by a leading "+".
+        keep = "+" if name.group(1) in own_ids else ""
+        out.append((keep + name.group(1), " ".join([prog.lstrip("/")] + words[1:])))
+    return out
+
+
+def sh_start_dbus_services(services: List[Tuple[str, str]]) -> str:
+    """AppRun snippet starting `bundled_dbus_services` the host bus lacks."""
+    if not services:
+        return ""
+    items = " ".join(f"'{n}|{c}'" for n, c in services)
+    return (
+        "# Bundled D-Bus services the host's session bus cannot start (v1.1.19).\n"
+        'if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-send >/dev/null 2>&1; then\n'
+        "  _db_names() {\n"
+        "    for _DBM in ListNames ListActivatableNames; do\n"
+        "      dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus "
+        "org.freedesktop.DBus.$_DBM 2>/dev/null || true\n"
+        "    done\n"
+        "  }\n"
+        '  _DB_KNOWN="$(_db_names)"\n'
+        '  _DB_PIDS=""\n'
+        '  _DB_WAIT=""\n'
+        f"  for _DB in {items}; do\n"
+        '    _DB_NAME="${_DB%%|*}"; _DB_KEEP=""\n'
+        '    case "$_DB_NAME" in +*) _DB_NAME="${_DB_NAME#+}"; _DB_KEEP=1 ;; esac\n'
+        '    case "$_DB_KNOWN" in *"\\"$_DB_NAME\\""*) continue ;; esac\n'
+        '    ( cd "$HERE/usr" && exec "$HERE"/${_DB#*|} ) >/dev/null 2>&1 &\n'
+        '    [ -n "$_DB_KEEP" ] || _DB_PIDS="$_DB_PIDS $!"\n'
+        '    _DB_WAIT="$_DB_WAIT $_DB_NAME"\n'
+        "  done\n"
+        '  if [ -n "$_DB_WAIT" ]; then\n'
+        "    _DB_I=0\n"
+        "    while [ $_DB_I -lt 30 ]; do\n"
+        '      _DB_KNOWN="$(_db_names)"; _DB_MISSING=""\n'
+        '      for _DB_NAME in $_DB_WAIT; do\n'
+        '        case "$_DB_KNOWN" in *"\\"$_DB_NAME\\""*) ;; *) _DB_MISSING=1 ;; esac\n'
+        "      done\n"
+        '      [ -z "$_DB_MISSING" ] && break\n'
+        "      sleep 0.1; _DB_I=$((_DB_I + 1))\n"
+        "    done\n"
+        "    # Stop them when the app (this process, after exec) exits.\n"
+        '    _DB_APP=$$\n'
+        '    [ -z "$_DB_PIDS" ] || ( trap "" HUP; while kill -0 "$_DB_APP" 2>/dev/null; do sleep 2; done; '
+        'kill $_DB_PIDS ) >/dev/null 2>&1 &\n'
+        "  fi\n"
+        "  unset _DB _DB_NAME _DB_KEEP _DB_KNOWN _DB_WAIT _DB_MISSING _DB_I _DBM\n"
+        "fi\n"
+    )
+
 def write_apprun(
     appdir: Path,
     bundle_libc: bool,
@@ -1224,6 +1339,13 @@ def write_apprun(
         label = "native POSIX /bin/sh AppRun"
     if script is not None and (binpatch or chdir_usr):
         label += " (cd $HERE/usr)"
+    services = bundled_dbus_services(appdir)
+    if script is not None and services:
+        anchor = _SH_PARSE_EXEC if _SH_PARSE_EXEC in script else "EXEC=$(grep"
+        if anchor in script:
+            script = script.replace(anchor, sh_start_dbus_services(services) + anchor, 1)
+            log.info("AppRun starts bundled D-Bus service(s) the host's session bus cannot: %s",
+                     ", ".join(n.lstrip("+") for n, _ in services))
 
     dest.write_text(script, encoding="utf-8")
     os.chmod(dest, 0o755)

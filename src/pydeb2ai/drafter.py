@@ -314,6 +314,17 @@ _SELF_LOCATING_APPS: Dict[str, "tuple[Dict[str, str], str]"] = {
     "qmmp": ({"QMMP_PLUGINS": "$HERE/usr/lib/qmmp/plugins"}, "qmmp finds its plugins through QMMP_PLUGINS"),
 }
 
+# Apps that look for their data from their own executable's folder up (v1.1.19): app ->
+# (data dir in the AppDir, why). Endless Sky walks up from its executable until a folder
+# holds credits.txt and only special-cases /usr; relocated, its executable is the loader
+# in usr/bin or usr/games/endless-sky, so links in usr/ to the data files let it stop there
+# ("Unable to find the resource directories!" before).
+_DATA_BESIDE_EXE_APPS: Dict[str, "tuple[str, str]"] = {
+    "endless-sky": ("usr/share/games/endless-sky",
+                    "Endless Sky looks for its data from its own executable's folder up"),
+}
+
+
 # Qt SQL drivers the app asks for by name (`QSqlDatabase::addDatabase("QSQLITE")`). The
 # drivers are plugins in their own packages that libqt6sql6 only recommends, so without
 # them Qt logs "QSqlDatabase: can not load requested driver 'QSQLITE', available
@@ -926,11 +937,17 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             # A bare "/usr/share" the program joins its own name to (GSmartControl 2.0's
             # data dir, v1.1.3).
             hits = sorted(set(hits) | {"/usr/share"})
-        if pattern is _HARDCODED_USR_RE:
-            # A sibling program the package ships, named by its full path (v1.1.14).
+        if pattern is _HARDCODED_USR_RE or (pattern is _HARDCODED_USR_SCRIPT_RE
+                                            and b"python" not in data.split(b"\n", 1)[0]):
+            # A sibling program the package ships, named by its full path (v1.1.14);
+            # since v1.1.19 in shell launchers too (DavMail's `exec /usr/bin/davmail-server`).
             own = "/" + cand.relative_to(root_dir).as_posix()
             progs = {m.group().decode("ascii", "replace") for m in _HARDCODED_USR_PROG_RE.finditer(data)}
-            progs = {h for h in progs if h != own and (root_dir / h.lstrip("/")).is_file()}
+            # A shell launcher's own program may come from another package (DavMail's
+            # davmail-server); the build keeps a /usr/bin path the AppDir lacks as a host
+            # command, so every such path counts there.
+            progs = {h for h in progs if h != own and h != "/usr/bin/env"
+                     and (pattern is _HARDCODED_USR_SCRIPT_RE or (root_dir / h.lstrip("/")).is_file())}
             if progs:
                 hits = sorted(set(hits) | progs)
         if (pattern is _HARDCODED_USR_RE and (root_dir / "usr/libexec").is_dir()
@@ -1684,6 +1701,34 @@ def draft_recipe_from_index(
                         and alt not in lv2_plugins and alt not in engine_plugins):
                     engine_plugins.append(alt)
                     break
+    # v1.1.19 (Kontact): a direct dependency library may recommend the plugins built from
+    # its own source: libkpim6grantleetheme6 recommends libgrantleetheme-plugins, and
+    # without them Kontact's summary page stayed empty ("Plugin library
+    # 'kde_grantlee_plugin' not found").
+    lib_plugins: List[str] = []
+    for group in entry.depends:
+        for alt in group:
+            dep_entry, _ = index.select_best(alt)
+            if dep_entry is None:
+                continue
+            dep_src = dep_entry.source or dep_entry.name
+            for rgroup in dep_entry.recommends:
+                for ralt in rgroup:
+                    if "-plugin" not in ralt:
+                        continue
+                    r_entry, _ = index.select_best(ralt)
+                    if (r_entry is not None and r_entry.name == ralt
+                            and (r_entry.source or ralt) == dep_src
+                            and ralt not in packages and ralt not in same_source
+                            and ralt not in lv2_plugins and ralt not in engine_plugins
+                            and ralt not in lib_plugins):
+                        lib_plugins.append(ralt)
+                        break
+            break
+    if lib_plugins:
+        packages.extend(lib_plugins)
+        notes.append("Plugins that the app's libraries recommend, built from the same source, added: "
+                     + ", ".join(lib_plugins) + ".")
     if engine_plugins:
         packages.extend(engine_plugins)
         notes.append("Plugins of an engine the app depends on, which it only recommends, added: "
@@ -1919,16 +1964,24 @@ def draft_recipe_from_index(
         lines.append("env:")
         for k, v in env.items():
             lines.append(f'  {k}: "{v}"')
-    if inspection and inspection.python_data_paths:
+    beside_exe = _DATA_BESIDE_EXE_APPS.get(target_pkg)
+    if (inspection and inspection.python_data_paths) or beside_exe:
         lines.append("")
-        lines.append("# Data paths written in the app's Python modules, rewritten to paths inside")
-        lines.append("# the AppImage built from each module's own location")
         lines.append("script:")
+    if inspection and inspection.python_data_paths:
+        lines.append("  # Data paths written in the app's Python modules, rewritten to paths inside")
+        lines.append("  # the AppImage built from each module's own location")
         for module, paths in sorted(inspection.python_data_paths.items()):
             lines.append(f"  # {module} has {', '.join(paths)}")
             log.info("Draft: script: rewrites %s in %s", ", ".join(paths), module)
             for line in python_literal_script_lines(module, paths):
                 lines.append(f"  - {line}")
+    if beside_exe:
+        data_dir, why = beside_exe
+        rel = data_dir[len("usr/"):]
+        lines.append(f"  # {why}: links in usr/ to its data")
+        lines.append(f'  - for f in {data_dir}/*; do ln -sfn "{rel}/${{f##*/}}" "usr/${{f##*/}}"; done')
+        log.info("Draft: script: links %s into usr/ (%s)", data_dir, why)
 
     lines.append("")
     lines.append("ingredients:")

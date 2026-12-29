@@ -536,6 +536,9 @@ class Recipe:
     binpatch: bool = False
     binpatch_files: List[str] = field(default_factory=list)
     chdir_usr: bool = False
+    # True when the recipe sets chdir_usr: itself (v1.1.19: `chdir_usr: false` keeps the
+    # build from turning it on for automatically relocated dependency libraries).
+    chdir_usr_set: bool = False
     prune_docs: bool = False
     bundle_libc: bool = False
     # Under bundle_libc, start programs through a copy of ld-linux in usr/bin (v1.0.43).
@@ -681,6 +684,7 @@ def load_recipe_text(
         binpatch=_parse_bool(data.get("binpatch")),
         binpatch_files=_as_list(data.get("binpatch_files")),
         chdir_usr=_parse_bool(data.get("chdir_usr")),
+        chdir_usr_set="chdir_usr" in data,
         prune_docs=_parse_bool(data.get("prune_docs")),
         bundle_libc=_parse_bool(data.get("bundle_libc")),
         loader_in_bin=_parse_bool(data.get("loader_in_bin")),

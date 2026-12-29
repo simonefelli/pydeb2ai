@@ -1104,8 +1104,12 @@ def _desktop_rank(path: Path, lowerapp: str, appdir: Optional[Path] = None,
             if app:
                 bases.append(app)
     name_rank = len(bases) + 1
+    # The last dotted part may carry a version number (v1.1.19): KMail's launcher is
+    # `org.kde.kmail2.desktop`, and the shorter `org.kde.ktnef.desktop` from the same
+    # package won, so the AppImage started KTNEF.
+    last = stem.rsplit(".", 1)[-1]
     for i, base in enumerate(bases):
-        if stem == base or stem.endswith("." + base):
+        if stem == base or stem.endswith("." + base) or re.fullmatch(re.escape(base) + r"\d+", last):
             name_rank = i
             break
     outside = 0
@@ -1156,6 +1160,34 @@ def gapplication_exec(appdir: Path, value: str) -> Optional[str]:
     return " ".join([prog] + words[3:])
 
 
+def _drop_undefined_actions(lines: List[str], name: str) -> List[str]:
+    """Drop names from `Actions=` that have no `[Desktop Action <name>]` group (v1.1.19).
+
+    Kylin Burner lists `Video` without its group; desktop-file-validate rejects that
+    ("action "Video" is defined, but there is no matching "Desktop Action Video" group")
+    and the build stopped. The key goes away when no name is left.
+    """
+    groups = {ln.strip()[len("[Desktop Action "):-1] for ln in lines
+              if ln.strip().startswith("[Desktop Action ") and ln.strip().endswith("]")}
+    out: List[str] = []
+    in_entry = False
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith("["):
+            in_entry = s == "[Desktop Entry]"
+        if in_entry and ln.startswith("Actions="):
+            names = [a for a in ln[len("Actions="):].split(";") if a.strip()]
+            keep = [a for a in names if a.strip() in groups]
+            if keep != names:
+                log.info("Desktop file %s: dropped action(s) with no [Desktop Action] group: %s",
+                         name, ", ".join(a for a in names if a not in keep))
+                if not keep:
+                    continue
+                ln = "Actions=" + ";".join(keep) + ";"
+        out.append(ln)
+    return out
+
+
 def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "",
                                    preferred: AbstractSet[str] = frozenset()) -> Path:
     """Locate, normalize, validate, and rewrite Exec= on the primary .desktop file."""
@@ -1202,6 +1234,7 @@ def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "",
             new_lines.append(f"Exec={cleaned}")
         else:
             new_lines.append(line)
+    new_lines = _drop_undefined_actions(new_lines, desktop.name)
     desktop.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
 
     # Validated after the Exec= clean-up (v1.1.17): Netgen's `sh -c 'NAME=/usr/... prog'`
@@ -2736,6 +2769,26 @@ def _prefer_bundled_jvm(appdir: Path, data: bytes) -> bytes:
     return data[:m.start()] + line + data[m.end():]
 
 
+def link_bundled_java(appdir: Path) -> Optional[str]:
+    """usr/bin/java -> the bundled JRE's bin/java when no package installs one (v1.1.19).
+
+    Debian's usr/bin/java is an update-alternatives link that no .deb ships, so a
+    launcher running `/usr/bin/java` (DavMail's davmail-server) found no Java in the
+    AppImage. Returns the link target, or None.
+    """
+    link = appdir / "usr/bin/java"
+    if link.exists() or link.is_symlink():
+        return None
+    javas = sorted(p for p in (appdir / "usr/lib/jvm").glob("*/bin/java") if p.is_file())
+    if not javas:
+        return None
+    target = os.path.relpath(javas[0], link.parent)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    log.info("Linked usr/bin/java -> %s (the bundled Java runtime)", target)
+    return target
+
+
 def relocate_java_wrappers(appdir: Path) -> List[str]:
     """Point the bundled java-wrappers at the AppDir; return the files changed (v1.1.14).
 
@@ -3678,7 +3731,46 @@ def _binpatch_file_bytes(data: bytes, rel_path: str, appdir: Optional[Path]) -> 
         if tcl is not None:
             return tcl
         return binpatch_shell_script(data, rel_path, appdir)
-    return _binpatch_bytes(data, appdir)
+    return _relocate_own_etc(_binpatch_bytes(data, appdir), appdir)
+
+
+# The app's own config dir in a binpatched program (v1.1.19, Amphetamine): the game
+# reads /etc/amphetamine/amph.conf, which the AppImage ships but the host lacks, and
+# crashed in fseek() on the NULL file. `/etc/<name>/` becomes the same-length
+# `etc//<name>/`, read from usr/ (AppRun cd's there for binpatched files) through the
+# usr/etc -> ../etc link that `link_usr_etc` adds. Dirs the host has keep their path.
+_OWN_ETC_RE = re.compile(rb"(?<![A-Za-z0-9._/-])/etc/([A-Za-z0-9._+-]+)")
+
+
+def _relocate_own_etc(data: bytes, appdir: Optional[Path], host_root: Path = Path("/")) -> bytes:
+    """Point an ELF file's `/etc/<name>` at the AppImage's own etc/<name> (see above)."""
+    if appdir is None or b"/etc/" not in data or not data.startswith(b"\x7fELF"):
+        return data
+
+    def repl(m: "re.Match[bytes]") -> bytes:
+        """Relocate one match when its name is a dir the AppImage ships and the host lacks."""
+        # The longest leading part of the name that the AppImage ships as etc/<name>:
+        # Amphetamine keeps "/etc/amphetamine" in a fixed-size char array, so "rb" (the
+        # next string) follows without a NUL.
+        word = m.group(1).decode("ascii", "replace")
+        for n in range(len(word), min(len(word), 3) - 1, -1):
+            name = word[:n]
+            if (appdir / "etc" / name).is_dir():
+                if (host_root / "etc" / name).exists():
+                    return m.group(0)
+                return b"etc//" + m.group(1)
+        return m.group(0)
+
+    return _OWN_ETC_RE.sub(repl, data)
+
+
+def link_usr_etc(appdir: Path) -> bool:
+    """usr/etc -> ../etc, for programs whose own /etc/<name>/ became `etc//<name>/`."""
+    link = appdir / "usr/etc"
+    if link.exists() or link.is_symlink() or not (appdir / "etc").is_dir():
+        return False
+    link.symlink_to("../etc")
+    return True
 
 
 def write_stable_usr_marker(appdir: Path) -> None:
@@ -3830,6 +3922,8 @@ def apply_binpatch_files(appdir: Path, patterns: Sequence[str]) -> int:
     """
     count = 0
     appdir_resolved = appdir.resolve()
+    patterns = list(patterns)
+    queued = {p.strip().lstrip("/") for p in patterns}
     for pattern in patterns:
         rel = pattern.strip().lstrip("/")
         matches = sorted(p for p in appdir.glob(rel) if p.is_file() and not p.is_symlink())
@@ -3849,9 +3943,22 @@ def apply_binpatch_files(appdir: Path, patterns: Sequence[str]) -> int:
                     write_stable_usr_marker(appdir)
                     log.info("binpatch_files: shell script %s now finds its /usr paths in the AppImage (%s)",
                              rel_p, _describe_usr_strings(data))
+                    # A bundled shell launcher it runs by its /usr path gets the same
+                    # treatment (v1.1.19): DavMail's davmail runs /usr/bin/davmail-server,
+                    # another package's script, which runs /usr/bin/java.
+                    for m in re.finditer(rb"/usr/(?:bin|sbin|games)/[A-Za-z0-9._+-]+", data):
+                        target = m.group().decode("ascii")[1:]
+                        tp = appdir / target
+                        if (target not in queued and tp.is_file() and not tp.is_symlink()
+                                and is_shell_script(tp.read_bytes()[:4096])):
+                            queued.add(target)
+                            patterns.append(target)
                 else:
                     log.info("binpatch_files: relocated /usr -> ././ in %s (%s)", rel_p,
                              _describe_usr_strings(data))
+                    if b"etc//" in patched and b"etc//" not in data and link_usr_etc(appdir):
+                        log.info("binpatch_files: %s reads its own /etc dir from the AppImage "
+                                 "(usr/etc -> ../etc)", rel_p)
             else:
                 log.debug("binpatch_files: no /usr strings in %s", p.relative_to(appdir))
     return count

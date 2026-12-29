@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.1.18`  
+**Version:** `1.1.19`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -43,7 +43,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.1.18.zip -d pydeb2ai
+unzip pydeb2ai-v1.1.19.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -134,7 +134,7 @@ The exit code is 1 when any build failed. With several recipes `-o` must be a di
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.1.18` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.1.19` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -339,6 +339,11 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
 * Since v1.1.13 an `Exec=gapplication launch <app-id> ...` line is rewritten to the program the bundled `usr/share/dbus-1/services/<app-id>.service` names (its `usr/bin` name when one links to it), keeping the `.desktop` arguments, and `DBusActivatable=true` is dropped: `gapplication launch` asks the session bus to start the app, which only works when the package is installed. gjs launchers' `imports.package.init({prefix: "/usr", libdir: ...})` paths become `(GLib.getenv("APPDIR") || "") + "/usr..."`, so gjs loads the app's GResource files from the AppImage. GNOME Maps quit with "The name org.gnome.Maps was not provided by any .service files" and then "Unable to load file ... resource:///org/gnome/Maps/src/main.js". `--draft` no longer guesses `startup_wm_class: gapplication`.
 * Since v1.1.13 AppRun sets `LIBGWEATHER_LOCATIONS_PATH` to the bundled `usr/lib/<triplet>/gweather-locations/Locations.bin` (since v1.1.16 also `usr/lib/<triplet>/libgweather-4/Locations.bin`, where trixie keeps it) (unless the recipe sets it). libgweather has that path compiled in as `/usr/...`, and GNOME Maps aborted with "Failed to open database .../Locations.bin" on a host without `gweather-locations` as soon as it looked up a place.
 * Since v1.1.13 `--draft` writes a note when the app's dependency tree has a package whose part runs as its own D-Bus daemon (evolution-data-server, ksystemstats, gnome-keyring, geoclue-2.0, gnome-online-accounts, localsearch): D-Bus starts only the host's copy, so a host without the package loses that part. GNOME Contacts on a host without Evolution Data Server closed its setup window.
+* Since v1.1.19 the main `.desktop` file may carry a version number after the app's name (`org.kde.kmail2.desktop` for `kmail`; KMail's AppImage had started KTNEF), and `Actions=` names without a `[Desktop Action ...]` group are dropped instead of stopping the build (Kylin Burner).
+* Since v1.1.19 a shell launcher's sibling programs named by their full path count for `--draft`'s `binpatch_files`, and the build also relocates the bundled shell scripts a patched launcher runs (DavMail's `davmail` → `davmail-server` → `/usr/bin/java`). When no package ships `usr/bin/java` but a Java runtime is bundled, the build links it.
+* Since v1.1.19 the automatic `binpatch_files` for dependency libraries that name bundled dirs also runs under `bundle_libc` without `chdir_usr`, and turns `chdir_usr` on unless the recipe sets it (Image Analyzer's libmirage plugins). A binpatched program's own `/etc/<name>` dir that only the AppImage ships is read from it through a `usr/etc` link (Amphetamine).
+* Since v1.1.19 AppRun starts the bundled D-Bus session services that the host's bus cannot start, such as evolution-data-server for GNOME Notes or GNOME Terminal's own server, and stops them when the app quits (the app's own server keeps running and quits by itself). Desktop services such as portals, keyrings, wallets, dconf, search and accessibility are left to the host.
+* Since v1.1.19 `--draft` adds the plugin packages that a direct dependency library recommends when they are built from that library's own source (Kontact's `libgrantleetheme-plugins`), and links Endless Sky's data into `usr/`, where it looks for it.
 * Since v1.1.18 Python data paths are relocated in more forms: a raw string (`r"/usr/share/x"`, eric), a bare `"/usr/share"` in a module that also names a data dir the AppImage ships (Hamster's `DATA_DIR`), and `os.path.join("/", "usr", ...)` (Bookletimposer). A Python launcher in `usr/bin` is no longer binpatched when the build can rewrite its paths, because `'.' + "/usr/share/x"` broke (Video Downloader). A program that reads `$APPDIR` itself (FreedroidRPG) is not binpatched either.
 * Since v1.1.18 a shell launcher that a `usr/bin` link or a `.desktop` `Exec=` points to outside the bin dirs is relocated like the others (Kupfer, Fracatux), and such an `Exec=` program gets a `usr/bin` link. A Tcl script that sh restarts with `exec wish "$0"` gets its `/usr` and own `/etc` paths as `$::env(PYDEB2AI_USR)` instead of a shell line Tcl would read (tkrev). A binpatched game in `usr/games` gets a `usr/games/share` link for paths it opens after changing into its own folder (Lugaru).
 * Since v1.1.17 the build rewrites `/usr` paths in bundled Tcl `pkgIndex.tcl` files to paths relative to the index (`$dir`), when they name a bundled file (Debian's Tk index loads `libtk8.6.so` by its full path), and binpatch also relocates `/usr/...` strings stored as UTF-16 (Qt's `QStringLiteral`) when they name a bundled file. A `wrap_bins:` pattern wraps only programs, never the shared libraries it matches. Python paths that the build or `--draft` rewrites are found from the module's real file (`realpath`), so they work when the module is started through a link. `.desktop` files are validated after the `Exec=` clean-up, which now also unwraps `sh -c '...'` (single quotes) and its `NAME=value` assignments (those naming `/usr` are dropped). Excluded libraries that a bundled Python module opens with ctypes by name (`'libusb-1.0.so.0'`) are listed among the libraries the host must provide.
@@ -918,6 +923,7 @@ All tests use Python's built-in `unittest` module and verify:
 * The v1.1.12 lessons from 30 hard resolute apps on trixie: the Guile and `MATPLOTLIBRC` AppRun blocks, matplotlib's data dir and R's home relocated, libpeas plugin loaders, typelib packages and UTF-16 Qt SQL names in `--draft`, Python constants under `usr/lib` (`tests/test_v1112.py`)
 * The v1.1.13 lessons from 30 hard forky apps on trixie: `#!` launchers with a host interpreter, `Implements=`, `gapplication launch` and gjs `imports.package.init`, and the D-Bus daemon note in `--draft` (`tests/test_v1113.py`)
 * The v1.1.18 lessons from the first try of v1.1.17 on a fourth set of 90 new apps: raw strings, bare `/usr/share` and split `os.path.join` in Python, Python launchers left to the literal rewrite, linked and `Exec=` shell launchers, Tcl-in-sh scripts, `usr/games/share`, `$APPDIR`-aware programs (`tests/test_v1118.py`)
+* The v1.1.19 lessons from the first try of v1.1.18 on a fifth set of 90 new apps: versioned `.desktop` names, undefined actions, shell launcher chains and the bundled Java link, the app's own `/etc`, library plugins, bundled D-Bus services, Endless Sky's data (`tests/test_v1119.py`)
 * The v1.1.17 lessons from the first try of v1.1.16 on a third set of 90 new apps: `wrap_bins` patterns, `realpath` in Python paths, Tcl `pkgIndex.tcl`, ctypes host libraries, `sh -c` Exec lines, recommends of packages without Depends, UTF-16 binpatch (`tests/test_v1117.py`)
 * The v1.1.16 lessons from the first try of v1.1.15 on 90 new apps: JNI dirs, `/etc/xdg`, aspell and Tesseract data, Tcl modules, Perl diagnostics, `usr/bin/share` under `loader_in_bin`, `prefix=/usr` launchers, `gweather-locations` (`tests/test_v1116.py`)
 * The v1.1.15 lessons from 90 fresh apps on trixie: Java runtime, jar manifests and executable jars, Python `/usr` paths and `find_library`, GStreamer for gi apps, `.desktop` repairs, linked doc files, `TCLLIBPATH`, static programs, Qt5 SVG, the QtWebEngine data dir and `--clean-deb-cache` (`tests/test_v1115.py`)

@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.1.18, 2026-12-29)
+## Current State (v1.1.19, 2026-12-29)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 610 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 628 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -1013,3 +1013,15 @@ The first try of v1.1.17 (main 94ac036) on a fourth set of 90 apps no earlier ro
 * **Not fixed:** ASC (PhysFS ignores its relocated search path), Hamster (now loads its UI, but needs its `org.gnome.Hamster` D-Bus service, which only the installed package registers), Batmon.app (GNUstep). Tor Browser Launcher works when the host has gnupg, which desktops have; the test desktop lacked it.
 * **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 12 tests in `tests/test_v1118.py` (610 total); a v1.1.15 test now expects Python launchers to be left to the literal rewrite.
 
+## v1.1.19 (2026-12-29)
+The first try of v1.1.18 (main 227bcdc) on a fifth set of 90 apps no earlier round had tried (30 hard resolute, 30 hard forky, 15 + 15 random; plain drafts built and started on trixie and on their own distro): testable 22/22, 19/25, 22/26. Simone picked fixes 1-9.
+* **Versioned `.desktop` names (`appdir._desktop_rank`):** a last name part `<app><digits>` counts as named after the app. KMail's `org.kde.kmail2.desktop` had lost to `org.kde.ktnef.desktop`, so the AppImage started KTNEF.
+* **Undefined actions (`appdir._drop_undefined_actions`):** `Actions=` names without a `[Desktop Action X]` group are dropped (Kylin Burner's `Video`; desktop-file-validate stopped the build).
+* **Shell launcher chains (`drafter`, `appdir.apply_binpatch_files`, `appdir.link_bundled_java`):** in a shell launcher every `/usr/(s)bin|games/X` path but `/usr/bin/env` counts for `binpatch_files`; after a shell script is patched, the bundled shell scripts it names are patched too; `usr/bin/java` links to the bundled JRE (before binpatch_files) when no package ships it. DavMail: `davmail` → `davmail-server` → `/usr/bin/java`: "not found".
+* **Automatic relocation under bundle_libc (`cli`, `recipe.chdir_usr_set`):** the dependency-library `binpatch_files` also run with `bundle_libc` and no `chdir_usr`; when they patch anything, `chdir_usr` is turned on and AppRun rewritten, unless the recipe sets `chdir_usr`. Image Analyzer's libmirage had `/usr/lib/x86_64-linux-gnu/libmirage-3.2` compiled in ("no parser found").
+* **The app's own `/etc` (`appdir._relocate_own_etc`, `link_usr_etc`):** in binpatched ELF files `/etc/<name>` becomes the same-length `etc//<name>` when the AppDir has etc/<name> and the host has not (the longest such prefix of the word, since Amphetamine keeps `/etc/amphetamine` in a fixed array followed by `rb`); `usr/etc` links to `../etc`. Amphetamine had crashed in fseek() on the NULL file.
+* **Library plugins (`drafter`):** Recommends with `-plugin` in the name, built from the same source as a direct dependency, are added. Kontact: `libgrantleetheme-plugins`, `libkdepim-plugins` ("Plugin library 'kde_grantlee_plugin' not found", empty summary).
+* **Bundled D-Bus services (`apprun.bundled_dbus_services`, `sh_start_dbus_services`, `cli`):** AppRun starts the services in usr/share/dbus-1/services whose names the session bus neither has nor can activate, waits up to 3 s for them, and stops them when the app exits; the app's own server (named like its .desktop file, `+` in the list) keeps running. Portals, keyrings, wallets, dconf, Xfconf, JACK, LocalSearch/Tracker, kded, a11y, gvfs and search providers are skipped; under bundle_libc the service programs get ld-linux shims. GNOME Notes needed evolution-data-server's registry and calendar factories; GNOME Terminal's client exited with no window.
+* **Endless Sky (`drafter._DATA_BESIDE_EXE_APPS`):** a draft `script:` links usr/share/games/endless-sky/* into usr/; the game looks for credits.txt from its executable's folder up ("Unable to find the resource directories!").
+* **Not a bug:** Scantpaper's main window waits behind its own "missing optional tools" dialog (djvulibre-bin, unpaper, qpdf).
+* **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 18 tests in `tests/test_v1119.py` (628 total).
