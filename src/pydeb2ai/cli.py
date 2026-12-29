@@ -76,6 +76,7 @@ from .appdir import (
     drop_python_sitecustomize_links,
     install_qtwebengine_libc_shim,
     install_wrap_bins_shims,
+    link_bundled_java,
     link_kf_kioexec,
     link_openssl_dir,
     relocate_gjs_package_init,
@@ -114,7 +115,9 @@ from .appdir import (
 )
 from .lint import run_lint
 from .manifest import build_manifest, check_outdated, log_outdated, write_manifest
-from .apprun import apprun_is_generated, detect_private_lib_dirs, install_host_env_helpers, write_apprun
+from .apprun import (
+    apprun_is_generated, bundled_dbus_services, detect_private_lib_dirs, install_host_env_helpers, write_apprun,
+)
 from .apt import (
     AptIndex,
     AptResolver,
@@ -764,6 +767,8 @@ def run_build(args: argparse.Namespace) -> int:
         if recipe.prune_docs:
             prune_doc_dirs(appdir)
         drop_python_sitecustomize_links(appdir)
+        # Before binpatch_files: a shell launcher's /usr/bin/java is then a bundled path.
+        link_bundled_java(appdir)
         if recipe.binpatch_files:
             apply_binpatch_files(appdir, recipe.binpatch_files)
 
@@ -793,13 +798,25 @@ def run_build(args: argparse.Namespace) -> int:
         install_jar_launchers(appdir)
         # AppRun already cd's into usr/: relocate, too, the bundled files that name a
         # bundled /usr dir this host lacks (Stellarium's libindiclient, v1.1.3).
-        if chdir_usr and not recipe.binpatch and recipe.auto_binpatch_files:
+        if not recipe.binpatch and recipe.auto_binpatch_files and (chdir_usr or bundle_libc):
             auto_files = auto_relocation_files(
                 appdir, compiled_usr_paths(appdir, env_covered_paths(apprun_env)))
             # Plugin loaders found from the bare libdir (libpeas, v1.1.12).
             for lib_file, lib_dirs in plugin_loader_lib_files(appdir).items():
                 auto_files.setdefault(lib_file, lib_dirs)
-            if auto_files:
+            if auto_files and not chdir_usr and not recipe.chdir_usr_set:
+                # v1.1.19 (Image Analyzer): a bundled dependency library that names a
+                # bundled dir by its host path (libmirage's plugin dir) needs the same
+                # relocation as the app's own files, so AppRun now cd's into usr/ too.
+                log.info("binpatch_files (automatic): AppRun now changes into usr/ for the "
+                         "relocated files below (chdir_usr: false turns this off)")
+                chdir_usr = True
+                write_apprun(
+                    appdir=appdir, bundle_libc=bundle_libc, union=recipe.union, arch=system_arch,
+                    env=apprun_env, cache_dir=cache_dir, binpatch=recipe.binpatch,
+                    chdir_usr=chdir_usr, restore_host_env=recipe.restore_host_env,
+                )
+            if auto_files and chdir_usr:
                 log.info("binpatch_files (automatic): %s name bundled dirs this host lacks (%s); "
                          "auto_binpatch_files: false turns this off",
                          ", ".join(Path(f).name for f in auto_files),
@@ -840,6 +857,11 @@ def run_build(args: argparse.Namespace) -> int:
             auto_wrap_path_bins(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
             # ... and every program outside them that a bundled file names (kioworker, ...).
             auto_wrap_named_helpers(appdir, bundle_libc=bundle_libc, extra_lib_dirs=shim_lib_dirs)
+            # ... and the bundled D-Bus services AppRun may start (v1.1.19, GNOME Notes' EDS).
+            svc_progs = sorted({cmd.split()[0] for _, cmd in bundled_dbus_services(appdir)})
+            if svc_progs:
+                install_wrap_bins_shims(appdir, svc_progs, bundle_libc=bundle_libc,
+                                        extra_lib_dirs=shim_lib_dirs, quiet=True)
         # A copy of ld-linux in usr/bin, preferred by AppRun and every shim, so apps see
         # usr/bin as their own executable's directory (/proc/self/exe).
         install_loader_in_bin(appdir, bundle_libc=bundle_libc, enabled=recipe.loader_in_bin)

@@ -3,6 +3,20 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.19 (2026-12-29)
+
+Lessons from the first try of v1.1.18 on a fifth set of 90 new apps (30 hard resolute, 30 hard forky, 30 random) built from plain drafts on Debian trixie.
+
+### Fixed
+* The draft picks the app's own `.desktop` file when its name has a version number (KMail started KTNEF).
+* A `.desktop` file that lists an action without its section builds (Kylin Burner).
+* Shell launchers that run other bundled launchers, and launchers that run `/usr/bin/java`, use the AppImage's programs (DavMail).
+* Libraries that name bundled plugin folders find them under `bundle_libc` too (Image Analyzer).
+* Programs find their own config folder in `/etc` when only the AppImage has it (Amphetamine).
+* Apps whose libraries recommend their own plugins get them (Kontact's empty summary page).
+* Apps that need bundled D-Bus services start them (GNOME Notes with evolution-data-server, GNOME Terminal with its own server).
+* Endless Sky finds its data.
+
 ## 1.1.18 (2026-12-29)
 
 Lessons from the first try of v1.1.17 on a fourth set of 90 new apps (30 hard resolute, 30 hard forky, 30 random) built from plain drafts on Debian trixie.
