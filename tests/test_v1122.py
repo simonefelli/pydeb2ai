@@ -157,6 +157,12 @@ class Drafts(unittest.TestCase):
             _touch(r / "usr/bin/elf", b"\x7fELFjava ", 0o755)
             self.assertEqual(_java_launchers(r), ["usr/bin/DoseUtility"])
 
+    def test_kodi_bin_home(self):
+        from pydeb2ai.drafter import _BIN_HOME_APPS
+        env, _why = _BIN_HOME_APPS["kodi"]
+        self.assertEqual(env["KODI_BIN_HOME"].format(triplet="x86_64-linux-gnu"),
+                         "$HERE/usr/lib/x86_64-linux-gnu/kodi")
+
 
 if __name__ == "__main__":
     unittest.main()

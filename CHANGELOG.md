@@ -10,6 +10,7 @@ Fixes from the seventh set of 90 new apps (first try of v1.1.21).
 ### Fixed
 * `.desktop` files with `Type=application` or a misplaced `DBusActivatable=` no longer stop the build (GearHead 2, MystiQ).
 * Programs whose real name ends in `.bin` run with the bundled libraries (Kodi: "libbluray.so.3: cannot open shared object file").
+* Kodi drafts set `KODI_BIN_HOME`, so Kodi finds `kodi-xrandr` and its SSE4 library ("kodi-xrandr: not found").
 * AppImages with only scripts, jars and data build, and drafts add a Java runtime when the app's launchers need one (PixelMed).
 * SDL games that find their data next to their own program get `loader_in_bin` (Blupimania, Planet Blupi: "Game not correctly installed").
 * `.desktop` `Exec=` arguments naming `/usr` files point into the AppImage (Drascula).

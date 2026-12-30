@@ -316,6 +316,15 @@ _SELF_LOCATING_APPS: Dict[str, "tuple[Dict[str, str], str]"] = {
     "qmmp": ({"QMMP_PLUGINS": "$HERE/usr/lib/qmmp/plugins"}, "qmmp finds its plugins through QMMP_PLUGINS"),
 }
 
+# Apps that read their own program folder from a variable (v1.1.22): app -> (env, why).
+# Kodi finds kodi-xrandr and system/libsse4-*.so from its executable's folder, which under
+# bundle_libc is the loader's folder usr/lib/<triplet>/, so it ran ".../kodi-xrandr: not
+# found" and VAAPI's deinterlacing lost its SSE4 copy; KODI_BIN_HOME is its own override.
+_BIN_HOME_APPS: Dict[str, "tuple[Dict[str, str], str]"] = {
+    "kodi": ({"KODI_BIN_HOME": "$HERE/usr/lib/{triplet}/kodi"},
+             "Kodi finds its helper programs through KODI_BIN_HOME"),
+}
+
 # Apps that look for their data from their own executable's folder up (v1.1.19): app ->
 # (data dir in the AppDir, why). Endless Sky walks up from its executable until a folder
 # holds credits.txt and only special-cases /usr; relocated, its executable is the loader
@@ -1982,6 +1991,12 @@ def draft_recipe_from_index(
             env.setdefault(key, value.format(triplet=triplet))
         self_locating_note = f"# No binpatch_files: {why}, so AppRun keeps the caller's folder."
         log.info("Draft: no binpatch_files for %s (%s)", target_pkg, why)
+
+    bin_home = _BIN_HOME_APPS.get(target_pkg)
+    if bin_home:
+        for key, value in bin_home[0].items():
+            env.setdefault(key, value.format(triplet=triplet))
+        log.info("Draft: env for %s (%s)", target_pkg, bin_home[1])
 
     lines.append(f"app: {target_pkg}")
     if bundle_libc:

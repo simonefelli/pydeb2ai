@@ -8,7 +8,7 @@
 
 ## Current State (v1.1.22, 2026-12-30)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 663 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 664 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -1057,4 +1057,5 @@ The real first try of v1.1.21 on a seventh set of 90 new apps (project files fir
 * **UTF-32 strings (`appdir._binpatch_utf32`):** `/usr/...` stored as UTF-32LE is relocated when the AppDir has the path (QuteMol's `wxT("/usr/share/qutemol/")`: "Failed to load image").
 * **Games that change into their data dir (`appdir.link_share_in_chdir_dirs`, `relocate_named_config_files`):** for binpatched programs (not libraries) that import `chdir`, each `usr/share/...` dir their relocated strings name gets `share -> <relpath to usr/share>` unless the name is taken (Asylum chdirs into `././/share/games/asylum` and then again from there). For every binpatched program, text config files (`.inp .conf .cfg .ini .rc`, under 1 MB, no NUL) named by its relocated strings, or directly in a dir they name, get the same-length relocation (projectM's `config.inp`: "Playlist File Error").
 * **Not fixed:** Maze of Galious (finds its data now, but picks a `(null)` graphics theme), GearHead 2 (FreePascal `EInvalidOp` at start under trixie's Mesa, cause not traced), Skycat, Tux Typing (`/var/games/tuxtype`), DreamChess, ASC, Lifeograph.
-* **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 13 tests in `tests/test_v1122.py` (663 total).
+* **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 14 tests in `tests/test_v1122.py` (664 total).
+* **Kodi `KODI_BIN_HOME` (after Simone's trixie check):** Kodi builds its program folder from its executable, which under `bundle_libc` is the loader in `usr/lib/<triplet>/`, so `kodi-xrandr` and `system/libsse4-*.so` were not found. `drafter._BIN_HOME_APPS` adds `KODI_BIN_HOME: "$HERE/usr/lib/<triplet>/kodi"` to the draft's `env:`. Kodi crashed on Simone's AMD desktop only while quitting ("corrupted size vs. prev_size"), after playing video with VA-API; not reproduced without a GPU.
