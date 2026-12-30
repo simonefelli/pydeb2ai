@@ -487,6 +487,8 @@ class DebInspection:
     polkit_actions: List[str] = field(default_factory=list)
     # The window class the build should write as StartupWMClass= ("" when none, v1.1.10).
     startup_wm_class: str = ""
+    # The .desktop file id when it is an app ID (org.gnome.Notes), v1.1.21.
+    desktop_app_id: str = ""
     # The app's own Python modules naming a path the package ships, as a quoted string
     # literal (v1.1.8): module -> the paths. The draft rewrites them in `script:`.
     python_data_paths: Dict[str, List[str]] = field(default_factory=dict)
@@ -632,6 +634,10 @@ def _host_state_hits(data: bytes, etc_files: Sequence[str]) -> List[str]:
 # `gi.require_version("Adw", "1")` (PyGObject) and `gi://Gtk?version=4.0` (GJS modules).
 _GI_REQUIRE_RE = re.compile(r"""^([ \t]*).*?require_version\(\s*["']([A-Za-z][A-Za-z0-9]*)["']\s*,\s*["']([0-9][0-9.]*)["']""", re.M)
 _GJS_GI_URI_RE = re.compile(r"""gi://([A-Za-z][A-Za-z0-9]*)\?version=([0-9][0-9.]*)""")
+# Perl's `Glib::Object::Introspection->setup(basename => 'Notify', version => '0.7', ...)`
+# (Auto Multiple Choice asks for libnotify this way, v1.1.21).
+_PERL_GI_SETUP_RE = re.compile(
+    r"""basename\s*=>\s*["']([A-Za-z][A-Za-z0-9]*)["']\s*,\s*version\s*=>\s*["']([0-9][0-9.]*)["']""")
 _GI_DEP_RE = re.compile(r"^([A-Za-z][A-Za-z0-9]*)-([0-9][0-9.]*)$")
 
 
@@ -672,7 +678,7 @@ def scan_gi_namespaces(root_dir: Path) -> Tuple[Dict[str, str], Dict[str, str]]:
             continue
         for dep in deps:
             found.setdefault(dep, typelib.relative_to(root_dir).as_posix())
-    files = [p for p in sorted(root_dir.rglob("*")) if p.suffix in (".py", ".js")]
+    files = [p for p in sorted(root_dir.rglob("*")) if p.suffix in (".py", ".js", ".pm", ".pl")]
     usr_bin = root_dir / "usr/bin"
     if usr_bin.is_dir():
         files += sorted(p for p in usr_bin.iterdir() if p.suffix not in (".py", ".js"))
@@ -682,7 +688,7 @@ def scan_gi_namespaces(root_dir: Path) -> Tuple[Dict[str, str], Dict[str, str]]:
         try:
             with path.open("rb") as fh:
                 head = fh.read(2)
-            if path.suffix not in (".py", ".js") and head != b"#!":
+            if path.suffix not in (".py", ".js", ".pm", ".pl") and head != b"#!":
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -692,6 +698,9 @@ def scan_gi_namespaces(root_dir: Path) -> Tuple[Dict[str, str], Dict[str, str]]:
             (optional if m.group(1) else found).setdefault(f"{m.group(2)}-{m.group(3)}", rel)
         for m in _GJS_GI_URI_RE.finditer(text):
             found.setdefault(f"{m.group(1)}-{m.group(2)}", rel)
+        if "Introspection" in text:
+            for m in _PERL_GI_SETUP_RE.finditer(text):
+                found.setdefault(f"{m.group(1)}-{m.group(2)}", rel)
     found = {ns: f for ns, f in found.items() if ns not in own}
     return found, {ns: f for ns, f in optional.items() if ns not in own and ns not in found}
 
@@ -1050,6 +1059,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         qml_imports=sorted(qml_imports),
         root_program=root_program,
         startup_wm_class=guess_startup_wm_class(root_dir, desktop_files, pkg_name),
+        desktop_app_id=desktop_app_id_for_wm_class(root_dir, desktop_files, pkg_name),
         polkit_actions=sorted(p.name for p in (root_dir / "usr/share/polkit-1/actions").glob("*.policy")),
         usr_strings=usr_strings,
         python_imports=py_always,
@@ -1144,6 +1154,33 @@ def guess_startup_wm_class(root_dir: Path, desktop_files: Sequence[str], pkg_nam
     return prog
 
 
+_APP_ID_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+){2,}")
+
+
+def desktop_app_id_for_wm_class(root_dir: Path, desktop_files: Sequence[str], pkg_name: str) -> str:
+    """The main .desktop file's id when it is an app ID with no StartupWMClass=, else "" (v1.1.21).
+
+    GTK 4 apps name their windows after their GApplication ID, which is the .desktop
+    file's name: GNOME Notes (bijiben) shows `org.gnome.Notes`, GNOME Mines
+    `org.gnome.Mines`, Déjà Dup `org.gnome.DejaDup`. The draft used the program's
+    name there (`bijiben`), so docks lost the icon once an integrator renamed the file.
+    """
+    paths = [p for p in (root_dir / f for f in desktop_files) if p.is_file()]
+    if not paths:
+        return ""
+    desk = sorted(paths, key=lambda p: _desktop_rank(p, pkg_name))[0]
+    desktop_id = desk.name[:-len(".desktop")]
+    if not _APP_ID_RE.fullmatch(desktop_id):
+        return ""
+    for line in desk.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("[") and line != "[Desktop Entry]":
+            break
+        if line.startswith("StartupWMClass=") or line.lower() == "terminal=true":
+            return ""
+    return desktop_id
+
+
 def _is_helper_program(path: Path) -> bool:
     """True for a dynamically linked, executable program (not a shared library).
 
@@ -1206,13 +1243,17 @@ def _is_static_elf(path: Path) -> bool:
     return 1 in types and not types & {2, 3}  # PT_LOAD, no PT_DYNAMIC / PT_INTERP
 
 
-def app_source_packages(index: AptIndex, entry: PackageEntry, deps: Set[str]) -> List[str]:
+def app_source_packages(index: AptIndex, entry: PackageEntry, deps: Set[str],
+                        data: bool = False) -> List[str]:
     """The app's sibling packages worth inspecting: same source package, installed.
 
     That is the packages built from the app's source (`Source:` field) that the draft
     bundles, as dependencies or as Recommends it adds: OBS's `libobs0t64` and
     `obs-plugins`, GIMP's `libgimp-3.0-0`. Architecture-independent (`_all.deb`) data
-    packages hold no programs and are skipped, as are -dev/-dbg/-doc packages.
+    packages hold no programs and are skipped, as are -dev/-dbg/-doc packages. With
+    `data=True` it returns those `_all.deb` siblings instead, up to 20 MB (v1.1.21: Auto
+    Multiple Choice's Perl code, which asks for the Notify typelib, is in
+    auto-multiple-choice-common).
     """
     src = entry.source or entry.name
     recommended = {alt for group in entry.recommends for alt in group}
@@ -1223,7 +1264,9 @@ def app_source_packages(index: AptIndex, entry: PackageEntry, deps: Set[str]) ->
         sib, _ = index.select_best(name)
         if sib is None or sib.name != name or (sib.source or sib.name) != src:
             continue
-        if sib.filename.endswith("_all.deb"):
+        if sib.filename.endswith("_all.deb") != data:
+            continue
+        if data and sib.size > 20 * 1024 * 1024:
             continue
         out.append(name)
     return out
@@ -1924,7 +1967,12 @@ def draft_recipe_from_index(
         lines.append(f"root_launcher: {root_program}")
         log.info("Draft: root_launcher %s (the .desktop launcher runs it through pkexec)", root_program)
     wm_class = inspection.startup_wm_class if inspection and not root_program else ""
-    if wm_class:
+    app_id_class = inspection.desktop_app_id if inspection and has_gtk4 and not root_program else ""
+    if app_id_class:
+        lines.append("# Window class for docks: GTK 4 names windows after the app ID")
+        lines.append(f"startup_wm_class: {app_id_class}")
+        log.info("Draft: startup_wm_class %s (GTK 4 names its windows after the app ID)", app_id_class)
+    elif wm_class:
         lines.append("# Window class for docks (Qt/GTK name windows after the program); the smoke")
         lines.append("# test says if the app's windows use another one")
         lines.append(f"startup_wm_class: {wm_class}")
@@ -2099,6 +2147,22 @@ def draft_recipe(
                         continue
                     if sib_insp is not None:
                         inspection.merge(sib_insp)
+                # Data siblings only count for the typelibs their scripts ask for (v1.1.21).
+                for sib_name in app_source_packages(index, entry, _collect_transitive_deps(index, entry),
+                                                    data=True):
+                    sib, _ = index.select_best(sib_name)
+                    try:
+                        sib_insp = inspect_root_deb_entry(sib) if sib is not None else None
+                    except Exception as exc:
+                        log.warning("Inspection of %s skipped (%s)", sib_name, exc)
+                        continue
+                    if sib_insp is not None:
+                        for k, v in sib_insp.gi_namespaces.items():
+                            inspection.gi_namespaces.setdefault(k, v)
+                            inspection.gi_optional_namespaces.pop(k, None)
+                        for k, v in sib_insp.gi_optional_namespaces.items():
+                            if k not in inspection.gi_namespaces:
+                                inspection.gi_optional_namespaces.setdefault(k, v)
 
     excl_debs = (data_dir / "excludedeblist") if data_dir else None
     excl_libs = (data_dir / "excludelist") if data_dir else None

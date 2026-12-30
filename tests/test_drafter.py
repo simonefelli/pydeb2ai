@@ -684,6 +684,10 @@ class TestDrafterAppPackagesV1039(unittest.TestCase):
         # -dev and _all.deb siblings are skipped; vlc is another source.
         self.assertEqual(app_source_packages(idx, entry, _collect_transitive_deps(idx, entry)),
                          ["libobs0t64", "obs-plugins"])
+        # v1.1.21: the _all.deb siblings on their own, for the typelibs their scripts ask for.
+        deps = _collect_transitive_deps(idx, entry) | {"obs-studio-data"}
+        self.assertEqual(app_source_packages(idx, entry, deps, data=True), ["obs-studio-data"])
+        self.assertNotIn("obs-studio-data", app_source_packages(idx, entry, deps))
 
     def _inspection(self, td):
         from pydeb2ai.drafter import inspect_extracted_deb

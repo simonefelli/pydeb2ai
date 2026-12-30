@@ -3,6 +3,20 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.21 (2026-12-30)
+
+Lessons from Auto Multiple Choice and GNOME Notes on Simone's trixie machine, and from the apps of the sixth set of 90 that still failed after v1.1.20.
+
+### Fixed
+* Perl apps find their own data dirs in the AppImage, and `prune_docs` keeps the help pages their code opens (Auto Multiple Choice: "File not found" for its help).
+* Help and web links open `$BROWSER`, else the desktop's default browser, when the AppImage bundles Debian's `sensible-browser` and the host has no `x-www-browser` (Auto Multiple Choice).
+* Programs that read `$APPDIR` themselves are no longer relocated, and Debian's `usr/share/games` data is linked where they look (X-Moto: "Package xmoto.bin not found", Mana: crash at start).
+* Links to the app's own `/etc` files point into the AppImage (Filius: NullPointerException at start).
+
+### Changed
+* Drafts of GTK 4 apps set `startup_wm_class:` to the app ID, so docks keep the icon (GNOME Notes: `org.gnome.Notes`, not `bijiben`).
+* SDL games under `bundle_libc` get a window class for docks instead of `ld-linux-x86-64.so.2` (FreedroidRPG and about 20 other games).
+
 ## 1.1.20 (2026-12-30)
 
 Lessons from the first try of v1.1.19 on a sixth set of 90 new apps (30 hard resolute, 30 hard forky, 30 random) built from plain drafts on Debian trixie.

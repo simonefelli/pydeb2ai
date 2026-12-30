@@ -83,7 +83,9 @@ from .appdir import (
     relocate_gjs_package_init,
     relocate_java_wrappers,
     fill_common_license_links,
+    relocate_perl_usr_literals,
     relocate_python_usr_literals,
+    link_appdir_aware_game_data,
     link_bin_share,
     link_games_share,
     link_sibling_programs,
@@ -790,6 +792,7 @@ def run_build(args: argparse.Namespace) -> int:
         # Quoted /usr data paths in every bundled Python module (Gaupol, pyfiglet, v1.1.15).
         relocate_python_usr_literals(appdir)
         env_python_shebangs(appdir)
+        relocate_perl_usr_literals(appdir)
         # ctypes.util.find_library finds the bundled C libraries (Cine, Iotas, v1.1.15).
         patch_ctypes_find_library(appdir)
         relocate_r_home(appdir)
@@ -877,6 +880,8 @@ def run_build(args: argparse.Namespace) -> int:
         # Relocated paths a game opens after changing into usr/games (FreedroidRPG, v1.1.18).
         if chdir_usr:
             link_games_share(appdir, list(recipe.binpatch_files))
+        # $APPDIR/usr/share/<game> for Debian's usr/share/games data (X-Moto, v1.1.21).
+        link_appdir_aware_game_data(appdir)
         # Helpers started from the program's dir (Hedgewars' hwengine, v1.1.16).
         if bundle_libc and recipe.loader_in_bin:
             link_sibling_programs(appdir)
