@@ -12,6 +12,7 @@ Lessons from Auto Multiple Choice and GNOME Notes on Simone's trixie machine, an
 * Help and web links open `$BROWSER`, else the desktop's default browser, when the AppImage bundles Debian's `sensible-browser` and the host has no `x-www-browser` (Auto Multiple Choice).
 * Programs that read `$APPDIR` themselves are no longer relocated, and Debian's `usr/share/games` data is linked where they look (X-Moto: "Package xmoto.bin not found", Mana: crash at start).
 * Links to the app's own `/etc` files point into the AppImage (Filius: NullPointerException at start).
+* Drafts add the GObject typelibs that Perl code asks for, also in the app's data packages (Auto Multiple Choice: "Please install libnotify" at every start).
 
 ### Changed
 * Drafts of GTK 4 apps set `startup_wm_class:` to the app ID, so docks keep the icon (GNOME Notes: `org.gnome.Notes`, not `bijiben`).
