@@ -525,6 +525,20 @@ def safe_file_name(name: str) -> str:
     return text
 
 
+def _desktop_name_value(appdir: Path) -> str:
+    """The root .desktop file's Name= value, unchanged ("" without one)."""
+    for desktop in sorted(appdir.glob("*.desktop")):
+        if not desktop.is_file():
+            continue
+        try:
+            for line in desktop.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("Name=") and line.split("=", 1)[1].strip():
+                    return line.split("=", 1)[1].strip()
+        except OSError:
+            continue
+    return ""
+
+
 def _extract_desktop_app_name(appdir: Path) -> str:
     """Extract AppImage base name from root .desktop Name= (spaces -> '_')."""
     # appimagetool names its output after the desktop file's Name=; do the same so both backends
@@ -692,6 +706,13 @@ def build_type2_appimage(
     # -n (--no-appstream): skip AppStream metadata validation; -v: verbose (the output goes
     # to the DEBUG log).
     cmd.extend(["-n", "-v", str(appdir)])
+    # appimagetool names its output after the .desktop Name=; a "/" in it (HelpMan's
+    # "Manuals / Guides / Tutorials", v1.1.20) made that a path into missing dirs
+    # ("Could not create destination file"). Such a name gets an explicit file name.
+    raw_name = _desktop_name_value(appdir)
+    if "/" in raw_name and not updateinformation:
+        dest_name = f"{safe_file_name(raw_name.replace('/', ' '))}-{version_expanded}-{system_arch}.AppImage"
+        cmd.append(str(work_dir / dest_name))
 
     # Snapshot pre-existing artifacts so leftovers from an earlier (possibly failed)
     # build in work_dir are never moved to the output as if this run produced them.

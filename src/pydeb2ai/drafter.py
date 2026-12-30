@@ -431,7 +431,10 @@ def python_literal_script_lines(module: str, paths: Sequence[str]) -> List[str]:
         pat = path.replace(".", "\\.")
         # Both quote styles; '"'"' is a single quote inside the single-quoted program.
         # v1.1.18 (eric): a raw-string prefix goes too (`r"/usr/..."` became `r__import__`).
-        out.append(f"sed -i -e 's|\\(\\b[rR]\\)\\?\"{pat}\"|{expr}|g' "
+        # v1.1.20 (IDJC): triple quotes first, or `"""/usr/x"""` kept two of each.
+        out.append(f"sed -i -e 's|\\(\\b[rR]\\)\\?\"\"\"{pat}\"\"\"|{expr}|g' "
+                   f"-e 's|\\(\\b[rR]\\)\\?'\"'''\"'{pat}'\"'''\"'|{expr}|g' "
+                   f"-e 's|\\(\\b[rR]\\)\\?\"{pat}\"|{expr}|g' "
                    f"-e 's|\\(\\b[rR]\\)\\?'\"'\"'{pat}'\"'\"'|{expr}|g' {module}")
     return out
 

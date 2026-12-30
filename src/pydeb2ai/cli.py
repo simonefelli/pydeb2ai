@@ -77,6 +77,7 @@ from .appdir import (
     install_qtwebengine_libc_shim,
     install_wrap_bins_shims,
     link_bundled_java,
+    env_python_shebangs,
     link_kf_kioexec,
     link_openssl_dir,
     relocate_gjs_package_init,
@@ -116,7 +117,8 @@ from .appdir import (
 from .lint import run_lint
 from .manifest import build_manifest, check_outdated, log_outdated, write_manifest
 from .apprun import (
-    apprun_is_generated, bundled_dbus_services, detect_private_lib_dirs, install_host_env_helpers, write_apprun,
+    apprun_is_generated, bundled_dbus_services, detect_private_lib_dirs, install_host_env_helpers,
+    install_perl_self_module, write_apprun,
 )
 from .apt import (
     AptIndex,
@@ -787,6 +789,7 @@ def run_build(args: argparse.Namespace) -> int:
         relocate_matplotlib_data(appdir)
         # Quoted /usr data paths in every bundled Python module (Gaupol, pyfiglet, v1.1.15).
         relocate_python_usr_literals(appdir)
+        env_python_shebangs(appdir)
         # ctypes.util.find_library finds the bundled C libraries (Cine, Iotas, v1.1.15).
         patch_ctypes_find_library(appdir)
         relocate_r_home(appdir)
@@ -862,6 +865,9 @@ def run_build(args: argparse.Namespace) -> int:
             if svc_progs and bundle_libc:
                 install_wrap_bins_shims(appdir, svc_progs, bundle_libc=bundle_libc,
                                         extra_lib_dirs=shim_lib_dirs, quiet=True)
+        # A bundled perl re-run by its scripts as $^X (v1.1.20, Auto Multiple Choice).
+        if bundle_libc:
+            install_perl_self_module(appdir)
         # A copy of ld-linux in usr/bin, preferred by AppRun and every shim, so apps see
         # usr/bin as their own executable's directory (/proc/self/exe).
         install_loader_in_bin(appdir, bundle_libc=bundle_libc, enabled=recipe.loader_in_bin)

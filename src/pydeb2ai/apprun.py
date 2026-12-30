@@ -330,6 +330,8 @@ HOST_ENV_BASE_VARS = (
     "MATPLOTLIBRC",
     "PERLLIB",
     "PERL5LIB",
+    "PERL5OPT",
+    "PYDEB2AI_PERL",
     "PYTHONHOME",
     "PYTHONPATH",
     "PYTHONDONTWRITEBYTECODE",
@@ -563,6 +565,27 @@ _SH_PYTHON = (
     "fi\n"
 )
 
+PERL_SELF_MODULE = "PyDeb2AIPerlSelf"
+_PERL_SELF_MODULE_TEXT = (
+    "package PyDeb2AIPerlSelf;  # pydeb2ai (v1.1.20): $^X is the perl shim, not the bundled loader\n"
+    "$^X = $ENV{PYDEB2AI_PERL} if defined $ENV{PYDEB2AI_PERL} && -x $ENV{PYDEB2AI_PERL};\n"
+    "1;\n"
+)
+
+
+def install_perl_self_module(appdir: Path) -> bool:
+    """Write the module that gives a bundled perl under bundle_libc the right $^X (v1.1.20)."""
+    perl = appdir / "usr/bin/perl"
+    if not (perl.exists() or perl.is_symlink()):
+        return False
+    target = appdir / "usr/lib/pydeb2ai/perl" / (PERL_SELF_MODULE + ".pm")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(_PERL_SELF_MODULE_TEXT, encoding="utf-8")
+    log.info("Bundled perl: %s sets $^X to the perl shim (scripts that re-run perl)",
+             target.relative_to(appdir).as_posix())
+    return True
+
+
 # Bundled Perl modules (v1.1.7, frozen-bubble). Debian's perl has its module dirs
 # compiled in as /usr/..., so a bundled perl or the host's sees only the host's modules
 # ("Can't locate Data/Dumper.pm", "Compress/Bzip2.pm"). PERL5LIB lists the bundled dirs
@@ -575,6 +598,14 @@ _SH_PERL5LIB = (
     '    if [ -d "$_PERL_DIR" ]; then _PERL_DIRS="${_PERL_DIRS:+$_PERL_DIRS:}$_PERL_DIR"; fi\n'
     '  done\n'
     '  if [ -n "$_PERL_DIRS" ]; then export PERL5LIB="$_PERL_DIRS${PERL5LIB:+:$PERL5LIB}"; fi\n'
+    # v1.1.20 (Auto Multiple Choice): under bundle_libc perl's $^X is the bundled
+    # loader, so `exec($^X, $script)` ran ld-linux on a Perl file ("invalid ELF
+    # header"). A one-line module, loaded through PERL5OPT, sets $^X to the perl shim.
+    '  if [ -f "$HERE/usr/lib/pydeb2ai/perl/' + PERL_SELF_MODULE + '.pm" ]; then\n'
+    '    export PERL5LIB="$HERE/usr/lib/pydeb2ai/perl${PERL5LIB:+:$PERL5LIB}"\n'
+    '    export PERL5OPT="-M' + PERL_SELF_MODULE + '${PERL5OPT:+ $PERL5OPT}"\n'
+    '    export PYDEB2AI_PERL="$HERE/usr/bin/perl"\n'
+    '  fi\n'
     '  unset _PERL_DIRS _PERL_DIR\n'
     'fi\n'
 )
