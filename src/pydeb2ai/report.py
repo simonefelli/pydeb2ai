@@ -905,6 +905,11 @@ def auto_relocation_files(
             data = path.read_bytes()
         except OSError:
             continue
+        if data[:4] == b"\x7fELF" and b"\x00APPDIR\x00" in data:
+            # v1.1.21 (X-Moto): an AppImage-aware program puts $APPDIR in front of its
+            # compiled-in /usr paths itself; binpatch made that "$APPDIR././/share".
+            log.debug("Not relocating %s: it reads $APPDIR itself", rel)
+            continue
         safe = True
         for token in _usr_tokens(data):
             if token.startswith("/usr/local") or token == "/usr/bin/env":

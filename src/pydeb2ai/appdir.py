@@ -1640,6 +1640,51 @@ def link_games_share(appdir: Path, binpatched: Sequence[str]) -> bool:
     return True
 
 
+def link_appdir_aware_game_data(appdir: Path) -> List[str]:
+    """Link usr/share/<name> to games/<name> for an AppImage-aware game (v1.1.21).
+
+    X-Moto reads `$APPDIR/usr/share/xmoto/xmoto.bin` when APPDIR is set, but Debian
+    keeps game data in usr/share/games/xmoto ("Package xmoto.bin not found"). When a
+    bundled program reads $APPDIR itself, each usr/share/games/<name> with no
+    usr/share/<name> gets that link. Returns the links made.
+    """
+    games = appdir / "usr/share/games"
+    if not games.is_dir() or games.is_symlink():
+        return []
+    aware = False
+    for d in ("usr/games", "usr/bin"):
+        dd = appdir / d
+        if not dd.is_dir():
+            continue
+        for prog in sorted(dd.iterdir()):
+            if prog.is_symlink() or not prog.is_file():
+                continue
+            try:
+                data = prog.read_bytes()
+            except OSError:
+                continue
+            if data[:4] == b"\x7fELF" and b"\x00APPDIR\x00" in data:
+                aware = True
+                break
+        if aware:
+            break
+    if not aware:
+        return []
+    made: List[str] = []
+    for sub in sorted(games.iterdir()):
+        if not sub.is_dir():
+            continue
+        link = appdir / "usr/share" / sub.name
+        if link.exists() or link.is_symlink():
+            continue
+        link.symlink_to(f"games/{sub.name}")
+        made.append(link.relative_to(appdir).as_posix())
+    if made:
+        log.info("%s link(s) to usr/share/games: the app reads its data from $APPDIR/usr/share",
+                 ", ".join(made))
+    return made
+
+
 def link_sibling_programs(appdir: Path) -> List[str]:
     """Link the programs next to the app's real executable into usr/bin (v1.1.16).
 
@@ -3157,6 +3202,151 @@ _PY_SHEBANG_RE = re.compile(rb"#![ \t]*/usr/bin/(python3(?:\.[0-9]+)?)[ \t]*\n")
 _PY_STDLIB_DIR_RE = re.compile(r"^usr/lib/python3\.[0-9]+/")
 
 
+
+# --- v1.1.21: quoted /usr data paths in bundled Perl code -----------------------------
+
+# A whole quoted Perl string that is one /usr data path, not after a word character
+# (m"..", q'..') or a backslash. Variables (`$`, `@`) never match, so an interpolated
+# string stays as it is.
+_PERL_USR_LITERAL_RE = re.compile(
+    r"""(?<![\w\\])(?P<q>["'])(?P<path>/usr/(?:share|lib|libexec)/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*/?)(?P=q)""")
+# Perl's own module dirs: their /usr paths are perl's, which the AppRun handles.
+_PERL_CORE_DIR_RE = re.compile(r"^usr/(?:share/perl/|lib/[^/]+/perl(?:-base)?/|share/doc/|share/man/)")
+_PERL_DOC_NAME_RE = re.compile(rb"""["']/usr/share/doc/([A-Za-z0-9][A-Za-z0-9._+-]*)""")
+
+
+def _is_perl_file(path: Path) -> bool:
+    """A Perl module (.pm/.pl) or a script whose first line runs perl."""
+    if path.suffix in (".pm", ".pl"):
+        return True
+    try:
+        with path.open("rb") as fh:
+            head = fh.readline(200)
+    except OSError:
+        return False
+    return head.startswith(b"#!") and b"perl" in head
+
+
+def _perl_files_to_relocate(appdir: Path) -> List[Path]:
+    """Bundled Perl modules and scripts (outside perl's own dirs and the doc dirs)."""
+    files: List[Path] = []
+    usr = appdir / "usr"
+    if not usr.is_dir():
+        return files
+    for dirpath, dirnames, filenames in os.walk(usr):
+        here = Path(dirpath)
+        rel_here = here.relative_to(appdir).as_posix() + "/"
+        if _PERL_CORE_DIR_RE.match(rel_here):
+            dirnames[:] = []
+            continue
+        dirnames.sort()
+        for name in sorted(filenames):
+            p = here / name
+            if p.is_symlink() or not p.is_file():
+                continue
+            try:
+                if p.stat().st_size > 4 * 1024 * 1024:
+                    continue
+            except OSError:
+                continue
+            if _is_perl_file(p):
+                files.append(p)
+    return files
+
+
+def perl_named_doc_dirs(appdir: Path) -> List[str]:
+    """usr/share/doc/<name> dirs that bundled Perl code names as a quoted path (v1.1.21).
+
+    Auto Multiple Choice opens its help from `"/usr/share/doc/auto-multiple-choice"`;
+    prune_docs keeps those dirs so relocate_perl_usr_literals can point there.
+    """
+    doc = appdir / "usr/share/doc"
+    if not doc.is_dir():
+        return []
+    names: Set[str] = set()
+    for p in _perl_files_to_relocate(appdir):
+        try:
+            data = p.read_bytes()
+        except OSError:
+            continue
+        for m in _PERL_DOC_NAME_RE.finditer(data):
+            name = m.group(1).decode("ascii")
+            if (doc / name).is_dir():
+                names.add(name)
+    return sorted(names)
+
+
+def relocate_perl_usr_literals(appdir: Path) -> List[str]:
+    """Point quoted /usr data paths in bundled Perl code into the AppImage; return the files (v1.1.21).
+
+    Auto Multiple Choice keeps its dirs in `%install_dirs` (`"/usr/share/doc/auto-multiple-choice"`,
+    `"/usr/share/auto-multiple-choice/icons"`); on a host without them it fell back to its
+    module dir, and its Help menu opened `.../usr/share/perl5/html/` ("File not found").
+    Each quoted path the AppDir has becomes `(($ENV{APPDIR} // "") . "/usr/...")`, which
+    AppRun's `APPDIR` points into the AppImage. The desktop's shared dirs stay (the
+    app's own usr/share/doc/<name> is relocated when it was bundled), so does a bundled
+    program file (an ELF run by its path needs the bundled loader), POD, comment lines
+    and everything after `__END__`/`__DATA__`.
+    """
+    changed: List[str] = []
+    for p in _perl_files_to_relocate(appdir):
+        try:
+            text = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "/usr/" not in text:
+            continue
+
+        def literal(m: "re.Match[str]") -> str:
+            """The replacement for one quoted /usr path (itself when it stays the host's)."""
+            path = m.group("path")
+            inner = path[len("/usr/"):].rstrip("/")
+            parts = inner.split("/")
+            top = "/".join(parts[:2])
+            own_doc = top == "share/doc" and len(parts) >= 3
+            if (top in _PY_HOST_SHARED_DIRS and not own_doc) or inner.startswith(("share/zoneinfo", "lib/python")):
+                return m.group()
+            target = appdir / "usr" / inner
+            if not (target.exists() or target.is_symlink()):
+                return m.group()
+            if target.is_file() and not target.is_symlink() and _is_elf(target):
+                return m.group()
+            return '(($ENV{APPDIR} // "") . ' + m.group() + ")"
+
+        out: List[str] = []
+        in_pod = False
+        done = False
+        for line in text.splitlines(keepends=True):
+            stripped = line.lstrip()
+            if done:
+                out.append(line)
+                continue
+            if line.startswith("="):
+                in_pod = not line.startswith("=cut")
+                out.append(line)
+                continue
+            if not in_pod and stripped.startswith(("__END__", "__DATA__")):
+                done = True
+                out.append(line)
+                continue
+            if in_pod or stripped.startswith("#") or "/usr/" not in line or "$ENV{APPDIR}" in line:
+                out.append(line)
+                continue
+            out.append(_PERL_USR_LITERAL_RE.sub(literal, line))
+        new = "".join(out)
+        if new == text:
+            continue
+        mode = p.stat().st_mode
+        p.write_text(new, encoding="utf-8")
+        os.chmod(p, stat.S_IMODE(mode))
+        changed.append(p.relative_to(appdir).as_posix())
+    if changed:
+        shown = ", ".join(Path(c).name for c in changed[:6]) + (" ..." if len(changed) > 6 else "")
+        log.info("Perl code finds its quoted /usr data paths in the AppImage through $APPDIR "
+                 "(%d file(s): %s)", len(changed), shown)
+    return changed
+
+
 def env_python_shebangs(appdir: Path) -> List[str]:
     """`#!/usr/bin/python3` -> `#!/usr/bin/env python3` in bundled scripts (v1.1.20).
 
@@ -3946,9 +4136,23 @@ def fill_common_license_links(appdir: Path, host_root: Path = Path("/")) -> List
 def prune_doc_dirs(appdir: Path) -> List[str]:
     """Delete `PRUNE_DOC_DIRS` from the AppDir and return the ones that existed."""
     _keep_linked_doc_files(appdir)
+    # v1.1.21: an app's own doc dir that its Perl code opens (Auto Multiple Choice's help).
+    keep_docs = perl_named_doc_dirs(appdir)
     removed: List[str] = []
     for rel in PRUNE_DOC_DIRS:
         target = appdir / rel
+        if rel == "usr/share/doc" and keep_docs and target.is_dir() and not target.is_symlink():
+            for child in sorted(target.iterdir()):
+                if child.name in keep_docs:
+                    continue
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+            log.info("prune_docs: kept usr/share/doc/%s, which the app's Perl code opens",
+                     ", usr/share/doc/".join(keep_docs))
+            removed.append(rel + " (except the kept dirs)")
+            continue
         if target.is_symlink() or target.is_file():
             target.unlink()
         elif target.is_dir():
@@ -4265,7 +4469,7 @@ def normalize_permissions(appdir: Path) -> None:
 
 # --- Absolute links to bundled files (v1.1.3) ---------------------------------------------
 
-def relativize_bundled_links(appdir: Path) -> List[str]:
+def relativize_bundled_links(appdir: Path, host_root: Path = Path("/")) -> List[str]:
     """Make symlinks whose absolute `/usr/...` target is bundled point at the bundled copy.
 
     Debian packages link shared files by their installed path: wesnoth-data's
@@ -4274,6 +4478,11 @@ def relativize_bundled_links(appdir: Path) -> List[str]:
     the font; the AppDir has it (fonts-lato is bundled). Only `/usr` targets are changed:
     the `usr/lib/ssl -> /etc/ssl` links point at the host on purpose. Returns the
     AppDir-relative links changed.
+
+    v1.1.21: a link to an `/etc` file the AppDir has and the build host lacks also
+    points at the bundled copy. Filius reads `usr/share/filius/config/filius.ini ->
+    /etc/filius.ini` through its class path; on a host without Filius it stopped with
+    a NullPointerException. Directories and files the host has (/etc/ssl) stay.
     """
     changed: List[str] = []
     root = appdir.resolve()
@@ -4284,7 +4493,12 @@ def relativize_bundled_links(appdir: Path) -> List[str]:
             target = os.readlink(path)
         except OSError:
             continue
-        if not target.startswith("/usr/"):
+        if target.startswith("/etc/"):
+            inside = appdir / target.lstrip("/")
+            if (not inside.is_file() or inside.is_symlink()
+                    or (host_root / target.lstrip("/")).exists()):
+                continue
+        elif not target.startswith("/usr/"):
             continue
         inside = appdir / target.lstrip("/")
         if not (inside.exists() or inside.is_symlink()):
