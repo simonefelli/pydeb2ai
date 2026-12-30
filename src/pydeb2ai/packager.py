@@ -697,6 +697,10 @@ def build_type2_appimage(
     # OWD ("original working directory", normally set by the AppImage runtime) makes the
     # extracted appimagetool resolve paths and write its output in work_dir.
     env["OWD"] = str(work_dir)
+    # appimagetool guesses the architecture from the ELF files it finds; an AppDir of only
+    # scripts, jars and data (v1.1.22, pixelmed-webstart-apps) has none ("A valid
+    # architecture with the ARCH environmental variable should be provided").
+    env.setdefault("ARCH", system_arch)
     log.info("Packaging AppImage (VERSION=%s)...", version_expanded)
 
     # -u embeds update information for AppImageUpdate (and makes appimagetool write a .zsync).

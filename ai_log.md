@@ -6,9 +6,9 @@
 
 ---
 
-## Current State (v1.1.21, 2026-12-30)
+## Current State (v1.1.22, 2026-12-30)
 
-stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 650 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
+stdlib-only Python 3 (3.9+), no `pip` packages. 99 verified recipes, 664 `unittest` tests (`PYTHONPATH=src python3 -m unittest discover -s tests`), run by GitHub Actions on Python 3.9 and 3.13 for every pull request (v1.1.0). Releases are git tags `vX.Y.Z` with a GitHub Release; user-facing notes are in `CHANGELOG.md`. Generated scripts (AppRun, shims) are POSIX `/bin/sh` and checked with `sh -n` in the tests.
 
 ### Modules (`src/pydeb2ai/`)
 * **`cli.py`:** argument parsing (several recipes per run with a summary table since v1.0.65; `--lint`, `--outdated`), dual logging (INFO console, DEBUG `./pydeb2ai-<recipe>-<timestamp>.log`), the warning recap, and the build orchestrator `run_build()` (four timed phases below) plus `run_draft()` for `--draft`.
@@ -1045,3 +1045,17 @@ Simone asked what to do next to raise the success rate and added the GNOME Notes
 * **Perl typelibs (`drafter._PERL_GI_SETUP_RE`, `app_source_packages(data=True)`):** `scan_gi_namespaces` also reads `.pm`/`.pl` files for `basename => 'X', version => 'Y'`, and the draft inspects the app's `_all.deb` siblings of the same source (up to 20 MB) for their typelib namespaces only. AMC's `auto-multiple-choice-common` asks for Notify-0.7; with its data dirs found (above) its notification check ran and showed "Please install libnotify" at start. The draft now adds gir1.2-notify-0.7.
 * **Not fixed:** DreamChess (changes into `~/.dreamchess`, then into its relative `././/share/games/dreamchess`), ASC (its config lists only `~/.asc/` as a search path), Lifeograph.
 * **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 13 tests in `tests/test_v1121.py` (650 total).
+
+## v1.1.22 (2026-12-30)
+The real first try of v1.1.21 on a seventh set of 90 new apps (project files first-try-90g) met only the random goal (testable 20/24, 18/23, 23/28). Simone picked "Fixes 1-9 + games that chdir".
+* **`.desktop` (`appdir.fix_desktop_file`):** `Type=` in the wrong case is fixed (gearhead2-sdl: `Type=application`), and `DBusActivatable=` goes from a file whose name is not a reverse-DNS app ID (`_APP_ID_NAME_RE`; mystiq.desktop). Both stopped the build in desktop-file-validate.
+* **Real `*.bin` programs (`appdir._is_wrap_backup`):** `wrap_bins:` patterns and `auto_wrap_path_bins` skipped every `*.bin` as a wrapped program's moved ELF; now only one with a non-ELF shim of the same name beside it. Kodi's `usr/lib/*/kodi/kodi.bin` ran on the host's loader ("libbluray.so.3: cannot open shared object file").
+* **Java-only AppImages:** `packager` sets `ARCH` for appimagetool (no ELF to guess it from: pixelmed-webstart-apps). `drafter._java_launchers` finds usr/bin sh scripts that run `java`; with no `default-jre*`/`openjdk-*`/`java-runtime` in the dependency tree the draft adds `default-jre` (PixelMed's launchers say "java: not found" on Ubuntu too).
+* **SDL base path (`drafter._SELF_EXE_RE`):** `SDL_GetBasePath` counts as an own-executable lookup, so drafts get `loader_in_bin: true` (Blupimania, Planet Blupi load `<base>../share/<game>`; "Game not correctly installed").
+* **`Exec=` arguments (`apprun._SH_PARSE_EXEC`):** an argument starting with `/usr/` whose path the AppDir has becomes `$HERE/usr/...` (Drascula's `-p /usr/share/scummvm/drascula/en`; it then shows the same data-version error as on Ubuntu).
+* **Qt tools (`appdir.bypass_qtchooser`, `configure_qt_conf`):** usr/bin links to `qtchooser` point at `usr/lib/qt5|qt6|qt4/bin/<tool>`; the Qt5 `qt.conf` prefix is the first qt4/qt5 tree with `plugins/` or `qml/` (Debian's `usr/lib/qt5` with only `bin/` sorted first and hid every bundled QML module). 2FA Manager (lomiri-tfamanager-app) runs `qmlscene`.
+* **UTF-32 strings (`appdir._binpatch_utf32`):** `/usr/...` stored as UTF-32LE is relocated when the AppDir has the path (QuteMol's `wxT("/usr/share/qutemol/")`: "Failed to load image").
+* **Games that change into their data dir (`appdir.link_share_in_chdir_dirs`, `relocate_named_config_files`):** for binpatched programs (not libraries) that import `chdir`, each `usr/share/...` dir their relocated strings name gets `share -> <relpath to usr/share>` unless the name is taken (Asylum chdirs into `././/share/games/asylum` and then again from there). For every binpatched program, text config files (`.inp .conf .cfg .ini .rc`, under 1 MB, no NUL) named by its relocated strings, or directly in a dir they name, get the same-length relocation (projectM's `config.inp`: "Playlist File Error").
+* **Not fixed:** Maze of Galious (finds its data now, but picks a `(null)` graphics theme), GearHead 2 (FreePascal `EInvalidOp` at start under trixie's Mesa, cause not traced), Skycat, Tux Typing (`/var/games/tuxtype`), DreamChess, ASC, Lifeograph.
+* **Docs & Tests:** `manual.md`, `CHANGELOG.md`, this file. Added 14 tests in `tests/test_v1122.py` (664 total).
+* **Kodi `KODI_BIN_HOME` (after Simone's trixie check):** Kodi builds its program folder from its executable, which under `bundle_libc` is the loader in `usr/lib/<triplet>/`, so `kodi-xrandr` and `system/libsse4-*.so` were not found. `drafter._BIN_HOME_APPS` adds `KODI_BIN_HOME: "$HERE/usr/lib/<triplet>/kodi"` to the draft's `env:`. Kodi crashed on Simone's AMD desktop only while quitting ("corrupted size vs. prev_size"), after playing video with VA-API; not reproduced without a GPU.

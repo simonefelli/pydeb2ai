@@ -3,6 +3,21 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.22 (2026-12-30)
+
+Fixes from the seventh set of 90 new apps (first try of v1.1.21).
+
+### Fixed
+* `.desktop` files with `Type=application` or a misplaced `DBusActivatable=` no longer stop the build (GearHead 2, MystiQ).
+* Programs whose real name ends in `.bin` run with the bundled libraries (Kodi: "libbluray.so.3: cannot open shared object file").
+* Kodi drafts set `KODI_BIN_HOME`, so Kodi finds `kodi-xrandr` and its SSE4 library ("kodi-xrandr: not found").
+* AppImages with only scripts, jars and data build, and drafts add a Java runtime when the app's launchers need one (PixelMed).
+* SDL games that find their data next to their own program get `loader_in_bin` (Blupimania, Planet Blupi: "Game not correctly installed").
+* `.desktop` `Exec=` arguments naming `/usr` files point into the AppImage (Drascula).
+* Apps started through `qmlscene` find Qt and their QML modules (2FA Manager).
+* `/usr` paths stored as wide (UTF-32) strings are relocated (QuteMol: "Failed to load image").
+* Games that change into their data dir find it again (Asylum), and config files a relocated program reads have their `/usr` paths relocated (projectM: "Playlist File Error").
+
 ## 1.1.21 (2026-12-30)
 
 Lessons from Auto Multiple Choice and GNOME Notes on Simone's trixie machine, and from the apps of the sixth set of 90 that still failed after v1.1.20.

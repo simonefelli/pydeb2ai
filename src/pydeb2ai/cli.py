@@ -110,6 +110,7 @@ from .appdir import (
     set_startup_wm_class,
     install_root_launcher,
     relativize_bundled_links,
+    bypass_qtchooser,
     normalize_permissions,
     prune_doc_dirs,
     run_recipe_script,
@@ -783,6 +784,8 @@ def run_build(args: argparse.Namespace) -> int:
 
         # Absolute links to files the AppDir has (wesnoth-data's fonts) point inside it (v1.1.3).
         relativize_bundled_links(appdir)
+        # usr/bin links to qtchooser, which reads /usr config files (v1.1.22).
+        bypass_qtchooser(appdir)
         # Links to license texts of base-files, which is never bundled (PyChess, v1.1.15).
         fill_common_license_links(appdir)
         # Language runtimes with /usr paths of their own (v1.1.12): Debian's matplotlib
