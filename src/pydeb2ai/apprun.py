@@ -865,6 +865,16 @@ _SH_PARSE_EXEC = (
     + _SH_EXEC_ENV_PREFIX +
     'BIN_NAME="$(echo "$EXEC_LINE" | awk \'{print $1}\')"\n'
     'BIN_ARGS="$(echo "$EXEC_LINE" | cut -s -d \' \' -f 2-)"\n'
+    "# Exec= arguments naming /usr files the AppImage ships (v1.1.22, drascula:\n"
+    "# `scummvm -p /usr/share/scummvm/drascula/en`) point into the AppImage.\n"
+    'if [ -n "$BIN_ARGS" ]; then\n'
+    '  _PD_ARGS=""\n'
+    '  for _PD_A in $BIN_ARGS; do\n'
+    '    case "$_PD_A" in /usr/*) [ -e "$HERE$_PD_A" ] && _PD_A="$HERE$_PD_A" ;; esac\n'
+    '    _PD_ARGS="${_PD_ARGS:+$_PD_ARGS }$_PD_A"\n'
+    "  done\n"
+    '  BIN_ARGS="$_PD_ARGS"; unset _PD_ARGS _PD_A\n'
+    "fi\n"
 )
 
 

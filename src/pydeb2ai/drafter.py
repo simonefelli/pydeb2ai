@@ -278,8 +278,10 @@ _UTF32_RUN_RE = re.compile(rb"(?:[\x21-\x7e]\x00\x00\x00){8,}")
 # Python home, GIMP, OBS's libobs) or Qt's QCoreApplication::applicationDirPath() /
 # applicationFilePath() (Krita's prefix, plugin and resource dirs), seen in an ELF file
 # as the mangled imported symbol. Under bundle_libc that executable is the bundled
-# ld-linux, so such an app gets `loader_in_bin: true` in its draft.
-_SELF_EXE_RE = re.compile(rb"/proc/self/exe|applicationDirPath|applicationFilePath")
+# ld-linux, so such an app gets `loader_in_bin: true` in its draft. SDL's
+# SDL_GetBasePath() reads the same link (v1.1.22: Blupimania and Planet Blupi load
+# `<base>../share/blupimania/...` and said "Game not correctly installed").
+_SELF_EXE_RE = re.compile(rb"/proc/self/exe|applicationDirPath|applicationFilePath|SDL_GetBasePath")
 
 # Programs an app runs from its own executable's directory (Qt's applicationDirPath() +
 # a bare name), never through PATH, mapped to the package that ships them. Shotcut
@@ -474,6 +476,9 @@ class DebInspection:
     python_optional_imports: Dict[str, str] = field(default_factory=dict)
     # AppDir-relative ELF files that look up their own executable (see _SELF_EXE_RE).
     self_exe_files: List[str] = field(default_factory=list)
+    # usr/bin shell scripts that run `java` (v1.1.22, pixelmed-webstart-apps' launchers):
+    # their package may depend on no Java runtime.
+    java_launchers: List[str] = field(default_factory=list)
     # Bare program names (see _SIBLING_PROGRAM_PACKAGES) that those files run from their
     # own directory -> the first file naming each.
     sibling_programs: Dict[str, str] = field(default_factory=dict)
@@ -508,7 +513,7 @@ class DebInspection:
     def merge(self, other: "DebInspection") -> None:
         """Add another package's findings (the app's sibling packages) to this one."""
         for name in ("hardcoded_usr_paths", "desktop_icons", "desktop_files", "libexec_helpers", "other_helpers",
-                     "self_exe_files"):
+                     "self_exe_files", "java_launchers"):
             mine = getattr(self, name)
             mine.extend(x for x in getattr(other, name) if x not in mine)
         self.sonames = sorted(set(self.sonames) | set(other.sonames))
@@ -1065,6 +1070,7 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
         python_imports=py_always,
         python_optional_imports=py_optional,
         self_exe_files=self_exe_files,
+        java_launchers=_java_launchers(root_dir),
         sibling_programs=sibling_programs,
         python_data_paths=python_data_paths,
         qt_sql_drivers=qt_sql_drivers,
@@ -1198,6 +1204,29 @@ def _is_helper_program(path: Path) -> bool:
         return False
     info = read_elf_info(path)
     return info is not None and info.has_interp
+
+
+# A shell line that runs the `java` program (`exec java ...`, `java -jar ...`,
+# `"$JAVA" ...` is not matched: such scripts look for a runtime themselves).
+_JAVA_CALL_RE = re.compile(rb"(?m)^[ \t]*(?:exec[ \t]+)?(?:/usr/bin/)?java[ \t]")
+
+
+def _java_launchers(root_dir: Path) -> List[str]:
+    """usr/bin shell scripts of the package that run `java` (v1.1.22)."""
+    usr_bin = root_dir / "usr/bin"
+    found: List[str] = []
+    if not usr_bin.is_dir():
+        return found
+    for p in sorted(usr_bin.iterdir()):
+        if not p.is_file() or p.is_symlink():
+            continue
+        try:
+            head = p.read_bytes()[:65536]
+        except OSError:
+            continue
+        if head.startswith(b"#!") and b"sh" in head.split(b"\n", 1)[0] and _JAVA_CALL_RE.search(head):
+            found.append(p.relative_to(root_dir).as_posix())
+    return found
 
 
 def inspect_root_deb_entry(entry: PackageEntry) -> Optional[DebInspection]:
@@ -1534,6 +1563,16 @@ def draft_recipe_from_index(
     # v1.1.15: cross-release builds too. Cozy and GNOME Music (GStreamer through Python GI,
     # resolute on trixie) stopped with "scaletempo is None" and "player is None": under
     # bundle_libc AppRun's GST_PLUGIN_SYSTEM_PATH_1_0 hides the host's plugins as well.
+    # Java launchers with no Java runtime in the dependency tree (v1.1.22,
+    # pixelmed-webstart-apps: "java: not found", on its own distro too).
+    if (inspection is not None and inspection.java_launchers
+            and not any(p.startswith(("default-jre", "openjdk-")) or p == "java-runtime"
+                        for p in deps)
+            and _in_index("default-jre")):
+        packages.append("default-jre")
+        notes.append("Java runtime added (default-jre): the app's launchers run java but "
+                     "it depends on no runtime.")
+        log.info("Draft: added default-jre (java run by %s)", ", ".join(inspection.java_launchers[:3]))
     if has_gui and not gst_plugin_pkgs and (links_gstreamer or has_gstreamer):
         playback = [
             "gstreamer1.0-plugins-base",

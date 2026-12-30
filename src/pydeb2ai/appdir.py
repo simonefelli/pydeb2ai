@@ -631,7 +631,12 @@ def configure_qt_conf(appdir: Path) -> None:
     )
     if not matches:
         return
-    qt_tree = matches[0]
+    # The install tree is the one with plugins or QML (v1.1.22, lomiri-tfamanager-app):
+    # Debian's qtchooser layout also has usr/lib/qt5/bin (qmlscene), which sorts first,
+    # and as Prefix it hid every bundled QML module ("module Lomiri.Components is not
+    # installed").
+    trees = [m for m in matches if (m / "plugins").is_dir() or (m / "qml").is_dir()]
+    qt_tree = (trees or matches)[0]
     # qt.conf lives in usr/bin, so the prefix is relative to it: usr/lib/x86_64-linux-gnu/qt5 ->
     # ../lib/x86_64-linux-gnu/qt5. v1.1.14 (Lomiri Audio Recorder): and next to every
     # bundled loader, because under bundle_libc Qt5, too, sees the loader as its
@@ -824,6 +829,23 @@ _REGISTERED_DESKTOPS = frozenset({
 })
 
 
+# A reverse-DNS app ID as desktop-file-validate wants it for DBusActivatable (v1.1.22).
+_APP_ID_NAME_RE = re.compile(r"^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)+$")
+
+
+def _is_wrap_backup(path: Path) -> bool:
+    """True for `<name>.bin` that is the moved ELF of a wrapped `<name>` (a shim beside it).
+
+    A program whose real name ends in `.bin` (v1.1.22, kodi's `usr/lib/*/kodi/kodi.bin`)
+    is not a backup: skipping it left it on the host's loader ("libbluray.so.3: cannot
+    open shared object file").
+    """
+    if not path.name.endswith(".bin"):
+        return False
+    shim = path.with_name(path.name[:-len(".bin")])
+    return shim.is_file() and not _is_elf(shim)
+
+
 def fix_desktop_file(desktop_path: Path) -> None:
     """Normalize a .desktop file so it passes FreeDesktop `desktop-file-validate`.
 
@@ -841,6 +863,8 @@ def fix_desktop_file(desktop_path: Path) -> None:
       7. `OnlyShowIn=`/`NotShowIn=` values that are not registered desktop names and
          lack the `X-` prefix (v1.1.15, lomiri-gallery-app: `OnlyShowIn=Lomiri;`), and an
          empty `Icon=` (v1.1.15, vimb), which `fix_desktop_icon_entry` then fills in.
+      8. `Type=` in the wrong case and `DBusActivatable=` on a file whose name is not a
+         reverse-DNS app ID (v1.1.22: gearhead2-sdl, mystiq).
     """
     raw = desktop_path.read_text(encoding="utf-8", errors="replace")
     lines = [line.rstrip("\r") for line in raw.splitlines()]
@@ -885,6 +909,19 @@ def fix_desktop_file(desktop_path: Path) -> None:
                     continue
                 line = f"{sm.group(1)}={';'.join(kept)};"
         if line.strip() == "Icon=":
+            continue
+        # Type= is case-sensitive (v1.1.22, gearhead2-sdl: "Type=application").
+        tm = re.match(r"^Type=(application|link|directory)\s*$", line, re.IGNORECASE)
+        if tm and tm.group(1) != tm.group(1).capitalize():
+            line = f"Type={tm.group(1).capitalize()}"
+        # DBusActivatable needs a reverse-DNS file name (v1.1.22, mystiq.desktop); without
+        # one the key is invalid, and an AppImage is never D-Bus activated anyway.
+        if (re.match(r"^DBusActivatable\s*=", line)
+                and not _APP_ID_NAME_RE.match(desktop_path.name[:-len(".desktop")]
+                                              if desktop_path.name.endswith(".desktop")
+                                              else desktop_path.name)):
+            log.info("Desktop file %s: dropped DBusActivatable (the file name is not a "
+                     "reverse-DNS app ID)", desktop_path.name)
             continue
         # desktop-file-validate rejects a trailing ';' in Implements= (an empty interface name)
         if line.startswith("Implements=") and line.endswith(";"):
@@ -2340,7 +2377,7 @@ def install_wrap_bins_shims(
             pattern = raw_entry.strip().lstrip("/")
             matches = [
                 m for m in sorted(appdir.glob(pattern))
-                if not m.name.endswith(".bin") and (m.is_file() or m.is_symlink())
+                if not _is_wrap_backup(m) and (m.is_file() or m.is_symlink())
             ] if pattern else []
             if not matches:
                 log.warning("wrap_bins pattern matched nothing in AppDir (skipping): %s", raw_entry)
@@ -2497,7 +2534,7 @@ def auto_wrap_path_bins(
         if not bin_dir.is_dir() or bin_dir.is_symlink():
             continue
         for p in sorted(bin_dir.iterdir()):
-            if p.is_symlink() or not p.is_file() or p.name.endswith(".bin"):
+            if p.is_symlink() or not p.is_file() or _is_wrap_backup(p):
                 continue
             if main_target is not None and p.resolve() == main_target:
                 continue
@@ -3730,6 +3767,8 @@ def _binpatch_bytes(data: bytes, appdir: Optional[Path] = None) -> bytes:
     data = _BINPATCH_PATH_RE.sub(repl, data)
     if appdir is not None and _USR16 in data:
         data = _binpatch_utf16(data, appdir)
+    if appdir is not None and _USR32 in data:
+        data = _binpatch_utf32(data, appdir)
     return data
 
 
@@ -3763,6 +3802,32 @@ def _binpatch_utf16(data: bytes, appdir: Path) -> bytes:
             else:
                 out[start:start + len(_RELOC16)] = _RELOC16
         start = data.find(_USR16, end)
+    return bytes(out)
+
+
+_USR32 = "/usr/".encode("utf-32-le")
+_RELOC32 = "././".encode("utf-32-le")
+
+
+def _binpatch_utf32(data: bytes, appdir: Path) -> bytes:
+    """Relocate `/usr/...` strings stored as UTF-32LE (wxWidgets' `wxT("...")`, v1.1.22).
+
+    QuteMol names its data dir as `wxT("/usr/share/qutemol/")`, a wchar_t string, so it
+    loaded its images from the host ("Failed to load image from file
+    /usr/share/qutemol//image/geo1.png"). Like the UTF-16 case, only paths the AppDir has.
+    """
+    out = bytearray(data)
+    start = data.find(_USR32)
+    while start >= 0:
+        end = start + len(_USR32)
+        while end + 3 < len(data) and data[end + 1:end + 4] == b"\x00\x00\x00" \
+                and 0x21 <= data[end] < 0x7f and chr(data[end]) not in "\"'<>|;,":
+            end += 4
+        path = data[start:end:4].decode("ascii")
+        rel = path[len("/usr/"):].rstrip("/")
+        if rel and not rel.startswith("local") and (appdir / "usr" / rel).exists():
+            out[start:start + len(_RELOC32)] = _RELOC32
+        start = data.find(_USR32, end)
     return bytes(out)
 
 
@@ -4165,6 +4230,84 @@ def prune_doc_dirs(appdir: Path) -> List[str]:
     return removed
 
 
+_RELOCATED_SHARE_DIR_RE = re.compile(rb"\./\./(/share/[A-Za-z0-9._+/-]+)")
+
+
+def link_share_in_chdir_dirs(appdir: Path, patched: bytes, rel_p: str) -> List[str]:
+    """Add a `share` link in each bundled data dir that a binpatched program may change into.
+
+    A relocated `././/share/games/asylum` resolves from usr/, where AppRun starts the
+    program. Games that change into their data dir and then name it again (v1.1.22:
+    Asylum's `chdir("././/share/games/asylum")` twice, "Couldn't find resources directory")
+    look for it inside itself. `<dir>/share -> <relative path to usr/share>` makes the
+    same relative path work from there too. Only for programs that call chdir, only for
+    directories the AppDir has, and never over an existing name. Returns the links made.
+    """
+    usr_share = appdir / "usr/share"
+    made: List[str] = []
+    seen: Set[str] = set()
+    for m in _RELOCATED_SHARE_DIR_RE.finditer(patched):
+        rel = m.group(1).decode("ascii", "replace").strip("/")
+        if rel in seen:
+            continue
+        seen.add(rel)
+        target = appdir / "usr" / rel
+        if (not target.is_dir() or target.is_symlink() or target == usr_share
+                or usr_share not in target.parents):
+            continue
+        link = target / "share"
+        if link.exists() or link.is_symlink():
+            continue
+        link.symlink_to(os.path.relpath(usr_share, target))
+        made.append(f"usr/{rel}/share")
+    if made:
+        log.info("binpatch_files: %s changes into its data dir: linked %s back to usr/share so "
+                 "its relocated paths work from there too", rel_p, ", ".join(made))
+    return made
+
+
+_CONFIG_SUFFIXES = frozenset({".inp", ".conf", ".cfg", ".ini", ".rc"})
+
+
+def relocate_named_config_files(appdir: Path, patched: bytes, rel_p: str) -> List[str]:
+    """Relocate /usr paths in the text config files a binpatched program names (v1.1.22).
+
+    projectM reads `././/share/projectM/config.inp`, whose `Preset Path = /usr/share/
+    projectM/presets` still pointed at the host ("Playlist File Error"). Each bundled
+    text file (under 1 MB, no NUL bytes) named by a relocated path gets the same
+    same-length `././` treatment; the program reads it from usr/ like its own strings.
+    Returns the files changed.
+    """
+    changed: List[str] = []
+    seen: Set[str] = set()
+    for m in _RELOCATED_SHARE_DIR_RE.finditer(patched):
+        rel = m.group(1).decode("ascii", "replace").strip("/")
+        if rel in seen:
+            continue
+        seen.add(rel)
+        target = appdir / "usr" / rel
+        if target.is_dir() and not target.is_symlink() and target != appdir / "usr/share":
+            # A dir the program joins a file name to (projectM: `././/share/projectM` +
+            # `/config.inp`): its own config files directly inside.
+            files = [f for f in sorted(target.iterdir()) if f.suffix in _CONFIG_SUFFIXES]
+        else:
+            files = [target]
+        for f in files:
+            if not f.is_file() or f.is_symlink() or f.stat().st_size > 1 << 20:
+                continue
+            data = f.read_bytes()
+            if b"\x00" in data or b"/usr/" not in data:
+                continue
+            new = _binpatch_bytes(data, appdir)
+            if new != data:
+                f.write_bytes(new)
+                changed.append(f.relative_to(appdir).as_posix())
+    if changed:
+        log.info("binpatch_files: relocated /usr paths in %s, which %s reads",
+                 ", ".join(changed), rel_p)
+    return changed
+
+
 def apply_binpatch_files(appdir: Path, patterns: Sequence[str]) -> int:
     """Relocate `/usr` -> `././` in the AppDir files matched by `patterns` only.
 
@@ -4210,6 +4353,11 @@ def apply_binpatch_files(appdir: Path, patterns: Sequence[str]) -> int:
                 else:
                     log.info("binpatch_files: relocated /usr -> ././ in %s (%s)", rel_p,
                              _describe_usr_strings(data))
+                    if ".so" not in p.name:
+                        # Programs only: a library's paths are its own (libasound's alsa dir).
+                        if b"chdir" in data:
+                            link_share_in_chdir_dirs(appdir, patched, rel_p)
+                        relocate_named_config_files(appdir, patched, rel_p)
                     if b"etc//" in patched and b"etc//" not in data and link_usr_etc(appdir):
                         log.info("binpatch_files: %s reads its own /etc dir from the AppImage "
                                  "(usr/etc -> ../etc)", rel_p)
@@ -4468,6 +4616,34 @@ def normalize_permissions(appdir: Path) -> None:
 
 
 # --- Absolute links to bundled files (v1.1.3) ---------------------------------------------
+
+def bypass_qtchooser(appdir: Path) -> List[str]:
+    """Point `usr/bin/<tool>` links to qtchooser at the real Qt tool the AppDir ships.
+
+    qtchooser picks the Qt version from `/usr/lib/<triplet>/qtchooser/*.conf`, which names
+    /usr paths, so in an AppImage it fails ("could not open config file .../default.conf",
+    v1.1.22: lomiri-tfamanager-app runs `qmlscene`). Each link is replaced by a relative
+    one to `usr/lib/qt5/bin/<tool>` (or qt6, qt4), when that exists. Returns the tools.
+    """
+    usr_bin = appdir / "usr/bin"
+    if not usr_bin.is_dir():
+        return []
+    made: List[str] = []
+    for link in sorted(usr_bin.iterdir()):
+        if not link.is_symlink() or os.path.basename(os.readlink(link)) != "qtchooser":
+            continue
+        for qt in ("qt5", "qt6", "qt4"):
+            real = appdir / "usr/lib" / qt / "bin" / link.name
+            if real.is_file() and not real.is_symlink():
+                link.unlink()
+                link.symlink_to(os.path.relpath(real, usr_bin))
+                made.append(link.name)
+                break
+    if made:
+        log.info("usr/bin %s: linked to the real Qt tool(s), not qtchooser (it reads /usr config files)",
+                 ", ".join(made))
+    return made
+
 
 def relativize_bundled_links(appdir: Path, host_root: Path = Path("/")) -> List[str]:
     """Make symlinks whose absolute `/usr/...` target is bundled point at the bundled copy.
