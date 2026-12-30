@@ -85,6 +85,10 @@ from .appdir import (
     fill_common_license_links,
     relocate_perl_usr_literals,
     relocate_python_usr_literals,
+    relocate_bundled_shell_scripts,
+    link_top_share_for_lib_programs,
+    relocate_ogre_plugin_folders,
+    relocate_ogre_resource_files,
     link_appdir_aware_game_data,
     link_bin_share,
     link_games_share,
@@ -786,6 +790,9 @@ def run_build(args: argparse.Namespace) -> int:
         relativize_bundled_links(appdir)
         # usr/bin links to qtchooser, which reads /usr config files (v1.1.22).
         bypass_qtchooser(appdir)
+        # Shell launchers anywhere under usr/ that name bundled /usr paths (Nexuiz, WordNet, v1.1.23).
+        if not recipe.binpatch and recipe.auto_binpatch_files:
+            relocate_bundled_shell_scripts(appdir)
         # Links to license texts of base-files, which is never bundled (PyChess, v1.1.15).
         fill_common_license_links(appdir)
         # Language runtimes with /usr paths of their own (v1.1.12): Debian's matplotlib
@@ -832,6 +839,11 @@ def run_build(args: argparse.Namespace) -> int:
                          ", ".join(sorted({"/" + k for ks in auto_files.values() for k in ks})))
                 apply_binpatch_files(appdir, list(auto_files))
 
+        # OGRE's plugins.cfg names its plugin dir by its /usr path (Funguloids, v1.1.23).
+        relocate_ogre_plugin_folders(appdir)
+        if chdir_usr:
+            relocate_ogre_resource_files(appdir)
+
         # From here on the AppDir layout is final: build caches, then install the ld-linux shims
         # for every program that would otherwise start on the host's glibc.
         # A command-line program without a .desktop file gets a terminal launcher (v1.1.2).
@@ -876,7 +888,8 @@ def run_build(args: argparse.Namespace) -> int:
             install_perl_self_module(appdir)
         # A copy of ld-linux in usr/bin, preferred by AppRun and every shim, so apps see
         # usr/bin as their own executable's directory (/proc/self/exe).
-        install_loader_in_bin(appdir, bundle_libc=bundle_libc, enabled=recipe.loader_in_bin)
+        if install_loader_in_bin(appdir, bundle_libc=bundle_libc, enabled=recipe.loader_in_bin):
+            link_top_share_for_lib_programs(appdir)
         # Relocated `././share` paths opened from the program's dir (Hedgewars, v1.1.16).
         if bundle_libc and recipe.loader_in_bin and chdir_usr:
             link_bin_share(appdir)

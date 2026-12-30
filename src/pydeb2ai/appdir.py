@@ -869,7 +869,21 @@ def fix_desktop_file(desktop_path: Path) -> None:
     raw = desktop_path.read_text(encoding="utf-8", errors="replace")
     lines = [line.rstrip("\r") for line in raw.splitlines()]
     out: List[str] = []
+    group = ""
     for line in lines:
+        st = line.strip()
+        if st.startswith("[") and st.endswith("]"):
+            group = st[1:-1]
+        # v1.1.23 (aladin: `Terminal=` in [Desktop Action Console]): an action group takes
+        # only Name, Icon, Exec and X- keys; desktop-file-validate rejects the rest.
+        if group.startswith("Desktop Action ") and "=" in line and not st.startswith("#"):
+            key = line.split("=", 1)[0].strip().split("[", 1)[0]
+            if key not in ("Name", "Icon", "Exec") and not key.startswith("X-"):
+                log.info("Desktop file %s: dropped %s from [%s] (not allowed in an action group)",
+                         desktop_path.name, key, group)
+                continue
+        if line.startswith("Exec="):
+            line = "Exec=" + _repair_exec_value(line[5:], desktop_path.name)
         # Auto-prefix non-standard custom group headers with "X-" per FreeDesktop spec.
         # Standard groups are [Desktop Entry] and [Desktop Action <name>].
         gm = _DESKTOP_GROUP_RE.match(line.strip())
@@ -887,6 +901,10 @@ def fix_desktop_file(desktop_path: Path) -> None:
         if line.startswith("Version=") and not _VALID_DESKTOP_VERSION_RE.match(line):
             log.debug("Stripping non-spec desktop entry line: %s", line)
             continue
+        # v1.1.23 (Lomiri Radio): a relative path (`Icon=assets/logo.png`) fails validation;
+        # the bundled file it names becomes an absolute path, which fix_desktop_icon_entry copies.
+        if line.startswith("Icon=") and "/" in line[5:] and not line[5:].startswith("/"):
+            line = "Icon=" + _resolve_relative_icon(desktop_path, line[5:].strip())
         # Strip file extension from relative Icon= names (keep absolute paths untouched)
         if line.startswith("Icon=") and not line[5:].startswith("/"):
             stripped_icon = _strip_icon_extension(line)
@@ -932,7 +950,71 @@ def fix_desktop_file(desktop_path: Path) -> None:
                 line += ";"
                 break
         out.append(line)
+    out = _add_missing_desktop_keys(out, desktop_path.name)
     desktop_path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
+# Words before the app in a `pkexec env VAR=$VAR ... app` Exec (v1.1.23, ksystemlog):
+# `$` outside quotes fails validation, and an AppImage cannot run itself through pkexec.
+_EXEC_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_EXEC_SINGLE_QUOTED_RE = re.compile(r"'([^'\"\\$`]*)'")
+
+
+def _repair_exec_value(value: str, name: str) -> str:
+    """Fix two Exec= forms desktop-file-validate rejects (v1.1.23).
+
+    * single-quoted words (cycle: `Exec='/usr/bin/cycle'`): the spec quotes with `"`;
+    * a leading `pkexec` and `env VAR=...` words (ksystemlog): the app runs as the user,
+      as it does when started from its own folder, with a log line saying so.
+    """
+    fixed = _EXEC_SINGLE_QUOTED_RE.sub(lambda m: f'"{m.group(1)}"' if " " in m.group(1) else m.group(1), value)
+    words = fixed.split()
+    if words and words[0] in ("pkexec", "/usr/bin/pkexec"):
+        rest = words[1:]
+        if rest and rest[0] in ("env", "/usr/bin/env"):
+            rest = rest[1:]
+            while rest and _EXEC_ENV_ASSIGN_RE.match(rest[0]):
+                rest = rest[1:]
+        if rest:
+            log.warning("Desktop file %s: Exec ran the app through pkexec; the AppImage runs it "
+                        "as the user (%s)", name, " ".join(rest))
+            fixed = " ".join(rest)
+    if fixed != value:
+        log.info("Desktop file %s: Exec=%s rewritten to Exec=%s", name, value, fixed)
+    return fixed
+
+
+_LOCALIZABLE_DESKTOP_KEYS = ("Name", "GenericName", "Comment", "Keywords")
+
+
+def _add_missing_desktop_keys(lines: List[str], name: str) -> List[str]:
+    """Add keys a [Desktop Entry] needs (v1.1.23): `Type=Application` when Type= is
+    missing (tetraproc), and a base key for a key that is only localized (glob2:
+    `GenericName[en_US]=` with no `GenericName=`), copied from the first localized one."""
+    start = next((i for i, ln in enumerate(lines) if ln.strip() == "[Desktop Entry]"), -1)
+    if start < 0:
+        return lines
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].strip().startswith("[") and lines[i].strip().endswith("]")), len(lines))
+    keys = {}
+    for ln in lines[start + 1:end]:
+        if "=" in ln and not ln.lstrip().startswith("#"):
+            k, v = ln.split("=", 1)
+            keys.setdefault(k.strip(), v)
+    add: List[str] = []
+    if "Type" not in keys:
+        add.append("Type=Application")
+        log.info("Desktop file %s has no Type=: added Type=Application", name)
+    for base in _LOCALIZABLE_DESKTOP_KEYS:
+        if base in keys:
+            continue
+        loc = next((k for k in keys if k.startswith(base + "[")), None)
+        if loc:
+            add.append(f"{base}={keys[loc]}")
+            log.info("Desktop file %s: %s has no base key: added %s from it", name, loc, base)
+    if not add:
+        return lines
+    return lines[:start + 1] + add + lines[start + 1:]
 
 
 def add_missing_categories(desktop_path: Path) -> bool:
@@ -1378,6 +1460,23 @@ def desktop_icon_report(appdir: Path, desktop: Path) -> List[Tuple[str, str]]:
     return []
 
 
+def _resolve_relative_icon(desktop_path: Path, value: str) -> str:
+    """An absolute /usr path for a relative `Icon=` path the AppDir has, else its base name."""
+    root = desktop_path.parents[3] if desktop_path.parent.name == "applications" and len(
+        desktop_path.parents) > 3 else desktop_path.parent
+    appdir = root if (root / "usr").is_dir() and root != Path(root.anchor) else None
+    base = value.rsplit("/", 1)[-1]
+    stem = base.rsplit(".", 1)[0] if base.lower().endswith((".png", ".svg", ".svgz", ".xpm")) else base
+    if appdir is not None:
+        for cand in sorted(appdir.glob(f"usr/share/**/{value}*")):
+            if cand.is_file() and cand.suffix.lower() in (".png", ".svg", ".svgz", ".xpm") and cand.stem == stem:
+                log.info("Desktop file %s: relative Icon=%s is the bundled /%s",
+                         desktop_path.name, value, cand.relative_to(appdir).as_posix())
+                return "/" + cand.relative_to(appdir).as_posix()
+    log.info("Desktop file %s: relative Icon=%s became Icon=%s", desktop_path.name, value, stem)
+    return stem
+
+
 def fix_desktop_icon_entry(appdir: Path, desktop: Path, app: str) -> None:
     """Give the root .desktop file an `Icon=` theme name appimagetool can use (v1.1.7).
 
@@ -1418,6 +1517,21 @@ def fix_desktop_icon_entry(appdir: Path, desktop: Path, app: str) -> None:
         log.info("Desktop file %s has no Icon= line: added Icon=%s", desktop.name, name)
         return
     value = lines[icon_idx].split("=", 1)[1].strip()
+    if not value.startswith("/") and "/" in value:
+        # A relative path (v1.1.23, lomiri-radio-app: `Icon=assets/logo`, a click-package
+        # habit) fails validation; look for the file in the app's own data dirs.
+        found = None
+        for cand in sorted(appdir.glob(f"usr/share/**/{value}*")):
+            if cand.is_file() and cand.suffix.lower() in _ICON_EXTS and cand.stem == Path(value).name:
+                found = cand
+                break
+        if found is None:
+            lines[icon_idx] = f"Icon={name}"
+            desktop.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            log.info("Desktop file %s: Icon=%s is a relative path the AppDir lacks; set Icon=%s",
+                     desktop.name, value, name)
+            return
+        value = "/" + found.relative_to(appdir).as_posix()
     if not value.startswith("/"):
         return
     src = appdir / value.lstrip("/")
@@ -1955,6 +2069,118 @@ def install_loader_in_bin(appdir: Path, bundle_libc: bool, enabled: bool) -> Opt
     log.info("loader_in_bin: copied %s to %s, so apps see usr/bin as their executable's directory",
              loader.relative_to(appdir), dest.relative_to(appdir))
     return dest
+
+
+def link_top_share_for_lib_programs(appdir: Path) -> bool:
+    """With loader_in_bin, an AppDir-level `share -> usr/share` link (v1.1.23).
+
+    The copied loader makes usr/bin every program's executable dir, also for a program
+    that lives in usr/lib/<app>/: Notepadqq's usr/lib/notepadqq/notepadqq-bin adds
+    `../../share` to it and opened usr/bin/../../share/notepadqq/editor/index.html,
+    which is the AppDir's share/. Returns True when the link was made.
+    """
+    link = appdir / "share"
+    if link.exists() or link.is_symlink() or not (appdir / "usr/share").is_dir():
+        return False
+    lib = appdir / "usr/lib"
+    if not lib.is_dir():
+        return False
+    for d in sorted(lib.iterdir()):
+        if not d.is_dir() or d.is_symlink() or d.name.endswith("-linux-gnu") or d.name in ("jvm", "pydeb2ai"):
+            continue
+        for p in sorted(d.iterdir()):
+            try:
+                if p.is_symlink() or not p.is_file() or ".so" in p.name or not os.access(p, os.X_OK):
+                    continue
+                with p.open("rb") as fh:
+                    if fh.read(4) != b"\x7fELF":
+                        continue
+            except OSError:
+                continue
+            link.symlink_to("usr/share")
+            log.info("loader_in_bin: linked share -> usr/share for %s, which finds its data "
+                     "from its own dir", p.relative_to(appdir))
+            return True
+    return False
+
+
+_OGRE_PLUGIN_FOLDER_RE = re.compile(r"^(PluginFolder[ \t]*=[ \t]*)/usr(/\S*)[ \t]*$", re.MULTILINE)
+
+
+_OGRE_RESOURCE_RE = re.compile(r"^([A-Za-z][A-Za-z0-9]*[ \t]*=[ \t]*)/usr(/\S+)[ \t]*$", re.MULTILINE)
+
+
+def relocate_ogre_resource_files(appdir: Path) -> List[str]:
+    """Relocate OGRE resources.cfg locations (`MPK=/usr/share/...`) for chdir_usr (v1.1.23).
+
+    Funguloids then stopped with "Unable to open /usr/share/games/funguloids/bootstrap.mpk":
+    these paths are opened from the current dir, which AppRun makes usr/, so the
+    same-length `././` of a binpatched program finds them. Only paths the AppDir has.
+    """
+    changed: List[str] = []
+    usr = appdir / "usr"
+    if not usr.is_dir():
+        return changed
+    for cfg in sorted(usr.rglob("resources*.cfg")):
+        if cfg.is_symlink() or not cfg.is_file():
+            continue
+        try:
+            text = cfg.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "[" not in text:
+            continue  # not an OGRE resource file (no [group] sections)
+
+        def repl(m: "re.Match[str]") -> str:
+            """`/usr/<path>` -> `././<path>` when the AppDir has that path."""
+            target = appdir / ("usr" + m.group(2).rstrip("/"))
+            if target.exists():
+                return m.group(1) + "././" + m.group(2)
+            return m.group(0)
+        new = _OGRE_RESOURCE_RE.sub(repl, text)
+        if new != text:
+            cfg.write_text(new, encoding="utf-8")
+            changed.append(cfg.relative_to(appdir).as_posix())
+    if changed:
+        log.info("OGRE: resource locations in %s now name the bundled files (read from usr/)",
+                 ", ".join(changed))
+    return changed
+
+
+def relocate_ogre_plugin_folders(appdir: Path) -> List[str]:
+    """Point OGRE's plugins.cfg `PluginFolder=/usr/...` at the bundle (v1.1.23); return the files.
+
+    Funguloids stopped with "Could not load dynamic library
+    /usr/lib/x86_64-linux-gnu/OGRE-14.6/RenderSystem_GL": OGRE reads its plugin dir from
+    this text file, and resolves a relative one from the file's own dir (the error then
+    named `<cfg dir>/././/lib/...`), so the dir becomes a path relative to the file.
+    """
+    changed: List[str] = []
+    usr = appdir / "usr"
+    if not usr.is_dir():
+        return changed
+    for cfg in sorted(usr.rglob("plugins*.cfg")):
+        if cfg.is_symlink() or not cfg.is_file():
+            continue
+        try:
+            text = cfg.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+
+        def repl(m: "re.Match[str]") -> str:
+            """`/usr/<dir>` -> the path from the .cfg file's dir when the AppDir has that dir."""
+            target = appdir / ("usr" + m.group(2).rstrip("/"))
+            if target.is_dir():
+                return m.group(1) + os.path.relpath(target, cfg.parent) + "/"
+            return m.group(0)
+        new = _OGRE_PLUGIN_FOLDER_RE.sub(repl, text)
+        if new != text:
+            cfg.write_text(new, encoding="utf-8")
+            changed.append(cfg.relative_to(appdir).as_posix())
+    if changed:
+        log.info("OGRE: PluginFolder in %s now names the bundled plugins (read from usr/)",
+                 ", ".join(changed))
+    return changed
 
 
 def generate_pixbuf_cache(appdir: Path, bundle_libc: bool) -> None:
@@ -3157,6 +3383,8 @@ def _owns_share_dir(text: str, appdir: Path) -> bool:
 # A Python launcher's own-dir test (Flowblade: `realpath(launch_dir) == "/usr/bin"`).
 _PY_USR_BIN_LITERAL_RE = re.compile(r"""(?P<prefix>[rRuU]?)""" + _PY_QUOTE + r"""(?P<path>/usr/(?:bin|games))(?P=q)\Z""")
 # Shared dirs whose /usr path stays the host's: the desktop's data, not the app's.
+# Shared dirs where a quoted path to one bundled file is relocated all the same (v1.1.23).
+_PY_OWN_FILE_SHARED_DIRS = frozenset({"share/fonts", "share/pixmaps", "share/icons", "share/sounds"})
 _PY_HOST_SHARED_DIRS = frozenset({
     "share/locale", "share/icons", "share/applications", "share/pixmaps", "share/X11",
     "share/fonts", "share/mime", "share/doc", "share/man", "share/info", "share/glib-2.0",
@@ -3463,13 +3691,19 @@ def relocate_python_usr_literals(appdir: Path) -> List[str]:
                 changed.append(py.relative_to(appdir).as_posix())
             continue
         text_orig, text = text, split
+        own_mo = any(next(iter(appdir.glob(f"usr/share/locale/*/LC_MESSAGES/{n}.mo")), None)
+                     for n in {py.stem, py.parent.name} if n and "*" not in n and "[" not in n)
 
         def literal(m: "re.Match[str]") -> str:
             """The replacement for one quoted /usr path (itself when it stays the host's)."""
             path = m.group("path")
             inner = path[len("/usr/"):].rstrip("/")
             top = "/".join(inner.split("/")[:2])
-            if top in _PY_HOST_SHARED_DIRS or inner.startswith(("share/zoneinfo", "lib/python")):
+            if inner == "share/locale" and own_mo:
+                pass  # v1.1.23 (Loook): the app's own translations, which the host lacks
+            elif top in _PY_OWN_FILE_SHARED_DIRS and (appdir / "usr" / inner).is_file():
+                pass  # v1.1.23 (pyRacerz): one bundled font file, such as fonts-radisnoir's
+            elif top in _PY_HOST_SHARED_DIRS or inner.startswith(("share/zoneinfo", "lib/python")):
                 return m.group()
             target = appdir / "usr" / inner
             if not (target.exists() or target.is_symlink()):
@@ -3991,7 +4225,11 @@ def binpatch_shell_script(data: bytes, rel_path: str, appdir: Optional[Path] = N
 
 # A Tcl script started by sh (tkrev, v1.1.18): `# ... \` then `exec wish "$0" ...`. Tcl
 # reads the backslash line and the exec line as one comment; sh runs the exec.
-_TCL_IN_SH_RE = re.compile(rb"\A#![^\n]*\n(?:#[^\n]*\n)*?#[^\n]*\\\n[ \t]*exec[ \t]+\S*(?:wish|tclsh)[^\n]*\n")
+# v1.1.23 (WordNet's wnb): sh may run several such lines, `/usr/lib/wordnet/wishwn "$0" &`
+# then `exec true`; each follows a comment line that ends in a backslash.
+_TCL_IN_SH_RE = re.compile(
+    rb"\A#![^\n]*\n(?:(?:#[^\n]*\n)*?#[^\n]*\\\n[^\n]*\n)*?(?:#[^\n]*\n)*?#[^\n]*\\\n[ \t]*exec[ \t][^\n]*\n")
+_TCL_SH_LINE_USR_RE = re.compile(rb"(?<![A-Za-z0-9_.+/$-])/usr(/[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*)")
 _TCL_ETC_RE = re.compile(rb"(?<![A-Za-z0-9_.+/$-])/etc/([A-Za-z0-9][A-Za-z0-9_.+-]*)(?=/)")
 _TCL_USR_RE = re.compile(rb"(?<![A-Za-z0-9_.+/$-])/usr(?=/(?:share|lib|bin|games)(?![A-Za-z0-9_.+-]))")
 
@@ -4006,9 +4244,23 @@ def binpatch_tcl_in_sh(data: bytes, rel_path: str, appdir: Optional[Path]) -> Op
     `data` is not such a script.
     """
     m = _TCL_IN_SH_RE.match(data)
-    if not m:
+    if not m or not re.search(rb"wish|tclsh", m.group(0)):
         return None
     head, body = data[:m.end()], data[m.end():]
+    up = "/".join([".."] * len(Path(rel_path).parent.parts)) or "."
+    if appdir is not None:
+        # The lines sh runs (Tcl skips them): a bundled program such as WordNet's
+        # /usr/lib/wordnet/wishwn is found from AppRun's PYDEB2AI_USR or the script's place.
+        sh_usr = ('"${PYDEB2AI_USR:-$(dirname "$(readlink -f "$0")")/' + up + '/usr}"').encode()
+
+        def sh_repl(mm: "re.Match[bytes]") -> bytes:
+            """`/usr/<path>` -> the AppImage's usr/ when the AppDir has that path."""
+            if (appdir / ("usr" + mm.group(1).decode("ascii", "replace"))).exists():
+                return sh_usr + mm.group(1)
+            return mm.group(0)
+        lines = head.split(b"\n")
+        head = b"\n".join([lines[0]] + [ln if ln.lstrip().startswith(b"#") else _TCL_SH_LINE_USR_RE.sub(sh_repl, ln)
+                                         for ln in lines[1:]])
     new = _TCL_USR_RE.sub(b"$::env(PYDEB2AI_USR)", body)
     if appdir is not None:
         # The app's own /etc files it ships (tkrev's /etc/tkrev/tkrev_def.tcl holds its
@@ -4021,8 +4273,7 @@ def binpatch_tcl_in_sh(data: bytes, rel_path: str, appdir: Optional[Path]) -> Op
             return m.group(0)
         new = _TCL_ETC_RE.sub(etc, new)
     if new == body:
-        return data
-    up = "/".join([".."] * len(Path(rel_path).parent.parts)) or "."
+        return data if head == data[:m.end()] else head + body
     setter = ("if {![info exists ::env(PYDEB2AI_USR)]} {set ::env(PYDEB2AI_USR) [file normalize "
               f"[file join [file dirname [file normalize [info script]]] {up}/usr]]}}"
               "  ;# pydeb2ai: this AppImage's usr/\n").encode()
@@ -4198,11 +4449,48 @@ def fill_common_license_links(appdir: Path, host_root: Path = Path("/")) -> List
     return filled
 
 
+_ELF_DOC_NAME_RE = re.compile(rb"share/doc/([A-Za-z0-9][A-Za-z0-9_.+-]*)")
+
+
+def elf_named_doc_dirs(appdir: Path) -> List[str]:
+    """usr/share/doc/<name> dirs that a bundled program (not a library) names (v1.1.23)."""
+    doc = appdir / "usr/share/doc"
+    if not doc.is_dir():
+        return []
+    names: Set[str] = set()
+    for sub in ("usr/bin", "usr/games", "usr/sbin", "usr/libexec", "usr/lib"):
+        base = appdir / sub
+        if not base.is_dir():
+            continue
+        files = base.iterdir() if sub != "usr/lib" else (
+            p for d in base.iterdir() if d.is_dir() and not d.is_symlink() and not d.name.endswith("-linux-gnu")
+            for p in d.iterdir())
+        for p in files:
+            try:
+                if p.is_symlink() or not p.is_file() or ".so" in p.name or p.stat().st_size > 200 * 1024 * 1024:
+                    continue
+                with p.open("rb") as fh:
+                    if fh.read(4) != b"\x7fELF":
+                        continue
+                data = p.read_bytes()
+            except OSError:
+                continue
+            for m in _ELF_DOC_NAME_RE.finditer(data):
+                name = m.group(1).decode("ascii", "replace").rstrip(".")
+                if (doc / name).is_dir() and not (doc / name).is_symlink():
+                    names.add(name)
+    return sorted(names)
+
+
 def prune_doc_dirs(appdir: Path) -> List[str]:
     """Delete `PRUNE_DOC_DIRS` from the AppDir and return the ones that existed."""
     _keep_linked_doc_files(appdir)
     # v1.1.21: an app's own doc dir that its Perl code opens (Auto Multiple Choice's help).
-    keep_docs = perl_named_doc_dirs(appdir)
+    perl_docs = perl_named_doc_dirs(appdir)
+    # v1.1.23: one that a bundled program names (massXpert 3 checks that
+    # usr/share/doc/massxpert3 exists: "The initialization of the file system hierarchy failed").
+    elf_docs = elf_named_doc_dirs(appdir)
+    keep_docs = sorted(set(perl_docs) | set(elf_docs))
     removed: List[str] = []
     for rel in PRUNE_DOC_DIRS:
         target = appdir / rel
@@ -4214,8 +4502,9 @@ def prune_doc_dirs(appdir: Path) -> List[str]:
                     shutil.rmtree(child)
                 else:
                     child.unlink()
-            log.info("prune_docs: kept usr/share/doc/%s, which the app's Perl code opens",
-                     ", usr/share/doc/".join(keep_docs))
+            log.info("prune_docs: kept usr/share/doc/%s, which the app's %s names",
+                     ", usr/share/doc/".join(keep_docs),
+                     "Perl code" if not elf_docs else ("programs" if not perl_docs else "Perl code and programs"))
             removed.append(rel + " (except the kept dirs)")
             continue
         if target.is_symlink() or target.is_file():
@@ -4364,6 +4653,116 @@ def apply_binpatch_files(appdir: Path, patterns: Sequence[str]) -> int:
             else:
                 log.debug("binpatch_files: no /usr strings in %s", p.relative_to(appdir))
     return count
+
+
+# Every `/usr/...` path a shell script names, and the next character (v1.1.23).
+_SH_USR_TOKEN_RE = re.compile(rb"(?<![A-Za-z0-9_.+/$-])/usr((?:/[A-Za-z0-9_.+-]+)*)(.?)")
+# Dirs a script names to reach the host as a whole (`XDG_DATA_DIRS=/usr/share:...`):
+# such a script keeps its paths.
+_SH_SHARED_TOP_DIRS = frozenset({"", "/share", "/lib", "/lib64", "/include", "/local",
+                                 "/lib/x86_64-linux-gnu", "/lib/aarch64-linux-gnu",
+                                 "/lib/i386-linux-gnu", "/share/applications", "/share/icons"})
+# Where launcher scripts live; docs, translations and language-module dirs are left out.
+_SH_SKIP_DIRS = ("usr/share/doc", "usr/share/man", "usr/share/info", "usr/share/locale",
+                 "usr/share/help", "usr/lib/python3", "usr/share/perl", "usr/lib/pydeb2ai")
+
+
+def _shell_script_relocatable(data: bytes, appdir: Path, host_root: Path) -> bool:
+    """True when every /usr path of a shell script is safe to point at the AppImage.
+
+    At least one path must name something the AppDir bundles (a program, data file or
+    dir) other than a host command. A path only the host has (`/usr/share/zoneinfo`)
+    or a whole shared dir (`/usr/share` alone) keeps the script as it is.
+    """
+    bundled = False
+    for m in _SH_USR_TOKEN_RE.finditer(data):
+        sub = m.group(1).decode("ascii", "replace").rstrip(".")
+        nxt = m.group(2)
+        if sub.startswith("/local") or sub in ("/bin/env",):
+            continue
+        if re.match(r"/s?bin/[^/]+$", sub) and not (appdir / ("usr" + sub)).exists():
+            continue  # a host command, kept by binpatch_shell_script
+        if sub in _SH_SHARED_TOP_DIRS and nxt != b"/":
+            return False
+        inside = appdir / ("usr" + sub)
+        if inside.exists() or inside.is_symlink():
+            if sub not in _SH_SHARED_TOP_DIRS and sub not in ("/bin", "/sbin", "/games"):
+                bundled = True
+            elif nxt == b"/":
+                bundled = True  # `/usr/games/${DPBINARY}`
+            continue
+        if (host_root / ("usr" + sub)).exists():
+            return False
+    return bundled
+
+
+def relocate_bundled_shell_scripts(appdir: Path, host_root: Path = Path("/")) -> List[str]:
+    """Point the /usr paths of bundled shell launchers at the AppImage (v1.1.23); return them.
+
+    Drafts list the shell scripts they find in binpatch_files, but only for paths the
+    app's own package ships, and not every script: Nexuiz's usr/games/nexuiz runs
+    `/usr/games/darkplaces -basedir /usr/share/games/nexuiz` (other packages), WordNet's
+    usr/bin/wnb runs the Tcl script usr/share/wordnet/bin/wnb, which sh restarts as
+    /usr/lib/wordnet/wishwn, and Display Dhammapada's bash launcher reads
+    /usr/share/games/fortunes. Each executable shell script under usr/ whose /usr paths
+    the AppDir all has (see `_shell_script_relocatable`) gets the same relocation as a
+    binpatch_files entry; one that already has it is left alone.
+    """
+    usr = appdir / "usr"
+    if not usr.is_dir():
+        return []
+    changed: List[str] = []
+    # The runtime's own dir name (java-25-openjdk-amd64), which launchers grep for "jdk".
+    java_alt = next((p.relative_to(appdir / "usr").as_posix() for p in sorted((appdir / "usr/lib/jvm").glob("*/bin/java"))
+                     if p.parts[-3] != "default-java" and p.is_file() and not p.is_symlink()), "") \
+        if (appdir / "usr/lib/jvm").is_dir() else ""
+    for p in sorted(usr.rglob("*")):
+        try:
+            if p.is_symlink() or not p.is_file() or not os.access(p, os.X_OK):
+                continue
+            if p.stat().st_size > 1024 * 1024:
+                continue
+        except OSError:
+            continue
+        rel = p.relative_to(appdir).as_posix()
+        if any(rel == d or rel.startswith(d) for d in _SH_SKIP_DIRS):
+            continue
+        try:
+            data = p.read_bytes()
+        except OSError:
+            continue
+        if not is_shell_script(data):
+            continue
+        orig = data
+        if java_alt and b"/etc/alternatives/java" in data:
+            # v1.1.23 (JFractionLab): `ls -l /etc/alternatives/java | grep jdk` finds the
+            # host's runtime; the bundled usr/bin/java link names the bundled JDK.
+            data = data.replace(b"/etc/alternatives/java", b"/usr/" + java_alt.encode())
+            if b"PYDEB2AI_USR" in orig:
+                data = orig.replace(b"/etc/alternatives/java",
+                                    ("${" + SHELL_USR_VAR + "}/" + java_alt).encode())
+                mode = p.stat().st_mode
+                p.write_bytes(data)
+                os.chmod(p, mode)
+                changed.append(rel)
+                continue
+        if b"/usr" not in data:
+            continue
+        if b"PYDEB2AI_USR" in data:
+            continue
+        if not _shell_script_relocatable(data.split(b"\n", 1)[1] if b"\n" in data else b"", appdir, host_root):
+            continue
+        new = _binpatch_file_bytes(data, rel, appdir)
+        if new != orig:
+            mode = p.stat().st_mode
+            p.write_bytes(new)
+            os.chmod(p, mode)
+            changed.append(rel)
+    if changed:
+        write_stable_usr_marker(appdir)
+        log.info("Relocated the /usr paths of %d bundled shell script(s) to the AppImage: %s",
+                 len(changed), ", ".join(changed[:12]) + (" ..." if len(changed) > 12 else ""))
+    return changed
 
 
 def apply_binpatch(appdir: Path) -> int:
