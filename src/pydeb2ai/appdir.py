@@ -2085,16 +2085,37 @@ def link_top_share_for_lib_programs(appdir: Path) -> bool:
     lib = appdir / "usr/lib"
     if not lib.is_dir():
         return False
+    # The programs that usr/bin starts: links into usr/lib/<app>/ and the paths its scripts name
+    # (a helper such as usr/lib/udev/libinput-device-group does not count).
+    launched: Set[Path] = set()
+    launch_text = b""
+    entries = [e for d in ("usr/bin", "usr/games") if (appdir / d).is_dir() for e in sorted((appdir / d).iterdir())]
+    for entry in entries:
+        try:
+            if entry.is_symlink():
+                # The dir of a linked program or launcher script (Notepadqq's notepadqq.sh).
+                launched.add(entry.resolve().parent)
+            elif entry.is_file() and entry.stat().st_size < 64 * 1024:
+                with entry.open("rb") as fh:
+                    head = fh.read(64 * 1024)
+                if head.startswith(b"#!"):
+                    launch_text += head
+        except OSError:
+            continue
     for d in sorted(lib.iterdir()):
         if not d.is_dir() or d.is_symlink() or d.name.endswith("-linux-gnu") or d.name in ("jvm", "pydeb2ai"):
             continue
         for p in sorted(d.iterdir()):
             try:
-                if p.is_symlink() or not p.is_file() or ".so" in p.name or not os.access(p, os.X_OK):
+                if p.is_symlink() or not p.is_file() or ".so" in p.name:
                     continue
                 with p.open("rb") as fh:
                     if fh.read(4) != b"\x7fELF":
                         continue
+                # A wrapped program is `<name>.bin` behind the `<name>` shim by now.
+                name = p.name[:-4] if p.name.endswith(".bin") else p.name
+                if d.resolve() not in launched and f"lib/{d.name}/{name}".encode() not in launch_text:
+                    continue
             except OSError:
                 continue
             link.symlink_to("usr/share")
@@ -4477,7 +4498,8 @@ def elf_named_doc_dirs(appdir: Path) -> List[str]:
                 continue
             for m in _ELF_DOC_NAME_RE.finditer(data):
                 name = m.group(1).decode("ascii", "replace").rstrip(".")
-                if (doc / name).is_dir() and not (doc / name).is_symlink():
+                # Only the program's own doc dir: bwrap's usage text names share/doc/bubblewrap.
+                if name.lower() == p.name.lower() and (doc / name).is_dir() and not (doc / name).is_symlink():
                     names.add(name)
     return sorted(names)
 
@@ -4664,7 +4686,8 @@ _SH_SHARED_TOP_DIRS = frozenset({"", "/share", "/lib", "/lib64", "/include", "/l
                                  "/lib/i386-linux-gnu", "/share/applications", "/share/icons"})
 # Where launcher scripts live; docs, translations and language-module dirs are left out.
 _SH_SKIP_DIRS = ("usr/share/doc", "usr/share/man", "usr/share/info", "usr/share/locale",
-                 "usr/share/help", "usr/lib/python3", "usr/share/perl", "usr/lib/pydeb2ai")
+                 "usr/share/help", "usr/lib/python3", "usr/share/python3", "usr/share/perl",
+                 "usr/lib/pydeb2ai")
 
 
 def _shell_script_relocatable(data: bytes, appdir: Path, host_root: Path) -> bool:
