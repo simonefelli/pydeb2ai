@@ -1,6 +1,9 @@
-# NOT YET VERIFIED on trixie by the maintainer (v1.1.24).
+# Checked on the maintainer's trixie machine 2026-12-31 (v1.1.24): built with one warning
+# (libnvidia-encode.so.1, an NVIDIA-only library, missing on an AMD machine); OBS 32.2.2
+# started, loaded VAAPI and desktop and mic audio, recorded a short VAAPI H.264 MP4 and quit
+# with no memory leaks. Playback of the recording not reported.
 # Stonking copy of resolute_on_trixy/Obs-studio-resolute.yml: dist and sources switched to
-# Ubuntu 26.10 "stonking". Sandbox test 2026-12-31: works after one edit: binpatch libobs.so.* (libobs.so.30 is now a symlink).
+# Ubuntu 26.10 "stonking"; binpatch libobs.so.* (libobs.so.30 is now a symlink).
 # The notes below come from the resolute recipe.
 # OBS Studio 32.1.0 (Qt6, Python and Lua scripting) from Ubuntu 26.04 "resolute", run on Debian trixie.
 # Started from pydeb2ai --draft; manual additions are commented below.
