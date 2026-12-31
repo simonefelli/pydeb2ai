@@ -1,0 +1,75 @@
+# NOT YET VERIFIED on trixie by the maintainer (v1.1.24).
+# Stonking copy of resolute_on_trixy/Gimp-resolute.yml: dist and sources switched to
+# Ubuntu 26.10 "stonking". Sandbox test 2026-12-31: works unchanged (binpatch names made version-free: gimp-3.*).
+# The notes below come from the resolute recipe.
+# GIMP 3.2.2 (GTK3, GEGL/babl) from Ubuntu 26.04 "resolute", run on Debian trixie.
+# Started from pydeb2ai --draft; manual additions are commented below.
+# Verified: sandbox (plug-ins register; Python-Fu/Script-Fu batch, Python filters, PNG/JPEG/WebP/TIFF
+# export), then confirmed on the user's trixie machine (2026-12-22). Needs pydeb2ai v1.0.36+ (glob wrap_bins).
+# v1.0.49: no include_debs/include_libs for libstdc++, Pango, Fontconfig, HarfBuzz, Wayland
+# or libgpg-error: the build's host check (v1.0.48) keeps the ones the host has too old.
+
+app: gimp
+bundle_libc: true
+# The app looks up its own executable (/proc/self/exe or Qt's applicationDirPath());
+# start it through a loader copy in usr/bin (v1.0.43; --draft adds it since v1.0.44).
+loader_in_bin: true
+prune_docs: true
+# Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)
+binpatch_files:
+  - usr/bin/gimp-3.*
+  - usr/bin/gimp-console-3.*
+
+# GIMP's plug-ins are separate programs in plug-ins/<name>/<name>, started by GIMP
+# itself, not through PATH, so auto_wrap_bins does not reach them. Without the shim
+# each one starts with the host loader and fails ("libgimp-3.0.so.0: cannot open
+# shared object file"), and GIMP logs "gimp_wire_read(): unexpected EOF" for all of
+# them. Python and Script-Fu plug-ins are scripts and are left alone: they start
+# `python3` and `gimp-script-fu-interpreter-3.0` through PATH, which are wrapped.
+wrap_bins:
+  - usr/lib/x86_64-linux-gnu/gimp/3.0/plug-ins/*/*
+  # The bundled "goat exercise" demo extension has C and Vala plug-ins too.
+  - usr/lib/x86_64-linux-gnu/gimp/3.0/extensions/*/*
+  # Crash dialog helper GIMP starts by path (found by the v1.0.44 --draft).
+  - usr/lib/x86_64-linux-gnu/gimp/gimp-debug-tool-3.*
+
+env:
+  # libgimpbase has its install paths compiled in (/usr/share/gimp/3.0, /etc/gimp/3.0,
+  # /usr/lib/.../gimp/3.0); binpatch_files only covers the executables, and plug-ins
+  # read the same paths. Without these the first start fails with "User installation
+  # failed" and no plug-ins are found.
+  GIMP3_DATADIR: "$HERE/usr/share/gimp/3.0"
+  GIMP3_SYSCONFDIR: "$HERE/etc/gimp/3.0"
+  GIMP3_PLUGINDIR: "$HERE/usr/lib/x86_64-linux-gnu/gimp/3.0"
+  GIMP3_LOCALEDIR: "$HERE/usr/share/locale"
+  # v1.0.59: GEGL_PATH and BABL_PATH are set by the build whenever gegl-0.4/babl-0.1
+  # are bundled (without them GIMP stops at "GEGL operation missing: gegl:alien-map").
+
+ingredients:
+  dist: stonking
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu stonking main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu stonking-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu stonking-security main restricted universe multiverse
+  packages:
+    - gimp
+    - librsvg2-common
+    - python3
+    - python3-minimal
+    # Recommended by gimp but not added (PostScript import uses the bundled libgs):
+    # - ghostscript
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+    - systemd
+    - dbus-user-session

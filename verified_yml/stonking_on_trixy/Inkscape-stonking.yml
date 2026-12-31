@@ -1,0 +1,82 @@
+# NOT YET VERIFIED on trixie by the maintainer (v1.1.24).
+# Stonking copy of resolute_on_trixy/Inkscape-resolute.yml: dist and sources switched to
+# Ubuntu 26.10 "stonking". Sandbox test 2026-12-31: works unchanged (binpatch name made version-free: libinkscape_base.so.*).
+# The notes below come from the resolute recipe.
+# Inkscape 1.4.3 (GTK3, Python extensions) from Ubuntu 26.04 "resolute", run on Debian trixie.
+# Started from pydeb2ai --draft (v1.0.40 adds the Python modules and libgpg-error0 itself);
+# manual additions are commented below.
+# Sandbox-tested: GUI starts with the full Extensions menu; PNG/PDF export; Python output
+# extensions (DXF with numpy, HPGL with text-to-path, optimized SVG with scour) and a
+# Python effect (Color > Greyscale) run through the bundled Python 3.14. Confirmed on the
+# user's trixie machine (2026-12-22). Needs pydeb2ai v1.0.40+: earlier AppRuns keep the
+# 1024 open-file limit, and Inkscape crashed with "Too many open files".
+# v1.0.42: python3-pyparsing/-pil/-zstandard added (found by the build's Python module check);
+# HPGL import sandbox-tested.
+# v1.0.49: no include_debs/include_libs for libstdc++, Pango, Fontconfig, HarfBuzz, Wayland
+# or libgpg-error: the build's host check (v1.0.48) keeps the ones the host has too old.
+
+app: inkscape
+bundle_libc: true
+# The app looks up its own executable (/proc/self/exe or Qt's applicationDirPath());
+# start it through a loader copy in usr/bin (v1.0.43; --draft adds it since v1.0.44).
+loader_in_bin: true
+prune_docs: true
+# Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)
+binpatch_files:
+  # has /usr/share/locale
+  - usr/lib/x86_64-linux-gnu/inkscape/libinkscape_base.so.*
+# GLib starts these by full path (the build report names them); give them the bundled loader.
+wrap_bins:
+  - usr/lib/x86_64-linux-gnu/glib-2.0/gio-launch-desktop
+  - usr/libexec/dconf-service
+
+# Extensions that need text as paths (HPGL, plotter, DXF, ...) run `inkscape` again
+# through inkex. usr/bin/inkscape needs AppRun's loader and env, so point inkex at AppRun;
+# without it they fail with "libgiomm-2.4.so.1: cannot open shared object file".
+env:
+  INKSCAPE_COMMAND: "$HERE/AppRun"
+
+ingredients:
+  dist: stonking
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu stonking main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu stonking-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu stonking-security main restricted universe multiverse
+  packages:
+    - inkscape
+    - librsvg2-common
+    - python3
+    - python3-minimal
+    - python3-cssselect
+    - python3-lxml
+    - python3-numpy
+    - python3-platformdirs
+    - python3-scour
+    # HPGL import (pyparsing); Affinity Designer and Vectornator import (PIL, zstandard)
+    - python3-pyparsing
+    - python3-pil
+    - python3-zstandard
+    # inkex.gui (GTK dialogs of some extensions, e.g. Import Web Image / clip art)
+    - python3-gi
+    - gir1.2-gtk-3.0
+    # Recommended by inkscape but not added; uncomment the ones you want:
+    # - aspell
+    # - fig2dev
+    # - imagemagick
+    # - libimage-magick-perl
+    # - libwmf-bin
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+    - systemd
+    - dbus-user-session

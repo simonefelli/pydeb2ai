@@ -151,7 +151,7 @@ pydeb2ai/
 │   ├── excludelist          # Base shared libraries excluded by default ([sections], # comments)
 │   └── extras               # Known optional packages that --draft adds per app (v1.1.24)
 ├── tests/                   # Automated unittest suite (incl. offline end-to-end build test)
-├── verified_yml/            # 99 recipes: 45 Trixie-on-Trixie, 28 native Forky-on-Forky, 12 Forky-on-Trixie, 2 Ubuntu Stonking-on-Trixie, 12 Ubuntu Resolute-on-Trixie
+├── verified_yml/            # 111 recipes: 45 Trixie-on-Trixie, 28 native Forky-on-Forky, 12 Forky-on-Trixie, 14 Ubuntu Stonking-on-Trixie (12 not yet verified), 12 Ubuntu Resolute-on-Trixie
 ├── examples/
 │   └── example.yml          # Commented reference recipe template
 ├── manual.md                # Comprehensive user & recipe authoring manual

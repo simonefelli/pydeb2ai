@@ -13,6 +13,7 @@ Fixes and docs for the release after v1.1.23.
 
 ### Added
 * `data/extras`: optional packages, excludes and variables that `--draft` adds for known apps, taken from the finished recipes (Brasero's burning tools, Dia's shapes, Font Manager's online catalog, GhostWriter's export tools, Kdenlive's effects, Sigil's dictionary, Xsane's OCR, ...). Same commented text format as the exclude lists.
+* 12 Ubuntu 26.10 "stonking" recipes in `verified_yml/stonking_on_trixy/`, copies of the 12 resolute recipes (Audacity, Blender, darktable, Foliate, GIMP, gThumb, Inkscape, Kate, Kdenlive, Krita, OBS Studio, Shotcut). Tested in a trixie sandbox only, not yet verified on a real trixie desktop. Kate, OBS Studio, GIMP and Inkscape name their patched files with a wildcard instead of an exact version, and Shotcut sets `SHOTCUT_WATCHDOG=1`.
 * `tested-apps.md`: the 1,116 apps tried with plain drafts during development, with each app's distro and latest result. They are not verified recipes.
 * A reading guide to the modules at the top of `src/pydeb2ai/__init__.py`, and comments in the X11 client and the signature check.
 

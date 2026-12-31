@@ -1,0 +1,75 @@
+# NOT YET VERIFIED on trixie by the maintainer (v1.1.24).
+# Stonking copy of resolute_on_trixy/Kdenlive-resolute.yml: dist and sources switched to
+# Ubuntu 26.10 "stonking". Sandbox test 2026-12-31: works unchanged.
+# The notes below come from the resolute recipe.
+# Kdenlive 25.12.3 (KDE video editor, Qt6/KF6 + MLT 7) from Ubuntu 26.04 "resolute", run on Debian trixie.
+# Started from pydeb2ai --draft (v1.0.34 adds QML_IMPORT_PATH itself); manual additions are commented below.
+# Confirmed on the user's trixie machine (2026-12-22): editing, effects, transitions and rendering.
+# v1.0.44 review: loader_in_bin, libgpg-error0, qtquick-effects; wrap_bins/MLT env now automatic.
+# v1.0.49: no include_debs/include_libs for libstdc++, Pango, Fontconfig, HarfBuzz, Wayland
+# or libgpg-error: the build's host check (v1.0.48) keeps the ones the host has too old.
+
+app: kdenlive
+bundle_libc: true
+# The app looks up its own executable (/proc/self/exe or Qt's applicationDirPath());
+# start it through a loader copy in usr/bin (v1.0.43; --draft adds it since v1.0.44).
+loader_in_bin: true
+prune_docs: true
+
+# Since v1.0.35 the build wraps every helper Kdenlive starts through PATH (melt-7,
+# kdenlive_render, ffmpeg, ffprobe, mediainfo, update-mime-database) by itself
+# (auto_wrap_bins), and AppRun sets MLT_*, FREI0R_PATH and LADSPA_PATH for the bundled
+# MLT, frei0r and LADSPA plugins, so the recipe no longer lists them.
+
+# v1.0.61: no Qt6 plugin/QML/QtWebEngine paths; the build writes qt.conf and sets them (v1.0.59).
+env:
+  # KDE platform theme (plasma-integration): recolours Breeze icons for the colour scheme.
+  # Without it the dark scheme Kdenlive picks on first run shows dark toolbar icons on a
+  # dark background (New, Open, Save, Paste looked blank).
+  QT_QPA_PLATFORMTHEME: "kde"
+
+ingredients:
+  dist: stonking
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu stonking main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu stonking-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu stonking-security main restricted universe multiverse
+  packages:
+    - kdenlive
+    - qt6-svg-plugins
+    # WebP decoder for the splash/welcome background ("splash-background.webp: Unsupported image format").
+    - qt6-image-formats-plugins
+    # KDE platform theme, see QT_QPA_PLATFORMTHEME above.
+    - plasma-integration
+    - sonnet6-plugins
+    - librsvg2-common
+    - gstreamer1.0-plugins-bad
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-extra
+    - gstreamer1.0-plugins-good
+    # QML module Kdenlive imports but does not depend on (found by --draft).
+    - qml6-module-qtquick-effects
+    # Kdenlive's Recommends: video effects (frei0r), clip metadata (mediainfo), audio effects (LADSPA).
+    - frei0r-plugins
+    - mediainfo
+    - swh-plugins
+  include_debs:
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - gnupg
+    - gnupg-l10n
+    - gpg
+    - gpg-agent
+    - gpgconf
+    - gpgsm
+    - dirmngr
+    - pinentry-curses
+    - procps
+    - systemd
+    - dbus-user-session
+    # 39 MB of Plasma wallpapers pulled in by breeze; Kdenlive never shows them.
+    - breeze-wallpaper
