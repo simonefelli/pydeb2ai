@@ -16,6 +16,7 @@ import stat
 import struct
 import subprocess
 import tempfile
+import zipfile
 import zlib
 from typing import AbstractSet, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -928,6 +929,8 @@ def fix_desktop_file(desktop_path: Path) -> None:
                 line = f"{sm.group(1)}={';'.join(kept)};"
         if line.strip() == "Icon=":
             continue
+        if line.startswith("Categories=") and group == "Desktop Entry":
+            line = _fix_categories_line(line, desktop_path.name)
         # Type= is case-sensitive (v1.1.22, gearhead2-sdl: "Type=application").
         tm = re.match(r"^Type=(application|link|directory)\s*$", line, re.IGNORECASE)
         if tm and tm.group(1) != tm.group(1).capitalize():
@@ -1304,7 +1307,62 @@ def _drop_undefined_actions(lines: List[str], name: str) -> List[str]:
                     continue
                 ln = "Actions=" + ";".join(keep) + ";"
         out.append(ln)
-    return out
+    # v1.1.25 (mcstas-mcgui's second .desktop file): a [Desktop Action X] group that
+    # Actions= does not list fails validation too; the group goes.
+    listed: Set[str] = set()
+    in_entry = False
+    for ln in out:
+        s = ln.strip()
+        if s.startswith("["):
+            in_entry = s == "[Desktop Entry]"
+        if in_entry and ln.startswith("Actions="):
+            listed.update(a.strip() for a in ln[len("Actions="):].split(";") if a.strip())
+    kept: List[str] = []
+    skipping = False
+    for ln in out:
+        s = ln.strip()
+        if s.startswith("[") and s.endswith("]"):
+            action = s[len("[Desktop Action "):-1] if s.startswith("[Desktop Action ") else None
+            skipping = action is not None and action not in listed
+            if skipping:
+                log.info("Desktop file %s: dropped [%s], which Actions= does not list", name, s[1:-1])
+        if not skipping:
+            kept.append(ln)
+    return kept
+
+
+# Registered main and additional categories of the Desktop Menu Specification (1.1-draft):
+# any other Categories= value must start with X- (v1.1.25).
+_REGISTERED_CATEGORIES = frozenset("""
+AudioVideo Audio Video Development Education Game Graphics Network Office Science Settings
+System Utility Building Debugger IDE GUIDesigner Profiling RevisionControl Translation
+Calendar ContactManagement Database Dictionary Chart Email Finance FlowChart PDA
+ProjectManagement Presentation Spreadsheet WordProcessor 2DGraphics VectorGraphics
+RasterGraphics 3DGraphics Scanning OCR Photography Publishing Viewer TextTools
+DesktopSettings HardwareSettings Printing PackageManager Dialup InstantMessaging Chat IRCClient
+Feed FileTransfer HamRadio News P2P RemoteAccess Telephony TelephonyTools VideoConference
+WebBrowser WebDevelopment Midi Mixer Sequencer Tuner TV AudioVideoEditing Player Recorder
+DiscBurning ActionGame AdventureGame ArcadeGame BoardGame BlocksGame CardGame KidsGame
+LogicGame RolePlaying Shooter Simulation SportsGame StrategyGame Art Construction Music
+Languages ArtificialIntelligence Astronomy Biology Chemistry ComputerScience
+DataVisualization Economy Electricity Geography Geology Geoscience History Humanities
+ImageProcessing Literature Maps Math NumericalAnalysis MedicalSoftware Physics Robotics
+Spirituality Sports ParallelComputing Amusement Archiving Compression Electronics Emulator
+Engineering FileTools FileManager TerminalEmulator Filesystem Monitor Security Accessibility
+Calculator Clock TextEditor Documentation Adult Core KDE GNOME XFCE DDE GTK Qt Motif Java
+ConsoleOnly Screensaver TrayIcon Applet Shell
+""".split())
+
+
+def _fix_categories_line(line: str, name: str) -> str:
+    """`Categories=` with unregistered values prefixed with X- (v1.1.25, kgames' `Kgames`)."""
+    values = [v for v in line[len("Categories="):].split(";") if v.strip()]
+    fixed = [v if v in _REGISTERED_CATEGORIES or v.startswith("X-") else "X-" + v for v in values]
+    if fixed == values:
+        return line
+    log.info("Desktop file %s: unregistered Categories value(s) %s prefixed with X-", name,
+             ", ".join(v for v in values if v not in _REGISTERED_CATEGORIES and not v.startswith("X-")))
+    return "Categories=" + ";".join(fixed) + ";"
 
 
 def normalize_and_validate_desktop(appdir: Path, lowerapp: str = "",
@@ -1934,6 +1992,175 @@ def relocate_tcl_pkgindex(appdir: Path) -> List[str]:
     return changed
 
 
+# v1.1.25: /etc/<name> entries that are the system's or the desktop's, never one app's
+# own config: a script that names them keeps the host's path.
+_SHARED_ETC_NAMES = frozenset({
+    "X11", "xdg", "alternatives", "profile.d", "default", "dbus-1", "ld.so.conf.d", "fonts",
+    "apparmor.d", "sudoers.d", "bash_completion.d", "systemd", "init.d", "logrotate.d",
+    "cron.d", "menu", "sound", "ssl", "ca-certificates", "pulse", "alsa", "gtk-2.0",
+    "gtk-3.0", "java", "security", "pam.d", "udev", "modprobe.d", "sysctl.d", "tmpfiles.d",
+    "environment", "passwd", "group", "hosts", "os-release", "mime.types", "mailcap",
+    "fstab", "shells", "polkit-1", "binfmt.d", "gconf", "perl", "python3", "glvnd",
+    "vulkan", "OpenCL", "GNUstep", "ld.so.cache", "ld.so.conf", "locale.gen", "timezone",
+    "localtime", "machine-id", "resolv.conf", "nsswitch.conf", "debian_version", "lsb-release",
+    "emacs", "texmf", "sgml", "xml", "ImageMagick-6", "ImageMagick-7", "fonts.conf",
+})
+
+
+def own_etc_entry(appdir: Path, name: str) -> bool:
+    """True when `/etc/<name>` is a file or dir that the app itself ships in the AppDir (v1.1.25)."""
+    if not name or name in _SHARED_ETC_NAMES or name.startswith(("java-", "python3.", "gtk-")):
+        return False
+    target = appdir / "etc" / name
+    return target.exists() and not target.is_symlink()
+
+
+# Tcl/Tk's own library dirs: their paths belong to the bundled Tcl itself.
+_TCL_OWN_LIB_RE = re.compile(r"^usr/(?:share/tcltk/|lib/tcltk/|share/tcl[0-9.]*/|share/tk[0-9.]*/|"
+                             r"lib/(?:[^/]+/)?tcl[0-9.]+/|lib/(?:[^/]+/)?tk[0-9.]+/|share/doc/|share/man/)")
+# A /usr or /etc path in Tcl text, with the character before it (a space, `{`, `"`, ...).
+_TCL_SCRIPT_PATH_RE = re.compile(
+    r"(?P<pre>^|[\s\"{])(?P<path>/(?:usr|etc)/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*)(?P<post>/?)(?=[\s\"}\];]|$)")
+
+
+def _tcl_script_files(appdir: Path) -> List[Path]:
+    """Bundled Tcl scripts (`*.tcl` and tclsh/wish scripts) outside Tcl/Tk's own dirs."""
+    usr = appdir / "usr"
+    files: List[Path] = []
+    if not usr.is_dir():
+        return files
+    for p in sorted(usr.rglob("*")):
+        try:
+            if p.is_symlink() or not p.is_file() or p.name == "pkgIndex.tcl" or p.stat().st_size > 2 * 1024 * 1024:
+                continue
+        except OSError:
+            continue
+        rel = p.relative_to(appdir).as_posix()
+        if _TCL_OWN_LIB_RE.match(rel):
+            continue
+        if p.suffix != ".tcl":
+            try:
+                with p.open("rb") as fh:
+                    head = fh.readline(200)
+            except OSError:
+                continue
+            if not (head.startswith(b"#!") and re.search(rb"tclsh|wish", head)):
+                continue
+        files.append(p)
+    return files
+
+
+_TCL_SCRIPT_DIR_VAR_RE = re.compile(r"set\s+(\w+)\s+\[file\s+dirname\s+\[file\s+normalize\s+\[info\s+script\]\]\]")
+_TCL_OWN_ETC_RE = re.compile(r"[\s\"{]/etc/([A-Za-z0-9._+-]+)[\s\"}]")
+
+
+def _relocate_tcl_conf_values(appdir: Path, script: Path, text: str) -> List[str]:
+    """Make `key /usr/...` lines of a Tcl script's own /etc config relative (v1.1.25).
+
+    pfm's config.tcl reads `languageDir /usr/share/pfm/msgs` (and docDir, licenseDir,
+    exampleDir) from /etc/pfm.conf and joins a relative value with its own folder
+    (`set installDir [file dirname [file normalize [info script]]]`,
+    `file join $installDir $languageDir`); the absolute host path left every menu
+    label untranslated (`mnuDatabase`). Only keys the script joins that way, and only
+    paths the AppDir has. Returns the changed config files.
+    """
+    m = _TCL_SCRIPT_DIR_VAR_RE.search(text)
+    if not m:
+        return []
+    keys = set(re.findall(r"file\s+join\s+\$" + re.escape(m.group(1)) + r"\s+\$(\w+)", text))
+    if not keys:
+        return []
+    changed: List[str] = []
+    for name in sorted(set(_TCL_OWN_ETC_RE.findall(text))):
+        conf = appdir / "etc" / name
+        if conf.is_symlink() or not conf.is_file() or not own_etc_entry(appdir, name):
+            continue
+        try:
+            lines = conf.read_text(encoding="utf-8").splitlines(keepends=True)
+        except (OSError, UnicodeDecodeError):
+            continue
+        out = []
+        for line in lines:
+            lm = re.match(r"^(\s*(\w+)\s+)/usr/(\S+?)/?(\s*)$", line)
+            if lm and lm.group(2) in keys and (appdir / "usr" / lm.group(3)).exists():
+                rel = os.path.relpath(appdir / "usr" / lm.group(3), script.parent)
+                line = lm.group(1) + rel + lm.group(4)
+            out.append(line)
+        if out != lines:
+            conf.write_text("".join(out), encoding="utf-8")
+            changed.append(conf.relative_to(appdir).as_posix())
+    return changed
+
+
+def relocate_tcl_script_paths(appdir: Path) -> List[str]:
+    """Point the bundled /usr and own /etc paths of Tcl scripts into the AppImage (v1.1.25).
+
+    Magic's GUI (usr/lib/x86_64-linux-gnu/magic/tcl/wrapper.tcl) loads its toolbar images
+    with `image create photo ... -file /usr/share/magic/bitmaps/up.gif`; on a host without
+    Magic the layout window opened without menu and toolbar. pfm's config.tcl reads
+    `set configFile {/etc/pfm.conf}`, which the AppImage ships but the host lacks. Each
+    path whose target the AppDir has (not one of the desktop's shared dirs, not a bundled
+    program) becomes `$::env(APPDIR)/usr/...` (AppRun exports APPDIR); a braced word
+    such as `{/etc/pfm.conf}`, where Tcl would not substitute, becomes a quoted one
+    (a braced word that goes on after the path stays). Comment lines stay as they are.
+    Returns the changed files.
+    """
+    changed: List[str] = []
+    for p in _tcl_script_files(appdir):
+        try:
+            text = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "/usr/" not in text and "/etc/" not in text:
+            continue
+        out: List[str] = []
+        for line in text.splitlines(keepends=True):
+            if line.lstrip().startswith("#") or ("/usr/" not in line and "/etc/" not in line):
+                out.append(line)
+                continue
+
+            def repl(m: "re.Match[str]", line: str = line) -> str:
+                """The AppImage path for one match, or the match when it stays the host's."""
+                path, pre, post = m.group("path"), m.group("pre"), m.group("post")
+                if path.startswith("/etc/"):
+                    name = path[len("/etc/"):].split("/")[0]
+                    if not own_etc_entry(appdir, name):
+                        return m.group(0)
+                    new = "$::env(APPDIR)" + path + post
+                else:
+                    inner = path[len("/usr/"):]
+                    top = "/".join(inner.split("/")[:2])
+                    if top in _PY_HOST_SHARED_DIRS or "/" not in inner:
+                        return m.group(0)
+                    target = appdir / "usr" / inner
+                    if not target.exists() or (target.is_file() and _is_elf(target)):
+                        return m.group(0)
+                    new = "$::env(APPDIR)" + path + post
+                if pre == "{":
+                    # `{/etc/pfm.conf}` as a whole word: Tcl substitutes in quotes only.
+                    end = m.end()
+                    if line[end:end + 1] != "}" or line[end + 1:end + 2] not in ("", "\n", "\r", " ", "\t", ";", "]"):
+                        return m.group(0)
+                    return '"' + new + '"\x00'
+                return pre + new
+            new_line = _TCL_SCRIPT_PATH_RE.sub(repl, line)
+            # Drop the `}` that closed a braced word turned into a quoted one.
+            new_line = new_line.replace('"\x00}', '"')
+            out.append(new_line)
+        new_text = "".join(out)
+        if new_text != text:
+            mode = p.stat().st_mode
+            p.write_text(new_text, encoding="utf-8")
+            os.chmod(p, stat.S_IMODE(mode))
+            changed.append(p.relative_to(appdir).as_posix())
+            changed.extend(c for c in _relocate_tcl_conf_values(appdir, p, text) if c not in changed)
+    if changed:
+        log.info("Tcl scripts find their /usr and /etc paths in the AppImage through $APPDIR "
+                 "(%d file(s): %s)", len(changed),
+                 ", ".join(Path(c).name for c in changed[:6]) + (" ..." if len(changed) > 6 else ""))
+    return changed
+
+
 def patch_perl_diagnostics(appdir: Path) -> List[str]:
     """Let a bundled Perl's `diagnostics.pm` find perldiag.pod next to itself (v1.1.16).
 
@@ -2069,6 +2296,70 @@ def install_loader_in_bin(appdir: Path, bundle_libc: bool, enabled: bool) -> Opt
     log.info("loader_in_bin: copied %s to %s, so apps see usr/bin as their executable's directory",
              loader.relative_to(appdir), dest.relative_to(appdir))
     return dest
+
+
+# The loader loop of render_ld_shim (install_gnustep_app_loaders makes it try the
+# app's own loader copy first). GNUstep strips this library-combo folder name when it
+# looks for an app's bundle from the program's folder.
+_SHIM_MARKER = "# Generated by pydeb2ai: run the real binary via the AppDir's bundled ld-linux."
+_GS_SHIM_LOOP = f'for _LDSO in "$HERE"/{LOADER_BIN_DIR}/ld-linux*.so.[0-9]; do'
+_GS_LIBRARY_COMBO = "gnu-gnu-gnu"
+
+
+def install_gnustep_app_loaders(appdir: Path, bundle_libc: bool) -> List[str]:
+    """Copy the bundled loader into each GNUstep `.app` folder (v1.1.25); return the copies.
+
+    GNUstep finds an app's bundle from the folder of the program it runs as, which under
+    bundle_libc is the bundled loader in usr/lib/<triplet>/: Gomoku and the GNUstep
+    examples showed no window, SimpleAgenda stopped with "Bad application class
+    '(null)'", and every window was named `ld-linux-x86-64.so.2`. The copy is
+    `X.app/gnu-gnu-gnu/X`: GNUstep drops the library-combo folder when it looks for the
+    bundle, and names the app after the program. AppRun runs the program in `X.app/`
+    through it (`_SH_GNUSTEP_APP_LOADER`). Only for .app folders under a GNUstep dir that
+    hold an ELF program named after the folder, or a wrap_bins shim of one (then the
+    shim tries the copy first).
+    """
+    if not bundle_libc:
+        return []
+    loader = next((p for p in sorted(appdir.rglob("ld-linux*.so.[0-9]"))
+                   if p.is_file() and len(p.relative_to(appdir).parts) <= 4), None)
+    if loader is None:
+        return []
+    src = loader.resolve()
+    made: List[str] = []
+    for app_dir in sorted(appdir.glob("usr/lib/**/*.app")):
+        if not app_dir.is_dir() or app_dir.is_symlink() or "GNUstep" not in app_dir.parts:
+            continue
+        prog = app_dir / app_dir.name[:-len(".app")]
+        if not prog.is_file() or prog.is_symlink():
+            continue
+        # A program that wrap_bins turned into an ld-linux shim (`X` + `X.bin`, as
+        # drafts list .app programs): the shim is taught to prefer the copy below.
+        shim_text = None
+        if not _is_elf(prog):
+            real = prog.with_name(prog.name + ".bin")
+            try:
+                shim_text = prog.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if (_SHIM_MARKER not in shim_text or _GS_SHIM_LOOP not in shim_text
+                    or not real.is_file() or not _is_elf(real)):
+                continue
+        # Named after the app: GNUstep names the app and its windows after the program.
+        dest = app_dir / _GS_LIBRARY_COMBO / prog.name
+        if dest.exists() or dest.is_symlink():
+            continue
+        dest.parent.mkdir(exist_ok=True)
+        shutil.copy2(src, dest)
+        os.chmod(dest, 0o755)
+        if shim_text is not None:
+            own = f'for _LDSO in "$SELF_DIR"/{_GS_LIBRARY_COMBO}/{shlex.quote(prog.name)} ' + _GS_SHIM_LOOP[len("for _LDSO in "):]
+            prog.write_text(shim_text.replace(_GS_SHIM_LOOP, own, 1), encoding="utf-8")
+        made.append(dest.relative_to(appdir).as_posix())
+    if made:
+        log.info("GNUstep: a loader copy in %d .app folder(s), so each app finds its bundle: %s",
+                 len(made), ", ".join(Path(m).name for m in made[:6]) + (" ..." if len(made) > 6 else ""))
+    return made
 
 
 def link_top_share_for_lib_programs(appdir: Path) -> bool:
@@ -3034,6 +3325,52 @@ def _relativize_java_etc_links(appdir: Path, home: Path) -> List[str]:
     return changed
 
 
+# JNA's own directory name for each Debian triplet (com/sun/jna/<name>/libjnidispatch.so).
+_JNA_PLATFORM_DIRS = {"x86_64-linux-gnu": "linux-x86-64", "aarch64-linux-gnu": "linux-aarch64",
+                      "i386-linux-gnu": "linux-x86", "arm-linux-gnueabihf": "linux-arm"}
+
+
+def add_jna_dispatch_to_jars(appdir: Path) -> List[str]:
+    """Put the bundled `libjnidispatch` into Debian's JNA jars (v1.1.25); return the jars changed.
+
+    Debian's JNA loads its native part only from the fixed host paths
+    `/usr/lib/jni` and `/usr/lib/<triplet>/jni` (it ignores `jna.boot.library.path`),
+    then from the class path, where upstream jars carry
+    `com/sun/jna/<platform>/libjnidispatch.so` and Debian's do not. On a host
+    without libjna-jni every JNA call failed (Xperia Flashtool: "Libusb not
+    found"). Each real `usr/share/java/jna*.jar` that has `com/sun/jna/Native.class`
+    and no such entry gets the bundled `libjnidispatch.system.so` added, which
+    JNA extracts to a temp file and loads.
+    """
+    changed: List[str] = []
+    for jar in sorted(appdir.glob("usr/share/java/jna*.jar")):
+        if jar.is_symlink() or not jar.is_file():
+            continue
+        try:
+            with zipfile.ZipFile(jar) as z:
+                names = set(z.namelist())
+        except (OSError, zipfile.BadZipFile):
+            continue
+        if "com/sun/jna/Native.class" not in names:
+            continue
+        adds = []
+        for triplet, plat in _JNA_PLATFORM_DIRS.items():
+            entry = f"com/sun/jna/{plat}/libjnidispatch.so"
+            lib = appdir / "usr/lib" / triplet / "jni/libjnidispatch.system.so"
+            if entry not in names and lib.is_file():
+                adds.append((lib, entry))
+        if not adds:
+            continue
+        with zipfile.ZipFile(jar, "a", compression=zipfile.ZIP_DEFLATED) as z:
+            for lib, entry in adds:
+                z.write(lib.resolve(), entry)
+        changed.append(jar.relative_to(appdir).as_posix())
+    if changed:
+        log.info("JNA: added the bundled libjnidispatch to %s (Debian's JNA only looks in /usr/lib/jni)",
+                 ", ".join(Path(c).name for c in changed))
+    return changed
+
+
 def link_java_runtime(appdir: Path) -> List[str]:
     """Make the bundled Java runtime's programs reachable as usr/bin/<name>; return the links (v1.1.14).
 
@@ -3365,6 +3702,15 @@ _PY_QUOTE = '(?P<q>"""|\'\'\'|["\'])'
 # path inside a longer string or after a prefix letter stays as it is (v1.1.15).
 _PY_USR_DATA_LITERAL_RE = re.compile(
     r"""(?P<prefix>[rRuU]?)""" + _PY_QUOTE + r"""(?P<path>/usr/(?:share|lib)/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*/?)(?P=q)\Z""")
+# v1.1.25 (Inkcut): a /usr data path with a `%s` or `{}` placeholder in its last parts,
+# `"/usr/share/icons/silk/16x16/%s.png" % name`.
+_PY_USR_FORMAT_LITERAL_RE = re.compile(
+    r"""(?P<prefix>[rRuU]?)""" + _PY_QUOTE
+    + r"""(?P<path>(?P<dir>/usr/(?:share|lib)/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*)"""
+    r"""/[A-Za-z0-9._+-]*(?:%[sd]|\{[A-Za-z0-9_]*\})[A-Za-z0-9._+%{}/-]*)(?P=q)\Z""")
+# Icon themes every desktop has: a format path into them stays the host's.
+_PY_HOST_ICON_THEMES = frozenset({"hicolor", "Adwaita", "gnome", "breeze", "breeze-dark",
+                                  "locolor", "HighContrast", "oxygen", "Yaru", "elementary"})
 # A bare data root (Hamster's `DATA_DIR = "/usr/share"`, v1.1.18).
 _PY_BARE_USR_SHARE_LITERAL_RE = re.compile(r"""(?P<prefix>[rRuU]?)""" + _PY_QUOTE + r"""(?P<path>/usr/share/?)(?P=q)\Z""")
 # A quoted plain name, a candidate for the app's own usr/share/<name> dir.
@@ -3747,7 +4093,22 @@ def relocate_python_usr_literals(appdir: Path) -> List[str]:
                     '__import__("os").path.dirname(__import__("os").path.realpath(__file__)), '
                     + repr("../" + m.group("path")[len("/usr/"):]) + '))')
 
-        rules = [(_PY_USR_DATA_LITERAL_RE, literal)]
+        def fmt_literal(m: "re.Match[str]") -> str:
+            """A format-string path whose fixed folder the AppDir ships (v1.1.25, Inkcut)."""
+            inner = m.group("dir")[len("/usr/"):]
+            parts = inner.split("/")
+            top = "/".join(parts[:2])
+            if top in _PY_HOST_SHARED_DIRS and not (
+                    top == "share/icons" and len(parts) >= 3 and parts[2] not in _PY_HOST_ICON_THEMES):
+                return m.group()
+            target = appdir / "usr" / inner
+            if not target.is_dir() or target.is_symlink():
+                return m.group()
+            rel = f"{usr_up}/{m.group('path')[len('/usr/'):]}"
+            return ('__import__("os").path.join(__import__("os").path.dirname('
+                    '__import__("os").path.realpath(__file__)), ' + repr(rel) + ')')
+
+        rules = [(_PY_USR_DATA_LITERAL_RE, literal), (_PY_USR_FORMAT_LITERAL_RE, fmt_literal)]
         if _owns_share_dir(text, appdir):
             # v1.1.18 (Hamster): `DATA_DIR = "/usr/share"` next to `PACKAGE = "hamster"`,
             # joined later into /usr/share/hamster/*.ui. Only in a file that names a data
@@ -4136,7 +4497,32 @@ def _shell_usr_repl(data: bytes, i: int, appdir: Optional[Path], literal: bool) 
     return b"${" + SHELL_USR_VAR.encode() + b"}" + (m.group(1) or b""), end - i
 
 
-def binpatch_shell_script(data: bytes, rel_path: str, appdir: Optional[Path] = None) -> bytes:
+_SH_ETC_RE = re.compile(rb"/etc/([A-Za-z0-9][A-Za-z0-9._+-]*)")
+
+
+def _shell_etc_repl(data: bytes, i: int, appdir: Optional[Path], literal: bool) -> Tuple[bytes, int]:
+    """Rewrite of the `/etc/<name>` at `data[i]` in a shell script, and how many bytes it covers (v1.1.25).
+
+    GNUmed's bash launcher tests `/etc/gnumed/gnumed-client.conf` and OpenRefine's
+    `refine` reads `/etc/openrefine/refine.ini`: files the AppImage ships in its etc/
+    but the host lacks ("Global config file ... missing"). When the AppDir has the
+    app's own `etc/<name>` (see `own_etc_entry`), the path becomes
+    `${_pydeb2ai_usr}/../etc/<name>`; single-quoted text and a `/etc` inside a longer
+    word stay as they are.
+    """
+    m = _SH_ETC_RE.match(data, i)
+    if m is None:
+        return data[i:i + 1], 1
+    prev = data[i - 1:i]
+    name = m.group(1).decode("ascii", "replace").rstrip(".")
+    if (literal or appdir is None or (prev and prev not in _SHELL_PATH_START and prev != b"\n")
+            or not own_etc_entry(appdir, name)):
+        return m.group(0), m.end() - i
+    return b"${" + SHELL_USR_VAR.encode() + b"}/../etc/" + m.group(1), m.end() - i
+
+
+def binpatch_shell_script(data: bytes, rel_path: str, appdir: Optional[Path] = None,
+                          usr: bool = True) -> bytes:
     """Relocate the `/usr` paths of a shell script to its own AppDir (v1.1.9).
 
     Paths become `${_pydeb2ai_usr}/...`, set by a line added after the `#!` line from
@@ -4145,12 +4531,21 @@ def binpatch_shell_script(data: bytes, rel_path: str, appdir: Optional[Path] = N
     text, comments and quoted heredocs are tracked so that quotes stay balanced:
     single-quoted paths get the old `././`, comments are left alone.
     """
-    if b"/usr" not in data:
+    etc = appdir is not None and b"/etc/" in data
+    if b"/usr" not in data and not etc:
         return data
     nl = data.find(b"\n")
     if nl < 0:
         return data
     head, body = data[:nl + 1], data[nl + 1:]
+
+    def at_usr(j: int) -> bool:
+        """A `/usr` this pass rewrites starts at body[j] (only `/etc` with usr=False)."""
+        return usr and body.startswith(b"/usr", j)
+
+    def at_etc(j: int) -> bool:
+        """An `/etc/` that may be the app's own config starts at body[j]."""
+        return etc and body.startswith(b"/etc/", j)
     out = bytearray()
     i = 0
     n = len(body)
@@ -4172,8 +4567,9 @@ def binpatch_shell_script(data: bytes, rel_path: str, appdir: Optional[Path] = N
             # Heredoc body: expanded unless its delimiter was quoted.
             j = i
             while j < eol:
-                if body.startswith(b"/usr", j):
-                    rep, used = _shell_usr_repl(body, j, appdir, heredoc[1])
+                if at_usr(j) or at_etc(j):
+                    fn = _shell_usr_repl if at_usr(j) else _shell_etc_repl
+                    rep, used = fn(body, j, appdir, heredoc[1])
                     changed |= rep != body[j:j + used]
                     out += rep
                     j += used
@@ -4195,7 +4591,7 @@ def binpatch_shell_script(data: bytes, rel_path: str, appdir: Optional[Path] = N
         if in_single:
             if c == b"'":
                 in_single = False
-            elif body.startswith(b"/usr", i):
+            elif at_usr(i):
                 rep, used = _shell_usr_repl(body, i, appdir, True)
                 changed |= rep != body[i:i + used]
                 out += rep
@@ -4225,8 +4621,9 @@ def binpatch_shell_script(data: bytes, rel_path: str, appdir: Optional[Path] = N
                 out += m.group(0)
                 i = m.end()
                 continue
-        elif body.startswith(b"/usr", i):
-            rep, used = _shell_usr_repl(body, i, appdir, False)
+        elif at_usr(i) or at_etc(i):
+            fn = _shell_usr_repl if at_usr(i) else _shell_etc_repl
+            rep, used = fn(body, i, appdir, False)
             changed |= rep != body[i:i + used]
             out += rep
             i += used
@@ -4301,6 +4698,39 @@ def binpatch_tcl_in_sh(data: bytes, rel_path: str, appdir: Optional[Path]) -> Op
     return head + setter + new
 
 
+# A whole C string that names a program in usr/bin or usr/sbin (v1.1.25).
+_C_PROGRAM_STRING_RE = re.compile(rb"(?<=\x00)/usr/s?bin/([A-Za-z0-9._+-]+)(?=\x00)")
+
+
+def _bare_bundled_programs(data: bytes, appdir: Optional[Path]) -> bytes:
+    """Turn `/usr/bin/<prog>` C strings into the bare `<prog>` in programs that set a child's folder (v1.1.25).
+
+    VYM starts `/usr/bin/unzip` through QProcess with the working directory set to a
+    temp dir; as `././/bin/unzip` that path was looked up there ("Couldn't start tool to
+    decompress data"). A bare name is found through PATH, where AppRun puts the bundled
+    usr/bin first; the string ends earlier and the rest becomes NUL bytes, so the file's
+    layout stays the same. VYM also checks that the tool exists ("Couldn't find tar tool
+    to zip data"), seen from usr/, so `usr/<prog>` links to it. Only for ELF programs that call QProcess::setWorkingDirectory,
+    and only for programs the AppDir bundles.
+    """
+    if (appdir is None or not data.startswith(b"\x7fELF")
+            or b"setWorkingDirectory" not in data or b"/usr/" not in data):
+        return data
+
+    def repl(m: "re.Match[bytes]") -> bytes:
+        """The bare program name, padded with NULs, when the AppDir bundles it."""
+        rel = m.group(0).decode("ascii")[1:]
+        if m.group(1) == b"env" or not (appdir / rel).exists():
+            return m.group(0)
+        # VYM first checks that the file exists, relative to its folder, which is usr/
+        # for binpatched programs: `usr/<prog> -> bin/<prog>` answers that check.
+        link = appdir / "usr" / m.group(1).decode("ascii")
+        if not link.exists() and not link.is_symlink():
+            link.symlink_to(rel[len("usr/"):])
+        return m.group(1) + b"\x00" * (len(m.group(0)) - len(m.group(1)))
+    return _C_PROGRAM_STRING_RE.sub(repl, data)
+
+
 def _binpatch_file_bytes(data: bytes, rel_path: str, appdir: Optional[Path]) -> bytes:
     """`binpatch_shell_script` for shell scripts, the same-length `_binpatch_bytes` otherwise."""
     if is_shell_script(data):
@@ -4308,7 +4738,7 @@ def _binpatch_file_bytes(data: bytes, rel_path: str, appdir: Optional[Path]) -> 
         if tcl is not None:
             return tcl
         return binpatch_shell_script(data, rel_path, appdir)
-    return _relocate_own_etc(_binpatch_bytes(data, appdir), appdir)
+    return _relocate_own_etc(_binpatch_bytes(_bare_bundled_programs(data, appdir), appdir), appdir)
 
 
 # The app's own config dir in a binpatched program (v1.1.19, Amphetamine): the game
@@ -4719,6 +5149,61 @@ def _shell_script_relocatable(data: bytes, appdir: Path, host_root: Path) -> boo
     return bundled
 
 
+# `dpkg-architecture -qDEB_HOST_MULTIARCH` (or -qDEB_HOST_ARCH) in backquotes or $( ).
+_DPKG_ARCH_CALL_RE = re.compile(
+    rb"(?:`|\$\()[ \t]*(?:/usr/bin/)?dpkg-architecture[ \t]+-q[ \t]*(DEB_HOST_MULTIARCH|DEB_HOST_ARCH)[ \t]*(?:2>[ \t]*/dev/null[ \t]*)?(?:`|\))")
+_TRIPLET_DEB_ARCH = {"x86_64-linux-gnu": "amd64", "aarch64-linux-gnu": "arm64", "i386-linux-gnu": "i386",
+                     "arm-linux-gnueabihf": "armhf", "riscv64-linux-gnu": "riscv64"}
+
+
+def fix_dpkg_architecture_calls(appdir: Path) -> List[str]:
+    """Replace `dpkg-architecture -q...` in bundled shell launchers by its fixed value (v1.1.25).
+
+    Geotranz's launcher sets `ARCH="`dpkg-architecture -qDEB_HOST_MULTIARCH`"`. The
+    bundled dpkg-architecture is a Perl script from the app's release that the host's
+    perl ran with the bundled XS modules ("Perl API version v5.42.0 of List::Util does not
+    match v5.40.0"), so ARCH was empty and the launcher stopped ("could not find
+    libjnimsp_ccs.so library"). An AppImage is built for one architecture, so the answer
+    is known: the triplet of the AppDir's usr/lib/<triplet>. Returns the changed files.
+    """
+    triplets = [d.name for d in sorted((appdir / "usr/lib").glob("*-linux-gnu*")) if d.is_dir()]
+    triplet = next((t for t in triplets if t in _TRIPLET_DEB_ARCH), "")
+    if not triplet:
+        return []
+    values = {b"DEB_HOST_MULTIARCH": triplet.encode(), b"DEB_HOST_ARCH": _TRIPLET_DEB_ARCH[triplet].encode()}
+    changed: List[str] = []
+    for sub in ("usr/bin", "usr/sbin", "usr/games", "usr/share", "usr/lib", "usr/libexec"):
+        base = appdir / sub
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*")):
+            rel = p.relative_to(appdir).as_posix()
+            if any(rel.startswith(d) for d in _SH_SKIP_DIRS):
+                continue
+            try:
+                if p.is_symlink() or not p.is_file() or p.stat().st_size > 1024 * 1024:
+                    continue
+                with p.open("rb") as fh:
+                    head = fh.read(128)
+                if not is_shell_script(head):
+                    continue
+                data = p.read_bytes()
+            except OSError:
+                continue
+            if b"dpkg-architecture" not in data:
+                continue
+            new = _DPKG_ARCH_CALL_RE.sub(lambda m: values[m.group(1)], data)
+            if new != data:
+                mode = p.stat().st_mode
+                p.write_bytes(new)
+                os.chmod(p, stat.S_IMODE(mode))
+                changed.append(rel)
+    if changed:
+        log.info("Shell launchers use the fixed architecture (%s) instead of running dpkg-architecture: %s",
+                 triplet, ", ".join(changed[:6]))
+    return changed
+
+
 def relocate_bundled_shell_scripts(appdir: Path, host_root: Path = Path("/")) -> List[str]:
     """Point the /usr paths of bundled shell launchers at the AppImage (v1.1.23); return them.
 
@@ -4769,13 +5254,19 @@ def relocate_bundled_shell_scripts(appdir: Path, host_root: Path = Path("/")) ->
                 os.chmod(p, mode)
                 changed.append(rel)
                 continue
-        if b"/usr" not in data:
-            continue
         if b"PYDEB2AI_USR" in data:
             continue
-        if not _shell_script_relocatable(data.split(b"\n", 1)[1] if b"\n" in data else b"", appdir, host_root):
+        # v1.1.25 (OpenRefine's refine): the app's own /etc files, which the AppImage ships.
+        own_etc = any(own_etc_entry(appdir, m.group(1).decode("ascii", "replace").rstrip("."))
+                      for m in _SH_ETC_RE.finditer(data))
+        if b"/usr" not in data and not own_etc:
             continue
-        new = _binpatch_file_bytes(data, rel, appdir)
+        if not _shell_script_relocatable(data.split(b"\n", 1)[1] if b"\n" in data else b"", appdir, host_root):
+            if not own_etc:
+                continue
+            new = binpatch_shell_script(data, rel, appdir, usr=False)
+        else:
+            new = _binpatch_file_bytes(data, rel, appdir)
         if new != orig:
             mode = p.stat().st_mode
             p.write_bytes(new)

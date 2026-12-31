@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.1.24`  
+**Version:** `1.1.25`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -45,7 +45,7 @@ Which apps are known to work from a plain `--draft`: [`tested-apps.md`](tested-a
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.1.24.zip -d pydeb2ai
+unzip pydeb2ai-v1.1.25.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -136,7 +136,7 @@ The exit code is 1 when any build failed. With several recipes `-o` must be a di
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.1.24` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.1.25` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -348,6 +348,11 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
 * Since v1.1.22 `.desktop` files with `Type=` in the wrong case (`application`) are fixed, and `DBusActivatable=` is dropped from a file whose name is not an app ID (MystiQ, GearHead 2: desktop-file-validate stopped the build). A program whose real name ends in `.bin` is wrapped like any other (Kodi's `kodi.bin`, before it was taken for a wrapped program's moved copy and ran on the host's loader). AppImages with no ELF file at all build (`ARCH` is set for appimagetool: PixelMed's Java tools), and `--draft` adds `default-jre` when the app's launcher scripts run `java` but it depends on no Java runtime.
 * Since v1.1.22 `--draft` sets `loader_in_bin: true` for programs that use SDL's `SDL_GetBasePath()`, which reads the same `/proc/self/exe` link (Blupimania, Planet Blupi: `<base>../share/<game>`). `.desktop` `Exec=` arguments naming `/usr` files the AppImage has point into it (Drascula's `scummvm -p /usr/share/scummvm/drascula/en`). `usr/bin` links to `qtchooser` point at the real Qt tool, and the Qt5 `qt.conf` prefix is the tree with plugins or QML, not `usr/lib/qt5` with only `bin/` (2FA Manager runs `qmlscene`). `/usr` paths stored as UTF-32 strings (wxWidgets' `wxT("...")`) are relocated like UTF-16 ones (QuteMol's images).
 * Since v1.1.22 a relocated program that changes into its own data dir finds it again from there: each `usr/share/...` dir its relocated strings name gets a `share` link back to `usr/share` (Asylum: `chdir("././/share/games/asylum")` twice). Text config files (`.inp`, `.conf`, `.cfg`, `.ini`, `.rc`) that a relocated program names, or that sit in a dir it names, get their `/usr` paths relocated too (projectM's `config.inp`: `Preset Path = /usr/share/projectM/presets`).
+* Since v1.1.25 a GNUstep app under `bundle_libc` runs through a copy of the bundled loader in `X.app/gnu-gnu-gnu/X`, so GNUstep finds the app's bundle and names the app and its windows after it (Gomoku, SimpleAgenda, Terminal). A `wrap_bins:` shim of the app's program uses the same copy.
+* Since v1.1.25 shell scripts and Tcl scripts find the app's own `/etc/<name>` files in the AppImage (GNUmed, OpenRefine: `${_pydeb2ai_usr}/../etc/<name>`; pfm: `$::env(APPDIR)/etc/pfm.conf`), and Tcl scripts find their bundled `/usr` data (Magic's toolbar images). A config value under `/usr` that the Tcl script joins with its own folder is made relative (pfm's `languageDir`).
+* Since v1.1.25 libraries in an absolute RUNPATH folder of a bundled program are on the library path (MusE's `/usr/lib/muse/modules`), `--draft` finds runtime libraries whose package name differs from the library name (`libmuparser2v5`, `libqhull-r8.0`), and Debian's JNA jars get the bundled `libjnidispatch` added, because Debian's JNA only looks for it in `/usr/lib/jni` (Xperia Flashtool).
+* Since v1.1.25 a binpatched program that sets a child process's folder (`QProcess::setWorkingDirectory`) starts bundled tools by bare name through `PATH`, with `usr/<tool> -> bin/<tool>` links for its own exists() check (VYM's zip and unzip). Python `"/usr/share/<dir>/%s"` and `{}` format paths are relocated when the folder is bundled (Inkcut).
+* Since v1.1.25 a launcher's `dpkg-architecture -qDEB_HOST_MULTIARCH` (or `-qDEB_HOST_ARCH`) is replaced by its value (GEOTRANS), `--draft` keeps programs that name their own `/usr/share/doc/<pkg>/<dir>` (xyscan) and sets `SIMUTRANS_BASEDIR`, and `.desktop` files get an `X-` prefix on unregistered categories (kgames) and lose action groups that `Actions=` doesn't list (McStas).
 * Since v1.1.24 the AppRun of a recipe that changes into `usr/` (`binpatch_files:`, `chdir_usr:`) also makes the file name after an output option absolute when its folder exists where you started the AppImage: `-o out.png`, `--output out.pdf`, `--outfile=sub/x.ps`, `--output-file`, and `-f name.ext`. Up to v1.1.23 only existing files were rewritten, so a file the program was about to create (`htmldoc -f a.pdf a.html`) was written inside the AppImage and the program still reported success. Values with `=` or `,` (`-o key=value`) and names whose folder does not exist are left alone.
 * Since v1.1.24 `--draft` writes no `binpatch_files:` for gnuplot and htmldoc and sets their own variables instead (`GNUPLOT_DRIVER_DIR`, `GNUHELP`, `GNUPLOT_PS_DIR`, `GNUPLOT_LUA_DIR`, `GNUPLOT_LIB`; `HTMLDOC_DATA`, `HTMLDOC_HELP`), as the verified recipes do: relocated, AppRun changed into `usr/` and gnuplot's `set output "x.png"` and htmldoc's PDFs landed there. For such apps under `bundle_libc` the draft also writes `chdir_usr: false`, so relocating a bundled library (libasound's `/usr/share/alsa` in a forky gnuplot) does not bring the folder change back.
 * Since v1.1.24 `--draft` adds the app's known extras from `data/extras` (see [Known Extras for Drafts](#known-extras-for-drafts-v1124)): optional packages, excludes and variables that the finished recipes in `verified_yml/` add to a plain draft (Brasero's burning tools, Xsane's OCR, Sigil's dictionary, Kdenlive's effects). A `# Note` line lists what was added.
@@ -958,6 +963,7 @@ All tests use Python's built-in `unittest` module and verify:
 * The v1.1.19 lessons from the first try of v1.1.18 on a fifth set of 90 new apps: versioned `.desktop` names, undefined actions, shell launcher chains and the bundled Java link, the app's own `/etc`, library plugins, bundled D-Bus services, Endless Sky's data (`tests/test_v1119.py`)
 * The v1.1.20 lessons from the first try of v1.1.19 on a sixth set of 90 new apps: triple-quoted Python paths, `env` shebangs for bundled Python scripts, Perl's `$^X` under `bundle_libc`, `/` in the app name (`tests/test_v1120.py`)
 * The v1.1.22 fixes from the seventh set of 90 new apps: `.desktop` `Type=`/`DBusActivatable=`, real `*.bin` programs, Java-only AppImages, SDL base paths, `Exec=` arguments, qtchooser and the Qt5 prefix, UTF-32 strings, data dirs games change into and the config files they read (`tests/test_v1122.py`)
+* The v1.1.25 fixes from the first try of v1.1.24 on 270 new apps: own `/etc` files in shell scripts, Tcl script paths and config values, Python format paths, Debian library names in drafts, JNA's native library, bare tool names after a folder change, `dpkg-architecture` calls, `.desktop` categories and unlisted actions, GNUstep loader copies (`tests/test_v1125.py`)
 * The v1.1.23 fixes from the first try of v1.1.22 on 270 new apps: `.desktop` repairs, shell scripts anywhere under `usr/`, Tcl scripts run by sh, `/etc/alternatives/java`, Python launchers in `usr/games`, bare `/usr` prefixes, UTF-32 drafts, doc dirs programs name, own locale and font files in Python, the AppDir `share` link, OGRE config files (`tests/test_v1123.py`)
 * The v1.1.21 lessons from AMC, GNOME Notes and the apps still failing after v1.1.20: Perl data paths and the doc dirs they name, the `sensible-browser` fallback, window classes for GTK 4 and SDL apps, `$APPDIR`-aware games, `/etc` file links (`tests/test_v1121.py`)
 * The v1.1.17 lessons from the first try of v1.1.16 on a third set of 90 new apps: `wrap_bins` patterns, `realpath` in Python paths, Tcl `pkgIndex.tcl`, ctypes host libraries, `sh -c` Exec lines, recommends of packages without Depends, UTF-16 binpatch (`tests/test_v1117.py`)

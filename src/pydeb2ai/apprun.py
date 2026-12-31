@@ -159,6 +159,50 @@ def detect_private_lib_dirs(appdir: Path) -> List[str]:
                 if _holds_private_so(sub) and sub_rel not in seen:
                     seen.add(sub_rel)
                     found.append(sub_rel)
+    for rel in absolute_runpath_dirs(appdir):
+        if rel not in seen:
+            seen.add(rel)
+            found.append(rel)
+    return found
+
+
+# Where the programs whose RUNPATH names their private library dir live.
+_RUNPATH_PROGRAM_DIRS = ("usr/bin", "usr/sbin", "usr/games", "usr/libexec", "bin", "sbin")
+
+
+def absolute_runpath_dirs(appdir: Path) -> List[str]:
+    """Bundled dirs that a bundled program's RUNPATH/RPATH names by an absolute /usr path (v1.1.25).
+
+    MusE's usr/bin/muse has `RUNPATH=/usr/lib/muse/modules:$ORIGIN`, and libmuse_core.so
+    lives only there; the dir is two levels down, so the scan above missed it, and the
+    bundled loader (which ignores a RUNPATH that names the host's /usr) stopped with
+    "libmuse_core.so: cannot open shared object file". Each such dir the AppDir has and
+    that holds a lib*.so* file is added to the library path. Returns AppDir-relative paths.
+    """
+    from .report import read_elf_info
+    found: List[str] = []
+    for sub in _RUNPATH_PROGRAM_DIRS:
+        base = appdir / sub
+        if not base.is_dir():
+            continue
+        try:
+            entries = sorted(base.iterdir())
+        except OSError:
+            continue
+        for p in entries:
+            if p.is_symlink() or not p.is_file():
+                continue
+            info = read_elf_info(p)
+            if info is None:
+                continue
+            for entry in info.runpath:
+                if not entry.startswith("/usr/") or "$" in entry:
+                    continue
+                rel = entry.strip("/").rstrip("/")
+                d = appdir / rel
+                if (rel not in found and d.is_dir() and not d.is_symlink() and _holds_private_so(d)
+                        and not rel.endswith("-linux-gnu") and rel not in _LIB_SEARCH_BASES):
+                    found.append(rel)
     return found
 
 
@@ -221,6 +265,29 @@ _SH_FIND_LOADER = (
     'if [ -z "$LOADER" ]; then\n'
     '  LOADER="$(find "$HERE" -maxdepth 4 -name \'ld-linux*.so.[0-9]\' 2>/dev/null | head -n 1)"\n'
     'fi\n'
+)
+
+
+# GNUstep apps (v1.1.25): NSBundle finds the main bundle (Info-gnustep.plist, its
+# principal class, its images) from the folder of the program it runs as, which under
+# bundle_libc is the loader's folder, not Gomoku.app/ (no window; SimpleAgenda: "Bad
+# application class '(null)'"), and GNUstep names the app and its windows after that
+# program (`ld-linux-x86-64.so.2`). The build puts a loader copy named after the app in
+# `X.app/gnu-gnu-gnu/` (GNUstep strips its library-combo folder when it looks for the
+# bundle) and AppRun runs the app's program through it. A wrap_bins shim in the .app
+# uses the same copy by itself.
+_SH_GNUSTEP_APP_LOADER = (
+    '_GS_REAL="$(readlink -f "$TARGET_BIN" 2>/dev/null || true)"\n'
+    'case "$_GS_REAL" in\n'
+    '  */*.app/*)\n'
+    '    _GS_LD="${_GS_REAL%/*}/gnu-gnu-gnu/${_GS_REAL##*/}"\n'
+    '    if [ "$(head -c 2 "$_GS_REAL" 2>/dev/null)" != "#!" ] && [ -f "$_GS_LD" ] && [ ! -L "$_GS_LD" ]; then\n'
+    '      LOADER="$_GS_LD"; TARGET_BIN="$_GS_REAL"\n'
+    '    fi\n'
+    '    unset _GS_LD\n'
+    '    ;;\n'
+    'esac\n'
+    'unset _GS_REAL\n'
 )
 
 
@@ -804,6 +871,21 @@ _SH_APP_DATA = (
     '    if [ -d "$_JNI_DIR" ]; then LD_LIBRARY_PATH="$_JNI_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi\n'
     '  done\n'
     '  if [ -n "${LD_LIBRARY_PATH:-}" ]; then export LD_LIBRARY_PATH; fi\n'
+    # v1.1.25 (Xperia Flashtool): JNA finds C libraries by name in jna.library.path and
+    # the host's ldconfig dirs, never in the AppImage ("Libusb not found").
+    '  for _JNA_JAR in "$HERE"/usr/share/java/jna*.jar; do\n'
+    '    [ -f "$_JNA_JAR" ] || continue\n'
+    '    _JNA_PATH=""\n'
+    '    for _JNA_DIR in "$HERE"/usr/lib/*-linux-gnu "$HERE/usr/lib"; do\n'
+    '      if [ -d "$_JNA_DIR" ]; then _JNA_PATH="${_JNA_PATH:+$_JNA_PATH:}$_JNA_DIR"; fi\n'
+    '    done\n'
+    '    case " ${JAVA_TOOL_OPTIONS:-} " in\n'
+    '      *jna.library.path=*) ;;\n'
+    '      *) export JAVA_TOOL_OPTIONS="-Djna.library.path=$_JNA_PATH${JAVA_TOOL_OPTIONS:+ $JAVA_TOOL_OPTIONS}" ;;\n'
+    '    esac\n'
+    '    break\n'
+    '  done\n'
+    '  unset _JNA_JAR _JNA_PATH _JNA_DIR\n'
     'fi\n'
     'if [ -d "$HERE/etc/xdg" ]; then\n'
     '  export XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS:-/etc/xdg}:$HERE/etc/xdg"\n'
@@ -1039,6 +1121,7 @@ def render_libc_apprun(
         '  exit 1\n'
         'fi\n'
         '\n'
+        + _SH_GNUSTEP_APP_LOADER
         + _SH_SDL_WMCLASS
         + '\n'
         '# If the entrypoint is a `#!` script (Python, gjs, ...), execute it via the bundled\n'

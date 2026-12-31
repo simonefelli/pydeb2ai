@@ -86,6 +86,7 @@ from .appdir import (
     relocate_perl_usr_literals,
     relocate_python_usr_literals,
     relocate_bundled_shell_scripts,
+    fix_dpkg_architecture_calls,
     link_top_share_for_lib_programs,
     relocate_ogre_plugin_folders,
     relocate_ogre_resource_files,
@@ -95,11 +96,14 @@ from .appdir import (
     link_sibling_programs,
     patch_perl_diagnostics,
     relocate_tcl_pkgindex,
+    relocate_tcl_script_paths,
+    install_gnustep_app_loaders,
     build_aspell_hashes,
     patch_ctypes_find_library,
     relativize_jar_class_paths,
     install_jar_launchers,
     link_java_runtime,
+    add_jna_dispatch_to_jars,
     relocate_openmw_config,
     relocate_matplotlib_data,
     relocate_r_home,
@@ -793,6 +797,8 @@ def run_build(args: argparse.Namespace) -> int:
         # Shell launchers anywhere under usr/ that name bundled /usr paths (Nexuiz, WordNet, v1.1.23).
         if not recipe.binpatch and recipe.auto_binpatch_files:
             relocate_bundled_shell_scripts(appdir)
+        # `dpkg-architecture -q...` in launchers: the AppImage's fixed architecture (Geotranz, v1.1.25).
+        fix_dpkg_architecture_calls(appdir)
         # Links to license texts of base-files, which is never bundled (PyChess, v1.1.15).
         fill_common_license_links(appdir)
         # Language runtimes with /usr paths of their own (v1.1.12): Debian's matplotlib
@@ -890,6 +896,8 @@ def run_build(args: argparse.Namespace) -> int:
         # usr/bin as their own executable's directory (/proc/self/exe).
         if install_loader_in_bin(appdir, bundle_libc=bundle_libc, enabled=recipe.loader_in_bin):
             link_top_share_for_lib_programs(appdir)
+        # GNUstep apps find their bundle from their executable's folder (Gomoku, v1.1.25).
+        install_gnustep_app_loaders(appdir, bundle_libc=bundle_libc)
         # Relocated `././share` paths opened from the program's dir (Hedgewars, v1.1.16).
         if bundle_libc and recipe.loader_in_bin and chdir_usr:
             link_bin_share(appdir)
@@ -904,6 +912,8 @@ def run_build(args: argparse.Namespace) -> int:
         # Perl's `use diagnostics` (Shutter) and aspell's postinst word lists (Lios, v1.1.16).
         patch_perl_diagnostics(appdir)
         relocate_tcl_pkgindex(appdir)
+        # /usr and own /etc paths in bundled Tcl scripts (Magic, pfm, v1.1.25).
+        relocate_tcl_script_paths(appdir)
         if system_arch == _detect_system_arch():
             build_aspell_hashes(appdir, shim_lib_dirs)
         # KIO starts kioexec from the app's own directory before the host path (v1.0.60).
@@ -912,6 +922,8 @@ def run_build(args: argparse.Namespace) -> int:
         link_openssl_dir(appdir)
         # The bundled JRE's java in usr/bin, as update-alternatives makes it (Jaxe, v1.1.14).
         link_java_runtime(appdir)
+        # Debian's JNA finds its native part only in /usr/lib/jni (Xperia Flashtool, v1.1.25).
+        add_jna_dispatch_to_jars(appdir)
         # OpenMW's /etc/openmw config as its local config (OpenMW-CS, v1.1.14).
         relocate_openmw_config(appdir)
         # Host programs the app opens (browser, file manager) get the host's environment
