@@ -15,7 +15,7 @@ custom list without sections keeps working.
 """
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, FrozenSet, List
+from typing import Dict, FrozenSet, List, Optional
 
 # src/pydeb2ai/lists.py -> <root>/data, the same place cli._repo_root() uses.
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
@@ -109,3 +109,13 @@ def glibc_libs() -> FrozenSet[str]:
 def host_only_libs() -> FrozenSet[str]:
     """`excludelist [graphics]` + `[audio]`: libraries always taken from the host."""
     return _section_set("excludelist", ("graphics", "audio"), _DEFAULT_HOST_ONLY_LIBS)
+
+
+def known_extras(app: str, path: Optional[Path] = None) -> List[str]:
+    """`data/extras [app]`: the known optional entries a draft of `app` gets (v1.1.24).
+
+    Entries are `name` (a package), `+name` (include_debs), `!name` (exclude) or
+    `KEY=value` (env); see the file's header. A missing file or section gives `[]`.
+    """
+    sections = read_list_sections(path) if path is not None else _sections("extras")
+    return list(sections.get(app.strip().lower(), []))

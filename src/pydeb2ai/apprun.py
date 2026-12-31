@@ -1,13 +1,16 @@
 """POSIX /bin/sh AppRun generators for pydeb2ai.
 
-Generates shell-validated, zero-Python-dependency AppRun scripts covering four modes:
+Generates shell-validated, zero-Python-dependency AppRun scripts covering three modes:
   1. bundle_libc: true  -> loader-aware `ld-linux --library-path` AppRun
   2. union: true        -> legacy `libunionpreload.so` AppRun (with GI_TYPELIB_PATH + PYTHONPATH)
-  3. native script       -> direct `LD_LIBRARY_PATH` POSIX /bin/sh AppRun, used when a
-                           recipe without bundle_libc has `env:`, `binpatch:`,
-                           `chdir_usr:`/`binpatch_files:`, private library dirs or
-                           bundled GObject typelibs (v1.0.50)
-  4. standard default   -> cached upstream `AppRun-<arch>` binary
+  3. native script       -> direct `LD_LIBRARY_PATH` POSIX /bin/sh AppRun, for every
+                           other recipe (since v1.1.6; up to v1.1.5 a recipe with no
+                           `env:`, relocation, private library dirs or typelibs got the
+                           upstream `AppRun-<arch>` binary, which always changed into usr/)
+
+The AppRun changes the working directory to `<AppDir>/usr` only when relocated files
+need it (`binpatch:`, `binpatch_files:`, `chdir_usr:`); see `_sh_chdir_usr` for how
+file arguments keep pointing at the caller's files then.
 
 Every generated AppRun reads the program to start from the root `.desktop` file's
 `Exec=` line at launch time, so a recipe's `script:` can still change it.
@@ -885,19 +888,43 @@ def _sh_chdir_usr(var_ref: str = "$HERE") -> str:
     only resolves from inside `usr/`. Before leaving the caller's directory, relative
     arguments naming existing files (`app ./video.mkv`) and a relative
     `APPIMAGE_DEBUG_LOG` are made absolute so they keep pointing at the same files.
-    Options (`-x`, `--flag=value`) and non-existent names are passed through untouched.
+    Options (`-x`, `--flag=value`) and other non-existent names are passed through untouched.
+
+    v1.1.24: a file the program is about to create does not exist yet, so up to v1.1.23
+    `htmldoc -f a.pdf a.html` or `tool -o out.png` wrote it inside the AppImage's usr/
+    (read-only, so the write failed or went nowhere). The value of an output option
+    (`-o`, `--output`, `--outfile`, `--output-file`, also in the `--output=FILE` form, and
+    `-f NAME.EXT`) is now made absolute too when its folder exists in the caller's directory. Values with
+    `=` or `,` (option lists such as `-o key=value`) are left alone.
     """
     return (
         "# chdir_usr: relocated binaries resolve `././share/...` relative to usr/.\n"
-        "# Keep relative file arguments and the debug log path valid after the cd.\n"
+        "# Keep relative file arguments, output files and the debug log path valid after the cd.\n"
+        '_PD_OUT=""\n'
         'for _ARG in "$@"; do\n'
         "  shift\n"
         '  case "$_ARG" in\n'
-        "    /*|-*) ;;\n"
-        '    *) if [ -e "$_ARG" ]; then _ARG="$PWD/$_ARG"; fi ;;\n'
+        "    /*) ;;\n"
+        "    --output=?*|--outfile=?*|--output-file=?*)\n"
+        '      _PD_V="${_ARG#*=}"\n'
+        '      case "$_PD_V" in /*|-*|*=*|*,*) ;; */*) [ -d "${_PD_V%/*}" ] && _ARG="${_ARG%%=*}=$PWD/$_PD_V" ;;\n'
+        '        *) _ARG="${_ARG%%=*}=$PWD/$_PD_V" ;; esac ;;\n'
+        "    -*) ;;\n"
+        '    *) if [ -e "$_ARG" ]; then _ARG="$PWD/$_ARG"\n'
+        '       elif [ -n "$_PD_OUT" ]; then\n'
+        '         case "$_PD_OUT:$_ARG" in\n'
+        "           *:|*=*|*,*) ;;\n"
+        '           *:*/*) [ -d "${_ARG%/*}" ] && _ARG="$PWD/$_ARG" ;;\n'
+        '           o:*|f:*.*) _ARG="$PWD/$_ARG" ;;\n'
+        "         esac\n"
+        "       fi ;;\n"
         "  esac\n"
+        "  # The next argument is an output file name when this one is an output option;\n"
+        "  # after `-f` (htmldoc's output file) only a name with an extension counts.\n"
+        '  case "$_ARG" in -o|--output|--outfile|--output-file) _PD_OUT=o ;; -f) _PD_OUT=f ;; *) _PD_OUT="" ;; esac\n'
         '  set -- "$@" "$_ARG"\n'
         "done\n"
+        "unset _PD_OUT _PD_V\n"
         'case "${APPIMAGE_DEBUG_LOG:-/}" in\n'
         "  /*) ;;\n"
         '  *) APPIMAGE_DEBUG_LOG="$PWD/$APPIMAGE_DEBUG_LOG" ;;\n'

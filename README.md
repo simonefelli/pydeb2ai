@@ -38,6 +38,7 @@ For the full user guide, recipe reference, and troubleshooting walkthroughs, see
 * **Declarative `env:` & private library auto-detection:** Optional top-level `env:` key injects environment variables into generated POSIX `/bin/sh` `AppRun` scripts, while `detect_private_lib_dirs()` automatically adds package-private shared-library directories (e.g. `usr/lib/x86_64-linux-gnu/font-manager`) to `LIB_PATH` / `LD_LIBRARY_PATH`.
 * **Custom output path & runtime backend:** Override the output path via `-o` / `--output PATH` or `output:` in the recipe, and optionally switch from the default `appimagetool` (SquashFS) backend to **`--runtime uruntime` / `--dwarfs`** (or `runtime: uruntime` in YAML) for DwarFS compression and automatic FUSE-less fallback.
 * **Automated AppDir polish & safety checks:** Compiles GLib schemas and MIME databases, preserves isolated `gstreamer-1.0/` plugin directories, builds relocatable `gdk-pixbuf` `loaders.cache`, normalizes `.desktop` files (CRLF stripping, invalid `Version=` removal, relative `Icon=` extension stripping, trailing semicolons, `Exec=` path cleanup including quoted programs and `sh -c "..."` wrappers since v1.1.3), points absolute links to bundled files (fonts) inside the AppImage, starts programs that need root (GParted, GSmartControl) through `pkexec` with `root_launcher:`, resolves `.DirIcon` PNG/SVG fallbacks, warns at build time if the AppDir requires a newer `glibc` than the host without `bundle_libc: true`, and streams live `mksquashfs` progress bars during `appimagetool` packaging.
+* **Tested on 1,116 apps:** during development a plain `--draft` of 1,116 Debian trixie, Ubuntu resolute and Debian forky apps was built and started on a clean trixie desktop, round after round, with fixes in between. [`tested-apps.md`](tested-apps.md) lists each app with its latest result (897 work); these are container tests, not verified recipes. Since v1.1.24 drafts also add the optional packages that finished recipes add (`data/extras`: Brasero's burning tools, Xsane's OCR, ...).
 * **Structured logging, timing summary & recipe drafting (`--draft`):** Prints concise `INFO` output, a fixed 70-character live progress bar (`mksquashfs` / `mkdwarfs`), and a phase-by-phase build timing summary (`APT | extract | prepare | package`) to the terminal, writes compact `DEBUG` traces (filtering noisy `curl`/TUI frames on success while keeping full logs on failure) to `./pydeb2ai-<recipe>-<timestamp>.log`, and includes a `--draft` generator with automatic GTK/Qt/Python/GStreamer/PipeWire detection, `wrap_bins:` for the app's own `usr/libexec` helpers, GStreamer playback plugins for cross-release apps that link GStreamer without depending on any plugins, the packages of libraries the app loads at runtime with `dlopen()` (e.g. FFmpeg's `libavformat` for Audacity), the KDE platform theme for KDE Frameworks apps, the Qt SQLite driver and programs the app runs from its own directory (Shotcut's `ffmpeg`, v1.0.62), and the app's remaining `Recommends:` as commented-out lines. After each build it reports which libraries the host must provide (with likely package names), anything neither bundled nor left to the host, bundled directories that bundled files only know by their host `/usr` path (v1.0.59), and the ten largest bundled packages. The closing summary repeats every warning of the run in one short line each.
 
 ---
@@ -127,14 +128,14 @@ pydeb2ai/
 ├── .github/workflows/tests.yml  # CI: the test suite on Python 3.9 and 3.13 for every pull request
 ├── pydeb2ai                 # Executable launcher
 ├── src/pydeb2ai/
-│   ├── __init__.py          # Package version
+│   ├── __init__.py          # Package version, and a reading guide to the modules
 │   ├── cli.py               # CLI flags, logging, build orchestration
 │   ├── recipe.py            # Zero-dependency YAML parser & schema validator
 │   ├── debver.py            # Debian Policy §5.6.12 version comparator
 │   ├── apt.py               # In-memory Packages indexer, dependency resolver, shared .deb cache
 │   ├── release.py           # Signed InRelease check (sqv/gpgv) and Packages SHA256 list
 │   ├── hostcheck.py         # Host check: bundle what the building host has too old
-│   ├── lists.py             # [section] rules of the exclude lists (glibc, host-only)
+│   ├── lists.py             # [section] rules of the exclude lists (glibc, host-only), data/extras
 │   ├── drafter.py           # Automatic starter YAML recipe drafter (--draft)
 │   ├── apprun.py            # POSIX /bin/sh AppRun generators & private lib detection
 │   ├── appdir.py            # .deb extraction, desktop/icon/cache/shim/blacklist helpers
@@ -147,13 +148,15 @@ pydeb2ai/
 │   └── tools.py             # Pinned, SHA256-checked downloads of appimagetool/runtime/uruntime/AppRun
 ├── data/
 │   ├── excludedeblist       # Base Debian packages excluded by default ([sections], # comments)
-│   └── excludelist          # Base shared libraries excluded by default ([sections], # comments)
+│   ├── excludelist          # Base shared libraries excluded by default ([sections], # comments)
+│   └── extras               # Known optional packages that --draft adds per app (v1.1.24)
 ├── tests/                   # Automated unittest suite (incl. offline end-to-end build test)
 ├── verified_yml/            # 99 recipes: 45 Trixie-on-Trixie, 28 native Forky-on-Forky, 12 Forky-on-Trixie, 2 Ubuntu Stonking-on-Trixie, 12 Ubuntu Resolute-on-Trixie
 ├── examples/
 │   └── example.yml          # Commented reference recipe template
 ├── manual.md                # Comprehensive user & recipe authoring manual
 ├── appimage-basics.md       # Beginner guide to AppImage concepts (FUSE, ELF, glibc, GTK/Qt/Python)
+├── tested-apps.md           # Apps tried with plain drafts so far (not verified) and their latest result
 ├── ai_log.md                # Current architecture overview & release-by-release change log
 ├── LICENSE                  # MIT License
 ├── CHANGELOG.md             # User-facing release notes

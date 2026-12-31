@@ -1,0 +1,73 @@
+# Known extras for `--draft` (v1.1.24): optional packages, excludes and variables that
+# the finished recipes in verified_yml/ add to a plain draft. The app works without
+# them; they turn on features (CD burning, OCR, spell checking, Markdown export) or
+# trim size. A draft of a package named in a `[section]` gets its lines, and says so in
+# a `# Note` line, so delete what you don't want.
+#
+# Format, the same as data/excludedeblist: one entry per line, `#` starts a comment
+# (own line or after an entry), `[name]` starts the section of the draft's package
+# (the name `--draft` resolves to, as in `app:`). An entry is one of:
+#   name         add the package to `packages:` (skipped when the suite has no such package)
+#   +name        bundle it although data/excludedeblist leaves it to the host
+#                (`include_debs:`); also added to `packages:` if nothing pulls it in
+#   !name        leave it out (`exclude:`)
+#   KEY=value    set an AppRun variable (`env:`); `$HERE` is the AppDir, `{triplet}`
+#                the multiarch dir (x86_64-linux-gnu)
+# Names must match the suite exactly (libv4l-0t64, not libv4l-0), as in the exclude lists.
+
+[brasero]
+# Burning backends: Brasero only lists the formats a bundled tool can write.
+cdrdao                  # CD images (cue/bin, TOC)
+dvd+rw-tools            # DVD+RW and Blu-ray
+vcdimager               # Video CD / SVCD
++gstreamer1.0-plugins-good   # audio CD burning from MP3/FLAC files
+
+[dia]
+dia-shapes              # the extra shape sheets (network, UML, flowchart, ...)
+
+[font-manager]
++glib-networking        # HTTPS for the online font catalog (Google Fonts)
+
+[ghostwriter]
+pandoc                  # export to PDF, ODT, DOCX, ...
+cmark                   # CommonMark preview and export
+elementary-xfce-icon-theme   # toolbar icons on hosts without a matching theme
+
+[gnome-disk-utility]
+!udisks2                # the daemon never runs from the AppImage (the host's does the work)
+
+[kdenlive]
+frei0r-plugins          # video effects
+mediainfo               # clip metadata in the project bin
+swh-plugins             # LADSPA audio effects
+!breeze-wallpaper       # 39 MB of wallpapers nothing in Kdenlive shows
+
+[okular]
+poppler-data            # CJK and Cyrillic text in PDFs without embedded fonts
+
+[pdfarranger]
+poppler-data            # CJK and Cyrillic text in PDFs without embedded fonts
+!bubblewrap             # pulled in by a dependency, never run from the AppImage
+
+[sigil]
+hunspell-en-us          # spell checking (add hunspell-<lang> for other languages)
+
+[smplayer]
+smplayer-themes         # the icon themes in Preferences > Interface
+
+[vlc]
+libv4l-0t64             # webcam formats (MJPEG and vendor formats through libv4l)
+
+[xsane]
+# OCR (Tesseract) and network/HP scanners, as in verified_yml/trixy_on_trixy/Xsane.yml.
+sane-airscan            # eSCL/WSD network scanners
+libsane-hpaio           # HP scanners and multifunction printers
+tesseract-ocr           # OCR of scanned pages
+tesseract-ocr-eng       # English OCR data (add tesseract-ocr-<lang> for others)
+SANE_CONFIG_DIR=$HERE/etc/sane.d:/etc/sane.d
+TESSDATA_PREFIX=$HERE/usr/share/tesseract-ocr/5/tessdata
+LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$HERE/usr/lib/{triplet}/sane:/usr/lib/{triplet}/sane
+
+# Not listed: MuPDF's mupdf-tools (the recipes also need a `mutool` launcher script, so
+# copy verified_yml/trixy_on_trixy/Mupdf.yml instead) and Pdfarranger's size trims
+# (`script:` lines that delete Python test dirs and cursor themes).

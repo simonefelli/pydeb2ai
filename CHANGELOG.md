@@ -3,6 +3,22 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.24 (2026-12-31)
+
+Fixes and docs for the release after v1.1.23.
+
+### Fixed
+* Files a program creates from a relative name no longer land inside the AppImage when its AppRun changes into `usr/`: the file after `-o`, `--output`, `--outfile`, `--output-file` or `-f name.ext` is kept in your folder.
+* gnuplot and HTMLDOC drafts use the programs' own variables instead of relocation, as the verified recipes do: `set output "x.png"` in gnuplot and `htmldoc -f a.pdf a.html` write to your folder again (trixie and forky drafts).
+
+### Added
+* `data/extras`: optional packages, excludes and variables that `--draft` adds for known apps, taken from the finished recipes (Brasero's burning tools, Dia's shapes, Font Manager's online catalog, GhostWriter's export tools, Kdenlive's effects, Sigil's dictionary, Xsane's OCR, ...). Same commented text format as the exclude lists.
+* `tested-apps.md`: the 1,116 apps tried with plain drafts during development, with each app's distro and latest result. They are not verified recipes.
+* A reading guide to the modules at the top of `src/pydeb2ai/__init__.py`, and comments in the X11 client and the signature check.
+
+### Docs
+* README, manual, beginner guide and the engineering log checked against the code: the upstream `AppRun` binary (unused since v1.1.6) and GIMP's draft caveat (fixed since v1.1.23) were still described as current.
+
 ## 1.1.23 (2026-12-31)
 
 Fixes from the first try of v1.1.22 on 270 new apps (three sets of 90).

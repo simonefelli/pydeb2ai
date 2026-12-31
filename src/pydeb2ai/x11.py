@@ -133,10 +133,15 @@ class X11Connection:
         if status != 1:
             reason = data[: head[1]].decode("latin-1", "replace") if status == 0 else "authentication required"
             raise X11Error(f"X server refused the connection: {reason}")
+        # The set-up reply (after the 8-byte head read above) is: 32 fixed bytes (release,
+        # resource ids, buffer sizes; the vendor string's length at byte 16), the vendor
+        # string padded to 4 bytes, one 8-byte record per pixmap format, then the screens.
         vendor_len, _max_req, n_screens, n_formats = struct.unpack_from("<HHBB", data, 16)
         if n_screens < 1:
             raise X11Error("X server has no screens")
         offset = 32 + vendor_len + _pad(vendor_len) + 8 * n_formats
+        # The first screen record: root window id at +0, size in pixels at +20, root depth
+        # at +38. Xvfb's test display has exactly one screen.
         (self.root,) = struct.unpack_from("<I", data, offset)
         self.screen_width, self.screen_height = struct.unpack_from("<HH", data, offset + 20)
         (self.root_depth,) = struct.unpack_from("<B", data, offset + 38)
@@ -153,12 +158,16 @@ class X11Connection:
         Events (none are selected) and errors of this request are 32-byte packets; a
         reply is 32 bytes plus 4 * its length field.
         """
+        # A request is a 4-byte head (opcode, one data byte, total length in 4-byte units)
+        # followed by its body, padded to a multiple of 4.
         length = (4 + len(body) + _pad(len(body))) // 4
         packet = struct.pack("<BBH", opcode, data_byte, length) + body + b"\0" * _pad(len(body))
         try:
             self.sock.sendall(packet)
         except OSError as exc:
             raise X11Error(f"X server write failed: {exc}") from exc
+        # The server numbers requests from 1 in 16 bits; replies and errors carry the number
+        # of the request they answer, which tells ours apart from anything else queued.
         self.seq = (self.seq + 1) & 0xFFFF
         while True:
             head = self._recv(32)

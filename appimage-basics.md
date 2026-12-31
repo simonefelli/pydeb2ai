@@ -364,7 +364,9 @@ There are three ways around it, from cleanest to crudest:
 2. **Configuration files** read from a location relative to the program, such as Qt's `qt.conf` (chapter 13).
 3. **Binary patching.** Replace the text `/usr` in the binary with another string of the same length, `././`, which means "the current folder" twice over. Then make `AppRun` change into `$APPDIR/usr` before starting the app, so `././share/...` lands in the AppDir. It works, but the paths now depend on the current folder, and patching every file blindly would also break glibc's own paths.
 
-> **In pydeb2ai:** `env:` sets variables, many of which `AppRun` already sets by itself when it sees the matching folder; `binpatch_files:` patches only the listed files and implies `chdir_usr`. After each build, the report lists bundled folders that bundled files only know by their host `/usr` path.
+Changing folder has a cost that is easy to miss: every *relative* file name now means a file inside the AppImage. `app notes.txt` would open `AppDir/usr/notes.txt`, and a file the program creates (`gnuplot`'s `set output "plot.png"`, `htmldoc -f out.pdf`) would be written into the read-only image, or nowhere. That is why the variables of method 1 are preferred whenever the program has them.
+
+> **In pydeb2ai:** `env:` sets variables, many of which `AppRun` already sets by itself when it sees the matching folder; `binpatch_files:` patches only the listed files and implies `chdir_usr`. Before changing folder, `AppRun` turns relative arguments that name existing files, and (since v1.1.24) the file after an output option such as `-o`, into absolute paths. `--draft` uses an app's own variables instead of patching when it knows them (Neovim, LMMS, Octave, gnuplot, htmldoc). After each build, the report lists bundled folders that bundled files only know by their host `/usr` path.
 
 ### Paths that should stay the host's
 
