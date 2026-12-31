@@ -3,6 +3,19 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.25 (2026-12-31)
+
+Fixes from the first try of v1.1.24 on 270 new apps (three sets of 90, with Ubuntu 26.10 "stonking" in place of resolute).
+
+### Fixed
+* GNUstep apps find their own bundle and are named after themselves instead of the bundled loader (Gomoku, SimpleAgenda, the GNUstep examples): the build puts a copy of the loader, named after the app, inside each `.app` folder.
+* Shell and Tcl scripts find the app's own `/etc` files and its `/usr` data inside the AppImage (GNUmed, OpenRefine, Magic's toolbar, pfm's config and translations).
+* Libraries in a folder that a program names by absolute RUNPATH are found (MusE's modules), drafts find runtime libraries whose Debian package name differs from the library's (MeshLab: libmuparser2v5, libqhull-r8.0), and Java apps that use Debian's JNA work on hosts without it (Xperia Flashtool).
+* Programs that start a bundled tool after changing folder find it (VYM's zip and unzip).
+* Python format strings such as `"/usr/share/icons/%s"` are relocated when the folder is bundled (Inkcut).
+* Drafts keep programs that name their own doc folder (xyscan), and Simutrans gets its data folder. A bundled `dpkg-architecture` called by a launcher is replaced by its answer (GEOTRANS).
+* `.desktop` files with unregistered categories (kgames) or action groups that `Actions=` doesn't list (McStas) pass validation.
+
 ## 1.1.24 (2026-12-31)
 
 Fixes and docs for the release after v1.1.23.

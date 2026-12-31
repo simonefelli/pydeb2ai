@@ -27,6 +27,8 @@ _DT_NULL = 0
 _DT_NEEDED = 1
 _DT_STRTAB = 5
 _DT_SONAME = 14
+_DT_RPATH = 15
+_DT_RUNPATH = 29
 
 # glibc and its loader: bundled under bundle_libc and always on the host otherwise,
 # so a "the host must provide libc.so.6" line would only be noise.
@@ -44,6 +46,7 @@ class ElfInfo:
     has_interp: bool = False
     needed: List[str] = field(default_factory=list)
     soname: str = ""  # DT_SONAME of a library ("" when it has none)
+    runpath: List[str] = field(default_factory=list)  # DT_RUNPATH/DT_RPATH entries (v1.1.25)
 
 
 def read_elf_info(path: Path) -> Optional[ElfInfo]:
@@ -109,6 +112,7 @@ def read_elf_info(path: Path) -> Optional[ElfInfo]:
             entry_size = struct.calcsize(entry_fmt)
             needed_offsets: List[int] = []
             soname_offset: Optional[int] = None
+            runpath_offsets: List[int] = []
             strtab_vaddr: Optional[int] = None
             for pos in range(0, len(raw) - entry_size + 1, entry_size):
                 tag, val = struct.unpack_from(entry_fmt, raw, pos)
@@ -120,7 +124,9 @@ def read_elf_info(path: Path) -> Optional[ElfInfo]:
                     strtab_vaddr = val
                 elif tag == _DT_SONAME:
                     soname_offset = val
-            if strtab_vaddr is None or (not needed_offsets and soname_offset is None):
+                elif tag in (_DT_RPATH, _DT_RUNPATH):
+                    runpath_offsets.append(val)
+            if strtab_vaddr is None or (not needed_offsets and soname_offset is None and not runpath_offsets):
                 return info
             # DT_STRTAB is a virtual address: map it to a file offset through PT_LOAD.
             strtab_off: Optional[int] = None
@@ -139,6 +145,10 @@ def read_elf_info(path: Path) -> Optional[ElfInfo]:
             if soname_offset is not None:
                 fh.seek(strtab_off + soname_offset)
                 info.soname = fh.read(256).split(b"\0", 1)[0].decode("ascii", "replace")
+            for rp_off in runpath_offsets:
+                fh.seek(strtab_off + rp_off)
+                value = fh.read(4096).split(b"\0", 1)[0].decode("ascii", "replace")
+                info.runpath.extend(e for e in value.split(":") if e)
             return info
     except (OSError, struct.error):
         return None

@@ -282,6 +282,9 @@ _BARE_USR_SHARE_RE = re.compile(rb"(?<![A-Za-z0-9._/+-])/usr/share\x00")
 # stop at start ("Failed to spawn ptyxis-agent ... No such file or directory").
 _BARE_USR_LIBEXEC_RE = re.compile(rb"(?<![A-Za-z0-9._/+-])/usr/libexec\x00")
 _NO_RELOCATION_HITS = frozenset({"/usr/share/locale", "/usr/share/doc"})
+# v1.1.25 (xyscan): a program's built-in help in a dir below its doc dir,
+# "/usr/share/doc/xyscan/docs" ("Cannot find the directory holding the help files").
+_OWN_DOC_DATA_RE = re.compile(rb"(?<![A-Za-z0-9._/+-])/(usr/share/doc/[A-Za-z0-9._+-]+/[A-Za-z0-9._+-]+)/?\x00")
 # v1.1.23: a bare "/usr" or "/usr/" prefix a program joins its data path to: GtkCrypto
 # builds "/usr/" + "share/gtkcrypto/gtkcrypto.ui", Powermanga "/usr" + "/share/games/powermanga".
 _BARE_USR_RE = re.compile(rb"(?<![A-Za-z0-9._/+-])/usr/?\x00")
@@ -373,6 +376,10 @@ _SELF_LOCATING_APPS: Dict[str, "tuple[Dict[str, str], str]"] = {
 _BIN_HOME_APPS: Dict[str, "tuple[Dict[str, str], str]"] = {
     "kodi": ({"KODI_BIN_HOME": "$HERE/usr/lib/{triplet}/kodi"},
              "Kodi finds its helper programs through KODI_BIN_HOME"),
+    # v1.1.25: Simutrans looks for its data next to its executable only when that is in a
+    # "games" folder; under loader_in_bin it is usr/bin ("Absolutely no base installation found").
+    "simutrans": ({"SIMUTRANS_BASEDIR": "$HERE/usr/share/games/simutrans"},
+                  "Simutrans reads its data folder from SIMUTRANS_BASEDIR"),
 }
 
 # Apps that look for their data from their own executable's folder up (v1.1.19): app ->
@@ -459,6 +466,14 @@ def _runtime_library_packages(
             pkg = max(versions)[1]
         else:
             pkg = next((c for c in (f"{stem}{sep}{major}", f"{stem}{sep}{major}t64") if c in names), "")
+            if not pkg:
+                # v1.1.25 (MeshLab's filter plugins): Debian's other package names for a
+                # soname, `libmuparser.so.2` in libmuparser2v5 (C++ ABI suffix) and
+                # `libqhull_r.so.8` in libqhull-r8.0 (`_` -> `-`, full version).
+                nstem = stem.replace("_", "-")
+                nsep = "-" if nstem[-1].isdigit() else ""
+                family = re.compile(re.escape(nstem + nsep + major) + r"(?:\.[0-9]+)*(?:t64|v5|c2a?|gf|ldbl)?")
+                pkg = min((n for n in names if family.fullmatch(n)), key=len, default="")
             if not pkg or pkg in deps:
                 continue
         if excl_debs is not None and pkg in excl_debs:
@@ -1077,7 +1092,9 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             # its compiled-in /usr paths itself; binpatch made that "$APPDIR././/share".
             log.debug("Not binpatching %s: it reads $APPDIR itself", cand.relative_to(root_dir).as_posix())
             hits = []
-        if hits and all(h in _NO_RELOCATION_HITS for h in hits):
+        if hits and all(h in _NO_RELOCATION_HITS for h in hits) and not any(
+                (root_dir / m.group(1).decode("ascii", "replace")).is_dir()
+                for m in _OWN_DOC_DATA_RE.finditer(data)):
             # Only translations and docs (HandBrake's ghb, GParted's gpartedbin): relocating
             # would make AppRun cd into usr/, and that became HandBrake's default "Save As"
             # folder (v1.1.3).
