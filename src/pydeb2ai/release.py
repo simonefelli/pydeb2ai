@@ -192,6 +192,9 @@ def verify_inrelease(data: bytes, keyrings: Sequence[Path], tool: str, kind: str
             args += ["--output", str(out), str(src)]
         res = subprocess.run(args, capture_output=True, text=True, env=env, timeout=60, check=False)
         text = out.read_text(encoding="utf-8", errors="replace") if out.is_file() else ""
+        # The two tools report differently: sqv prints the signer's fingerprint on stdout
+        # and explains a failure in plain text on stderr; gpgv writes machine-readable
+        # "[GNUPG:] ..." status lines to the --status-fd (stdout here).
         if kind == "sqv":
             if res.returncode == 0 and text:
                 return "good", text, (res.stdout.split() or [""])[0]
@@ -251,6 +254,8 @@ def fetch_release(line: str, base_url: str, dist: str, http_get, now: Optional[d
     if status == "unverified":
         info.reason = f"{kind} could not check the signature ({key})"
         return info
+    # Only the text the tool returned as signed is parsed, never the downloaded file
+    # itself, so lines added outside the signature cannot slip in a checksum.
     fields, sums = parse_release(text)
     info.suite = fields.get("Suite", "") or fields.get("Codename", "")
     valid_until = fields.get("Valid-Until", "")
@@ -272,6 +277,8 @@ def fetch_release(line: str, base_url: str, dist: str, http_get, now: Optional[d
 
 def expected_index_sums(info: ReleaseInfo, idx_dirs: Sequence[str]) -> Dict[str, str]:
     """Map the full URL of every Packages file under `idx_dirs` to its signed SHA256."""
+    # The signed list names files relative to the InRelease's dir
+    # (`main/binary-amd64/Packages.xz`); turn each index dir's URL into that form.
     base = info.url[: -len("/InRelease")]
     out: Dict[str, str] = {}
     for idx_dir in idx_dirs:

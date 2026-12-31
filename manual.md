@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.1.23`  
+**Version:** `1.1.24`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -37,13 +37,15 @@ Key design principles:
 * **Strict recipe validation:** Catches common YAML indentation errors (such as an unindented `exclude:` block) with exact line numbers before any network traffic occurs.
 * **Cross-release portability:** With `bundle_libc: true`, applications from Debian Testing (`forky`) can be packaged and run cleanly on Debian Stable (`trixie`) without upgrading host `glibc`.
 
+Which apps are known to work from a plain `--draft`: [`tested-apps.md`](tested-apps.md) lists the 1,116 apps tried during development (trixie, resolute and forky packages on a trixie host) with each one's latest result. They are tested in containers, not verified like the recipes in `verified_yml/`.
+
 ---
 
 ## 2. Installation & Host Prerequisites
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.1.23.zip -d pydeb2ai
+unzip pydeb2ai-v1.1.24.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -134,7 +136,7 @@ The exit code is 1 when any build failed. With several recipes `-o` must be a di
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.1.23` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.1.24` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -222,7 +224,7 @@ Environment variables read at **build time**:
 | `include_debs` | list | `[]` | Top-level alias for `ingredients.include_debs`. |
 | `include_libs` | list | `[]` | Top-level alias for `ingredients.include_libs`. |
 | `binpatch` | bool | `false` | Replaces `/usr` with `././` across all files under `usr/` (preserving `/usr/bin/env`) and makes AppRun `cd "$HERE/usr"`. Use cautiously—under `bundle_libc: true` use `binpatch_files:` instead so the bundled `libc` is untouched. |
-| `binpatch_files` | list | `[]` | Targeted `binpatch`: relocates `/usr` → `././` only in the listed AppDir-relative files/globs (e.g. `usr/bin/smplayer`, `usr/lib/x86_64-linux-gnu/gthumb/extensions/*.so`), right after extraction and before `script:`. Safe with `bundle_libc: true`. A pattern matching nothing fails the build. Implies `chdir_usr: true`. Since v1.1.3 `--draft` writes it for native recipes too, instead of `binpatch: true`. Since v1.1.9 a shell script (`#!/bin/sh`, `bash`, `dash`, ...) is rewritten instead: its `/usr` paths become `${_pydeb2ai_usr}/...`, set from AppRun's stable link or the script's own location (see the `--draft` notes below). |
+| `binpatch_files` | list | `[]` | Targeted `binpatch`: relocates `/usr` → `././` only in the listed AppDir-relative files/globs (e.g. `usr/bin/smplayer`, `usr/lib/x86_64-linux-gnu/gthumb/extensions/*.so`), right after extraction and before `script:`. Safe with `bundle_libc: true`. A pattern matching nothing fails the build. Implies `chdir_usr: true` (since v1.1.24 AppRun then also keeps output-file arguments such as `-o out.png` in your folder). Since v1.1.3 `--draft` writes it for native recipes too, instead of `binpatch: true`. Since v1.1.9 a shell script (`#!/bin/sh`, `bash`, `dash`, ...) is rewritten instead: its `/usr` paths become `${_pydeb2ai_usr}/...`, set from AppRun's stable link or the script's own location (see the `--draft` notes below). |
 | `auto_binpatch_files` | bool | `true` | When AppRun already works in `usr/` (`binpatch_files:`, `chdir_usr:`, a bundled WebKitGTK), also relocate the bundled files that name a bundled `/usr` dir this host lacks, if every other `/usr` path they name is bundled or missing on the host as well (v1.1.3, see [Automatic `binpatch_files`](#automatic-binpatch_files-v113)). Set `false` to relocate only what `binpatch_files:` lists. |
 | `root_launcher` | string | — | AppDir-relative program that must run as root (`usr/libexec/gpartedbin`). The `.desktop` file then starts `usr/bin/pydeb2ai-run-as-root`, which asks `pkexec` to run the AppImage as root (v1.1.3, see [Programs That Need Root](#programs-that-need-root-v113)). `--draft` writes it when the app's launcher script runs a bundled program through `pkexec`. |
 | `chdir_usr` | bool | `false` | AppRun runs `cd "$HERE/usr"` before launching so `././share/...` paths resolve inside the AppDir. Relative arguments naming existing files (and a relative `APPIMAGE_DEBUG_LOG`) are made absolute first. Implied by `binpatch` and `binpatch_files`. |
@@ -346,6 +348,9 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
 * Since v1.1.22 `.desktop` files with `Type=` in the wrong case (`application`) are fixed, and `DBusActivatable=` is dropped from a file whose name is not an app ID (MystiQ, GearHead 2: desktop-file-validate stopped the build). A program whose real name ends in `.bin` is wrapped like any other (Kodi's `kodi.bin`, before it was taken for a wrapped program's moved copy and ran on the host's loader). AppImages with no ELF file at all build (`ARCH` is set for appimagetool: PixelMed's Java tools), and `--draft` adds `default-jre` when the app's launcher scripts run `java` but it depends on no Java runtime.
 * Since v1.1.22 `--draft` sets `loader_in_bin: true` for programs that use SDL's `SDL_GetBasePath()`, which reads the same `/proc/self/exe` link (Blupimania, Planet Blupi: `<base>../share/<game>`). `.desktop` `Exec=` arguments naming `/usr` files the AppImage has point into it (Drascula's `scummvm -p /usr/share/scummvm/drascula/en`). `usr/bin` links to `qtchooser` point at the real Qt tool, and the Qt5 `qt.conf` prefix is the tree with plugins or QML, not `usr/lib/qt5` with only `bin/` (2FA Manager runs `qmlscene`). `/usr` paths stored as UTF-32 strings (wxWidgets' `wxT("...")`) are relocated like UTF-16 ones (QuteMol's images).
 * Since v1.1.22 a relocated program that changes into its own data dir finds it again from there: each `usr/share/...` dir its relocated strings name gets a `share` link back to `usr/share` (Asylum: `chdir("././/share/games/asylum")` twice). Text config files (`.inp`, `.conf`, `.cfg`, `.ini`, `.rc`) that a relocated program names, or that sit in a dir it names, get their `/usr` paths relocated too (projectM's `config.inp`: `Preset Path = /usr/share/projectM/presets`).
+* Since v1.1.24 the AppRun of a recipe that changes into `usr/` (`binpatch_files:`, `chdir_usr:`) also makes the file name after an output option absolute when its folder exists where you started the AppImage: `-o out.png`, `--output out.pdf`, `--outfile=sub/x.ps`, `--output-file`, and `-f name.ext`. Up to v1.1.23 only existing files were rewritten, so a file the program was about to create (`htmldoc -f a.pdf a.html`) was written inside the AppImage and the program still reported success. Values with `=` or `,` (`-o key=value`) and names whose folder does not exist are left alone.
+* Since v1.1.24 `--draft` writes no `binpatch_files:` for gnuplot and htmldoc and sets their own variables instead (`GNUPLOT_DRIVER_DIR`, `GNUHELP`, `GNUPLOT_PS_DIR`, `GNUPLOT_LUA_DIR`, `GNUPLOT_LIB`; `HTMLDOC_DATA`, `HTMLDOC_HELP`), as the verified recipes do: relocated, AppRun changed into `usr/` and gnuplot's `set output "x.png"` and htmldoc's PDFs landed there. For such apps under `bundle_libc` the draft also writes `chdir_usr: false`, so relocating a bundled library (libasound's `/usr/share/alsa` in a forky gnuplot) does not bring the folder change back.
+* Since v1.1.24 `--draft` adds the app's known extras from `data/extras` (see [Known Extras for Drafts](#known-extras-for-drafts-v1124)): optional packages, excludes and variables that the finished recipes in `verified_yml/` add to a plain draft (Brasero's burning tools, Xsane's OCR, Sigil's dictionary, Kdenlive's effects). A `# Note` line lists what was added.
 * Since v1.1.23 `.desktop` files are repaired in more ways before validation: keys that do not belong in a `[Desktop Action]` group are dropped (Aladin's `Terminal=`), a single-quoted `Exec=` word is unquoted (Cycle), `pkexec env VAR=$VAR` in front of the program is dropped with a warning (KSystemLog), a localized key without its base key gets one (Glob2's `GenericName[en_US]`), a missing `Type=` becomes `Type=Application` (TetraProc), and a relative `Icon=` path names the bundled file or its base name (Lomiri Radio's `assets/logo.png`).
 * Since v1.1.23 every executable shell script under `usr/` whose `/usr` paths the AppImage all has is relocated like a `binpatch_files:` entry, wherever it is (Nexuiz's `usr/games/nexuiz`, WordNet's Tcl script `usr/share/wordnet/bin/wnb` and its sh line, Display Dhammapada); a script that also names a path only the host has, or a whole shared dir such as `/usr/share`, keeps its paths. `auto_binpatch_files: false` turns this off. A launcher's `/etc/alternatives/java` becomes the bundled runtime (JFractionLab).
 * Since v1.1.23 `--draft` no longer byte-patches Python launchers in `usr/games` (pyRacerz, SolarWolf: the build relocates their paths), lists programs whose only `/usr` is a bare `"/usr"` or `"/usr/"` prefix joined to their data dir (GtkCrypto, Powermanga), and programs with UTF-32 `/usr` strings (Einstein); it adds a Doom engine's recommended IWAD (`freedoom` for Chocolate Doom), keeps the PyQt5 of a package that depends on it (Krop), and sets `loader_in_bin: true` for `/proc/self/exe` stored as code (Glob2). `prune_docs` keeps a `usr/share/doc/<name>` dir that a bundled program names (massXpert 3), Python's quoted `/usr/share/locale` is relocated when the app ships its own `.mo` file (Loook), and so is a quoted path to one bundled font or icon file. With `loader_in_bin`, a program in `usr/lib/<app>/` finds `../../share` through an AppDir-level `share` link (Notepadqq). OGRE's `plugins.cfg` `PluginFolder=` and `resources.cfg` locations point into the AppImage (Funguloids).
@@ -529,7 +534,7 @@ A build writes in the directory you start it from and in your cache directory:
 | `./<app>/smoke-test-<app>.log`, `smoke-test-screenshot.png` | The last smoke test's app output and screenshot | Small | Yes |
 | `./pydeb2ai-<recipe>-<timestamp>.log` | One debug log per build | A few MB | Yes, once you no longer need it |
 | `~/.cache/pydeb2ai/debs/` | The [shared `.deb` cache](#shared-deb-cache-v1064) | Hundreds of MB to several GB | Yes, when no build runs |
-| `~/.cache/pydeb2ai/` (other files) | The pinned `appimagetool`, runtime, `uruntime` and upstream `AppRun` | A few MB | Yes; they are downloaded and checked again on the next build |
+| `~/.cache/pydeb2ai/` (other files) | The pinned `appimagetool`, runtime and `uruntime` (and, from builds up to v1.1.5, the upstream `AppRun`) | A few MB | Yes; they are downloaded and checked again on the next build |
 
 **The shared `.deb` cache normally needs no care.** At the end of its APT phase every build deletes the cached `.deb`s that were neither downloaded nor taken from the cache in the last 90 days (the app directories' copies are never touched), and every cached `.deb` is checked against the current index's SHA256 before it is used, so a damaged or outdated file is never bundled. Purging it by hand is only worth it:
 * when you need disk space;
@@ -574,7 +579,7 @@ Every release has made some recipe lines unnecessary. `--lint` reads the recipes
 `env:` is compared with the exact automatic values (Qt6 plugin and QML dirs, GEGL/babl, Tcl/Tk, MLT, GTK 4.20, GStreamer under `bundle_libc`, ...) only when the recipe was built before in the current directory: the values depend on what the AppDir holds, so lint reads `./<app>/<app>.AppDir`. Without it one INFO line lists the recipes whose `env:` was not compared. The exit code is 1 when any recipe has an error.
 
 ### Pinned Tool Downloads (v1.0.52)
-`appimagetool` (1.9.1), the `uruntime` builder and runtime header (v0.8.5) and the upstream `AppRun` binary are downloaded from fixed releases and checked against a SHA256 written in `src/pydeb2ai/tools.py`, on download and every time the cached copy in `~/.cache/pydeb2ai` is used. A damaged cached copy is downloaded again; a download with the wrong SHA256 stops the build. Before, they came from the moving "continuous"/"latest" releases and the first cached copy was used forever without a check. An `appimagetool` (or `uruntime-appimage-dwarfs-<arch>`) on `PATH` or in the working directory is still used as is, unchecked: that is how to use a newer release. Since v1.0.63 the AppImage runtime that `appimagetool` writes at the head of each SquashFS AppImage is pinned too (`runtime-<arch>` of type2-runtime's dated release `20251108`) and passed with `--runtime-file`; before, `appimagetool` downloaded it from the moving "continuous" release on every build, unchecked. `PYDEB2AI_RUNTIME_FILE=/path/to/runtime` uses another runtime file instead (unchecked, your choice).
+`appimagetool` (1.9.1) and the `uruntime` builder and runtime header (v0.8.5) (and, up to v1.1.5, the upstream `AppRun` binary) are downloaded from fixed releases and checked against a SHA256 written in `src/pydeb2ai/tools.py`, on download and every time the cached copy in `~/.cache/pydeb2ai` is used. A damaged cached copy is downloaded again; a download with the wrong SHA256 stops the build. Before, they came from the moving "continuous"/"latest" releases and the first cached copy was used forever without a check. An `appimagetool` (or `uruntime-appimage-dwarfs-<arch>`) on `PATH` or in the working directory is still used as is, unchecked: that is how to use a newer release. Since v1.0.63 the AppImage runtime that `appimagetool` writes at the head of each SquashFS AppImage is pinned too (`runtime-<arch>` of type2-runtime's dated release `20251108`) and passed with `--runtime-file`; before, `appimagetool` downloaded it from the moving "continuous" release on every build, unchecked. `PYDEB2AI_RUNTIME_FILE=/path/to/runtime` uses another runtime file instead (unchecked, your choice).
 
 ## 7. Automatic Shims & AppDir Polish
 
@@ -618,12 +623,25 @@ You can override this in two ways:
 
 ## 9. Library & Package Exclusion / Override Rules
 
-`pydeb2ai` ships with two curated filter lists under `data/` that operate at **two different stages** of the build pipeline:
+`pydeb2ai` ships with two curated filter lists under `data/` that operate at **two different stages** of the build pipeline (a third file there, `data/extras`, only feeds `--draft`: see [Known Extras for Drafts](#known-extras-for-drafts-v1124)):
 
 | File | Build Stage | What It Filters | Recipe Override |
 | :--- | :--- | :--- | :--- |
 | **`data/excludedeblist`** | **Before download** (APT resolution) | Entire Debian **packages** (`.deb` names such as `libc6`, `libstdc++6`, `libfontconfig1`) | `include_debs:` (and `exclude:` to skip extra packages) |
 | **`data/excludelist`** | **After extraction** (AppDir pruning) | Individual **shared libraries** (`.so` filenames such as `libX11.so.6`, `libz.so.1`, `libEGL.so.1`) | `include_libs:` |
+
+### Known Extras for Drafts (v1.1.24)
+
+`data/extras` is a third list in the same format, read only by `--draft`. Its `[sections]` are named after the package the draft is for (the `app:` name), and each entry adds one line to the draft:
+
+| Entry | Adds |
+| :--- | :--- |
+| `name` | `name` under `packages:` (skipped when the suite has no such package) |
+| `+name` | `name` under `include_debs:`, for a package `data/excludedeblist` leaves to the host, and under `packages:` if no dependency pulls it in |
+| `!name` | `name` under `exclude:` |
+| `KEY=value` | `KEY: "value"` under `env:` (`$HERE` is the AppDir, `{triplet}` the multiarch dir); a value the draft already sets is kept |
+
+The entries come from the finished recipes: for 24 of the 99 verified recipes a plain v1.1.23 draft already worked, and the recipe only added optional features or size trims. With the list the draft is the recipe. The draft's `# Note` line names every entry it added; delete the ones you don't want. Script lines (MuPDF's `mutool` launcher, PDF Arranger's size trims) are not in the list: copy those recipes instead.
 
 ### Why Both Lists Exist
 

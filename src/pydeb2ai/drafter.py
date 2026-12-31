@@ -33,6 +33,7 @@ import tempfile
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .appdir import PRUNE_DOC_DIRS, _desktop_rank, extract_deb
+from .lists import known_extras
 from .apt import REMOTE_URL_PREFIXES, AptIndex, PackageEntry, deb_arch_from_system, download_file, read_list_file
 from .recipe import load_recipe_text
 from .report import python_module_package as _python_module_package, scan_python_imports, utf16_usr_strings
@@ -327,6 +328,17 @@ _SIBLING_PROGRAM_RE = re.compile(
     rb"(?<=\x00)(" + b"|".join(re.escape(n.encode()) for n in _SIBLING_PROGRAM_PACKAGES) + rb")(?=\x00)"
 )
 
+# gnuplot's own variables for its helper programs (gnuplot_qt, gnuplot_x11), its `help`
+# text, PostScript prologues, lua/tikz terminal and the load path of its bundled .gp files.
+_GNUPLOT_ENV = {
+    "GNUPLOT_DRIVER_DIR": "$HERE/usr/lib/gnuplot",
+    "GNUHELP": "$HERE/usr/share/gnuplot/gnuplot.gih",
+    "GNUPLOT_PS_DIR": "$HERE/usr/share/gnuplot/gnuplot/{series}/PostScript",
+    "GNUPLOT_LUA_DIR": "$HERE/usr/share/gnuplot/gnuplot/{series}/lua",
+    "GNUPLOT_LIB": "$HERE/usr/share/gnuplot/gnuplot/{series}",
+}
+_GNUPLOT_WHY = "gnuplot finds its helpers and data through its GNUPLOT_* variables"
+
 # Apps whose hardcoded /usr paths need no relocation (v1.1.6): they find their files from
 # their own executable's path, or read them from their own variables, which the draft sets.
 # Relocating them made AppRun change into usr/, and relative file names broke.
@@ -341,6 +353,17 @@ _SELF_LOCATING_APPS: Dict[str, "tuple[Dict[str, str], str]"] = {
     # v1.1.8: with its /usr/lib/qmmp paths relocated, qmmp still found no UI plugin and
     # quit ("no user interface found"); QMMP_PLUGINS is its own override.
     "qmmp": ({"QMMP_PLUGINS": "$HERE/usr/lib/qmmp/plugins"}, "qmmp finds its plugins through QMMP_PLUGINS"),
+    # v1.1.24: relocated, the AppRun's cd into usr/ made new output files with relative
+    # names land inside the AppImage: gnuplot's `set output "x.png"` and htmldoc's
+    # `htmldoc -f a.pdf a.html` (which still reported success). Both read their data dirs
+    # from their own variables, as the verified recipes do. `{series}` is the package's
+    # upstream major.minor version (gnuplot 6.0.2 keeps its files in .../gnuplot/6.0).
+    "gnuplot": (_GNUPLOT_ENV, _GNUPLOT_WHY),
+    "gnuplot-qt": (_GNUPLOT_ENV, _GNUPLOT_WHY),
+    "gnuplot-x11": (_GNUPLOT_ENV, _GNUPLOT_WHY),
+    "gnuplot-nox": (_GNUPLOT_ENV, _GNUPLOT_WHY),
+    "htmldoc": ({"HTMLDOC_DATA": "$HERE/usr/share/htmldoc", "HTMLDOC_HELP": "$HERE/usr/share/doc/htmldoc"},
+                "htmldoc reads its data and help dirs from HTMLDOC_DATA and HTMLDOC_HELP"),
 }
 
 # Apps that read their own program folder from a variable (v1.1.22): app -> (env, why).
@@ -375,6 +398,15 @@ _QT_SQL_DRIVER_RE = re.compile(rb"\b(" + b"|".join(n.encode() for n in _QT_SQL_D
 _QT_SQL_DRIVER_UTF16_RE = re.compile(
     rb"(?<![A-Za-z0-9]\x00)(" + b"|".join(n.encode("utf-16-le") for n in _QT_SQL_DRIVERS)
     + rb")(?![A-Za-z0-9]\x00)")
+
+
+def _upstream_series(version: str) -> str:
+    """Major.minor of a Debian version: `1:6.0.2+dfsg1-1` -> `6.0` (for `{series}` paths)."""
+    upstream = version.split(":", 1)[-1].rsplit("-", 1)[0]
+    m = re.match(r"(\d+)(?:\.(\d+))?", upstream)
+    if not m:
+        return upstream
+    return m.group(1) + "." + (m.group(2) or "0")
 
 
 def _find_sonames(data: bytes) -> Set[str]:
@@ -1448,8 +1480,12 @@ def draft_recipe_from_index(
     excludedeblist_path: Optional[Path] = None,
     excludelist_path: Optional[Path] = None,
     inspection: Optional[DebInspection] = None,
+    extras_path: Optional[Path] = None,
 ) -> DraftResult:
-    """Analyze `package_name` in `index` and generate a validated starter YAML recipe."""
+    """Analyze `package_name` in `index` and generate a validated starter YAML recipe.
+
+    `extras_path` replaces the shipped `data/extras` (tests); see `_apply_known_extras`.
+    """
     req_pkg = package_name.strip().lower()
     entry, is_virtual = index.select_best(req_pkg)
     if entry is None:
@@ -1966,6 +2002,12 @@ def draft_recipe_from_index(
     if daemon_note:
         notes.append(daemon_note)
 
+    # Optional packages, excludes and variables the finished recipes add (v1.1.24).
+    extras_note = _apply_known_extras(
+        known_extras(target_pkg, extras_path), packages, include_debs, exclude, env, deps, triplet, _in_index)
+    if extras_note:
+        notes.append(extras_note)
+
     packages = _dedupe(packages)
     # Recommends the draft did not add (Kdenlive: frei0r-plugins, mediainfo, swh-plugins)
     # are listed as commented-out packages, so they are one uncomment away.
@@ -2062,8 +2104,9 @@ def draft_recipe_from_index(
     if self_locating and relocation_targets:
         app_env, why = self_locating
         relocation_targets = []
+        series = _upstream_series(entry.version)
         for key, value in app_env.items():
-            env.setdefault(key, value.format(triplet=triplet))
+            env.setdefault(key, value.format(triplet=triplet, series=series))
         self_locating_note = f"# No binpatch_files: {why}, so AppRun keeps the caller's folder."
         log.info("Draft: no binpatch_files for %s (%s)", target_pkg, why)
 
@@ -2108,6 +2151,14 @@ def draft_recipe_from_index(
         log.info("Draft: startup_wm_class %s (the .desktop file has no StartupWMClass=)", wm_class)
     if self_locating_note:
         lines.append(self_locating_note)
+        if bundle_libc:
+            # v1.1.24 (gnuplot from forky): under bundle_libc the build relocates bundled
+            # libraries that name dirs the build host lacks (libasound's /usr/share/alsa)
+            # and turns the cd into usr/ on for them, so `set output "x.png"` landed in
+            # the AppImage again. The app's own folder matters more than those paths.
+            lines.append("# Keep the caller's folder even if the build relocates a bundled library")
+            lines.append("chdir_usr: false")
+            log.info("Draft: chdir_usr: false (%s keeps the caller's folder)", target_pkg)
     if relocation_targets:
         if no_desktop:
             # binpatch makes AppRun cd into usr/, so a file name typed at the program's own
@@ -2224,6 +2275,58 @@ def draft_recipe_from_index(
         notes=notes,
         yaml_text=yaml_text,
     )
+
+
+def _apply_known_extras(
+    entries: Sequence[str],
+    packages: List[str],
+    include_debs: List[str],
+    exclude: List[str],
+    env: Dict[str, str],
+    deps: Set[str],
+    triplet: str,
+    in_index,
+) -> str:
+    """Add a `data/extras` section's entries to the draft's lists, in place (v1.1.24).
+
+    24 of the 99 verified recipes were a plain draft plus optional extras (Brasero's
+    burning tools, Xsane's OCR, Sigil's dictionary). Their lines now come from the data
+    file, so a draft is the finished recipe. A package the target suite lacks is skipped
+    (names change between releases); a variable the draft already sets is kept.
+    Returns the draft's `# Note` text, or "" when nothing was added.
+    """
+    added: List[str] = []
+    skipped: List[str] = []
+    for entry in entries:
+        if "=" in entry and not entry.startswith(("+", "!")):
+            key, value = entry.split("=", 1)
+            key = key.strip()
+            if key and key not in env:
+                env[key] = value.strip().replace("{triplet}", triplet)
+                added.append(key)
+            continue
+        kind, name = (entry[0], entry[1:].strip()) if entry[0] in "+!" else ("", entry)
+        if not in_index(name):
+            # An exclude of a package the suite lacks would do nothing either.
+            skipped.append(name)
+            continue
+        if kind == "!":
+            if name not in exclude:
+                exclude.append(name)
+                added.append("no " + name)
+            continue
+        if kind == "+" and name not in include_debs:
+            include_debs.append(name)
+        if name not in packages and (kind == "" or name not in deps):
+            packages.append(name)
+        added.append(name)
+    if skipped:
+        log.info("Draft: known extras not in this suite, skipped: %s", ", ".join(skipped))
+    if not added:
+        return ""
+    log.info("Draft: known extras from data/extras: %s", ", ".join(added))
+    return ("Known extras from data/extras (optional features or size trims of the finished recipe): "
+            + ", ".join(added) + ". Delete the ones you don't want.")
 
 
 def _usr_strings_for(inspection: Optional[DebInspection], target: str, limit: int = 4) -> List[str]:

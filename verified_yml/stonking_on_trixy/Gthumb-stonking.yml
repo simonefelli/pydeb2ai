@@ -1,0 +1,55 @@
+# NOT YET VERIFIED on trixie by the maintainer (v1.1.24).
+# Stonking copy of resolute_on_trixy/Gthumb-resolute.yml: dist and sources switched to
+# Ubuntu 26.10 "stonking". Sandbox test 2026-12-31: works unchanged (PPA line switched to stonking).
+# The notes below come from the resolute recipe.
+# gthumb 4 (GTK4) from ppa:ubuntuhandbook1/gthumb on Ubuntu 26.04 "resolute", run on Debian trixie.
+# Bundled GStreamer is handled by the build itself under bundle_libc (GST_* settings and
+# a wrapped gst-plugin-scanner), so only the app's own helper needs wrap_bins: here.
+# Since v1.0.32 AppRun sets GDK_DISABLE=icon-nodes for bundled GTK >= 4.20, which fixes the
+# blank symbolic icons (Home, Documents, arrows) seen with the elementary-xfce 0.21 theme.
+# v1.0.49: no include_debs/include_libs for libstdc++, Pango, Fontconfig, HarfBuzz, Wayland
+# or libgpg-error: the build's host check (v1.0.48) keeps the ones the host has too old.
+
+app: gthumb
+bundle_libc: true
+prune_docs: true
+# Relocate hardcoded /usr paths in app binaries/modules (bundled libc untouched)
+binpatch_files:
+  - usr/bin/gthumb
+# Helper programs the app starts itself must also use the bundled glibc
+wrap_bins:
+  - usr/libexec/gthumb/video-thumbnailer
+
+ingredients:
+  dist: stonking
+  sources:
+    - deb http://archive.ubuntu.com/ubuntu stonking main restricted universe multiverse
+    - deb http://archive.ubuntu.com/ubuntu stonking-updates main restricted universe multiverse
+    - deb http://security.ubuntu.com/ubuntu stonking-security main restricted universe multiverse
+    - deb https://ppa.launchpadcontent.net/ubuntuhandbook1/gthumb/ubuntu stonking main
+  packages:
+    - gthumb
+    - libgtk-4-common
+    - glib-networking
+    - librsvg2-common
+    # GStreamer elements the gthumb 4 video viewer creates: playbin (base), scaletempo and
+    # videoflip (good), glsinkbin (gl), gtk4paintablesink (gtk4), plus decoders (libav)
+    # and audio output (pulseaudio, also served by PipeWire).
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+    - gstreamer1.0-libav
+    - gstreamer1.0-gl
+    - gstreamer1.0-pulseaudio
+    - gstreamer1.0-gtk4
+  include_debs:
+    - glib-networking
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+    - gstreamer1.0-pulseaudio
+  exclude:
+    - mesa-libgallium
+    - libegl-mesa0
+    - libglx-mesa0
+    - procps
+    - systemd
+    - dbus-user-session

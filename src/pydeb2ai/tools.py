@@ -4,8 +4,9 @@ pydeb2ai downloads four programs it does not ship: `appimagetool` (SquashFS
 packaging), the AppImage type2 runtime that `appimagetool` puts at the head of each
 SquashFS AppImage (pinned since v1.0.63; before, `appimagetool` downloaded it from
 the moving "continuous" release on every build), the `uruntime` builder and runtime
-header (DwarFS packaging), and the upstream `AppRun` binary used by minimal native
-recipes. Before v1.0.52 they came
+header (DwarFS packaging), and, up to v1.1.5, the upstream `AppRun` binary of minimal
+native recipes (its pins below are kept but no longer downloaded: every AppDir gets a
+generated AppRun script since v1.1.6). Before v1.0.52 they came
 from moving release names ("continuous", "latest"), were never checked, and a cached
 copy was trusted forever, so two builds of the same recipe could use different tools
 and a damaged or replaced download went unnoticed. Anylinux-AppImages pins every tool

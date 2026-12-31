@@ -616,6 +616,8 @@ class TestDrafterKdeV1035(unittest.TestCase):
         return draft_recipe_from_index(
             index=idx, package_name="kdenlive", dist="resolute", host_dist="trixie",
             sources=["deb http://archive.ubuntu.com/ubuntu resolute main"],
+            # Without data/extras (v1.1.24), which adds Kdenlive's Recommends outright.
+            extras_path=Path("/nonexistent/extras"),
         )
 
     def test_platform_theme_image_formats_and_recommends(self):
