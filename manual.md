@@ -1,6 +1,6 @@
 # `pydeb2ai` User Manual
 
-**Version:** `1.1.22`  
+**Version:** `1.1.23`  
 **Target Environment:** Debian GNU/Linux (tested on Debian 13 Trixie, x86_64, Python 3.13, glibc 2.41)  
 **Dependencies:** Python 3.9+ standard library only (zero external Python packages); generated `AppRun` scripts are pure POSIX `/bin/sh`.
 
@@ -43,7 +43,7 @@ Key design principles:
 
 ### Extracting `pydeb2ai`
 ```sh
-unzip pydeb2ai-v1.1.22.zip -d pydeb2ai
+unzip pydeb2ai-v1.1.23.zip -d pydeb2ai
 cd pydeb2ai
 ./pydeb2ai --version
 ```
@@ -134,7 +134,7 @@ The exit code is 1 when any build failed. With several recipes `-o` must be a di
 | `--source LINE` | — | Append an extra APT `deb ...` source line for `--draft` (repeatable). |
 | `--no-inspect` | — | Skip downloading/inspecting the root `.deb` during `--draft` (fast metadata-only mode). |
 | `-v`, `--verbose` | — | Print `DEBUG` messages to the console in addition to the log file. |
-| `-V`, `--version` | — | Print `pydeb2ai v1.1.22` and exit. |
+| `-V`, `--version` | — | Print `pydeb2ai v1.1.23` and exit. |
 
 ### Common CLI Examples
 ```sh
@@ -346,6 +346,9 @@ Setting `bundle_libc: true` (or passing `--bundle-libc`) solves this cleanly:
 * Since v1.1.22 `.desktop` files with `Type=` in the wrong case (`application`) are fixed, and `DBusActivatable=` is dropped from a file whose name is not an app ID (MystiQ, GearHead 2: desktop-file-validate stopped the build). A program whose real name ends in `.bin` is wrapped like any other (Kodi's `kodi.bin`, before it was taken for a wrapped program's moved copy and ran on the host's loader). AppImages with no ELF file at all build (`ARCH` is set for appimagetool: PixelMed's Java tools), and `--draft` adds `default-jre` when the app's launcher scripts run `java` but it depends on no Java runtime.
 * Since v1.1.22 `--draft` sets `loader_in_bin: true` for programs that use SDL's `SDL_GetBasePath()`, which reads the same `/proc/self/exe` link (Blupimania, Planet Blupi: `<base>../share/<game>`). `.desktop` `Exec=` arguments naming `/usr` files the AppImage has point into it (Drascula's `scummvm -p /usr/share/scummvm/drascula/en`). `usr/bin` links to `qtchooser` point at the real Qt tool, and the Qt5 `qt.conf` prefix is the tree with plugins or QML, not `usr/lib/qt5` with only `bin/` (2FA Manager runs `qmlscene`). `/usr` paths stored as UTF-32 strings (wxWidgets' `wxT("...")`) are relocated like UTF-16 ones (QuteMol's images).
 * Since v1.1.22 a relocated program that changes into its own data dir finds it again from there: each `usr/share/...` dir its relocated strings name gets a `share` link back to `usr/share` (Asylum: `chdir("././/share/games/asylum")` twice). Text config files (`.inp`, `.conf`, `.cfg`, `.ini`, `.rc`) that a relocated program names, or that sit in a dir it names, get their `/usr` paths relocated too (projectM's `config.inp`: `Preset Path = /usr/share/projectM/presets`).
+* Since v1.1.23 `.desktop` files are repaired in more ways before validation: keys that do not belong in a `[Desktop Action]` group are dropped (Aladin's `Terminal=`), a single-quoted `Exec=` word is unquoted (Cycle), `pkexec env VAR=$VAR` in front of the program is dropped with a warning (KSystemLog), a localized key without its base key gets one (Glob2's `GenericName[en_US]`), a missing `Type=` becomes `Type=Application` (TetraProc), and a relative `Icon=` path names the bundled file or its base name (Lomiri Radio's `assets/logo.png`).
+* Since v1.1.23 every executable shell script under `usr/` whose `/usr` paths the AppImage all has is relocated like a `binpatch_files:` entry, wherever it is (Nexuiz's `usr/games/nexuiz`, WordNet's Tcl script `usr/share/wordnet/bin/wnb` and its sh line, Display Dhammapada); a script that also names a path only the host has, or a whole shared dir such as `/usr/share`, keeps its paths. `auto_binpatch_files: false` turns this off. A launcher's `/etc/alternatives/java` becomes the bundled runtime (JFractionLab).
+* Since v1.1.23 `--draft` no longer byte-patches Python launchers in `usr/games` (pyRacerz, SolarWolf: the build relocates their paths), lists programs whose only `/usr` is a bare `"/usr"` or `"/usr/"` prefix joined to their data dir (GtkCrypto, Powermanga), and programs with UTF-32 `/usr` strings (Einstein); it adds a Doom engine's recommended IWAD (`freedoom` for Chocolate Doom), keeps the PyQt5 of a package that depends on it (Krop), and sets `loader_in_bin: true` for `/proc/self/exe` stored as code (Glob2). `prune_docs` keeps a `usr/share/doc/<name>` dir that a bundled program names (massXpert 3), Python's quoted `/usr/share/locale` is relocated when the app ships its own `.mo` file (Loook), and so is a quoted path to one bundled font or icon file. With `loader_in_bin`, a program in `usr/lib/<app>/` finds `../../share` through an AppDir-level `share` link (Notepadqq). OGRE's `plugins.cfg` `PluginFolder=` and `resources.cfg` locations point into the AppImage (Funguloids).
 * Since v1.1.21 `--draft` adds the typelib packages that Perl code asks for with `Glib::Object::Introspection->setup(basename => ..., version => ...)`, and it looks for them in the app's architecture-independent packages of the same source too (up to 20 MB; Auto Multiple Choice's `auto-multiple-choice-common` asks for Notify 0.7).
 * Since v1.1.20 Python paths in triple quotes (`"""/usr/lib/x"""`) are relocated like other strings, by the build and by the draft's `script:` lines (IDJC). Bundled Python scripts with `#!/usr/bin/python3` get `#!/usr/bin/env python3` when the AppImage ships that Python, so a script another program runs by its path uses the bundled interpreter, not the host's (system-config-printer).
 * Since v1.1.20 a bundled perl under `bundle_libc` sees itself as the perl shim in `$^X`, not the bundled loader, so scripts that re-run perl with `exec($^X, ...)` work (Auto Multiple Choice). AppRun loads a one-line module through `PERL5OPT` for this; host programs get `PERL5OPT` back as it was.
@@ -937,6 +940,7 @@ All tests use Python's built-in `unittest` module and verify:
 * The v1.1.19 lessons from the first try of v1.1.18 on a fifth set of 90 new apps: versioned `.desktop` names, undefined actions, shell launcher chains and the bundled Java link, the app's own `/etc`, library plugins, bundled D-Bus services, Endless Sky's data (`tests/test_v1119.py`)
 * The v1.1.20 lessons from the first try of v1.1.19 on a sixth set of 90 new apps: triple-quoted Python paths, `env` shebangs for bundled Python scripts, Perl's `$^X` under `bundle_libc`, `/` in the app name (`tests/test_v1120.py`)
 * The v1.1.22 fixes from the seventh set of 90 new apps: `.desktop` `Type=`/`DBusActivatable=`, real `*.bin` programs, Java-only AppImages, SDL base paths, `Exec=` arguments, qtchooser and the Qt5 prefix, UTF-32 strings, data dirs games change into and the config files they read (`tests/test_v1122.py`)
+* The v1.1.23 fixes from the first try of v1.1.22 on 270 new apps: `.desktop` repairs, shell scripts anywhere under `usr/`, Tcl scripts run by sh, `/etc/alternatives/java`, Python launchers in `usr/games`, bare `/usr` prefixes, UTF-32 drafts, doc dirs programs name, own locale and font files in Python, the AppDir `share` link, OGRE config files (`tests/test_v1123.py`)
 * The v1.1.21 lessons from AMC, GNOME Notes and the apps still failing after v1.1.20: Perl data paths and the doc dirs they name, the `sensible-browser` fallback, window classes for GTK 4 and SDL apps, `$APPDIR`-aware games, `/etc` file links (`tests/test_v1121.py`)
 * The v1.1.17 lessons from the first try of v1.1.16 on a third set of 90 new apps: `wrap_bins` patterns, `realpath` in Python paths, Tcl `pkgIndex.tcl`, ctypes host libraries, `sh -c` Exec lines, recommends of packages without Depends, UTF-16 binpatch (`tests/test_v1117.py`)
 * The v1.1.16 lessons from the first try of v1.1.15 on 90 new apps: JNI dirs, `/etc/xdg`, aspell and Tesseract data, Tcl modules, Perl diagnostics, `usr/bin/share` under `loader_in_bin`, `prefix=/usr` launchers, `gweather-locations` (`tests/test_v1116.py`)

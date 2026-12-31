@@ -3,6 +3,19 @@
 User-facing release notes. The detailed, release-by-release engineering log
 (what changed, why, and how it was checked) is [`ai_log.md`](ai_log.md).
 
+## 1.1.23 (2026-12-31)
+
+Fixes from the first try of v1.1.22 on 270 new apps (three sets of 90).
+
+### Fixed
+* More `.desktop` files pass validation: action groups with `Terminal=` (Aladin), a single-quoted `Exec=` (Cycle), `pkexec env ...` in `Exec=` (KSystemLog), a localized key without its base key (Glob2), no `Type=` (TetraProc), a relative `Icon=` path (Lomiri Radio).
+* Shell launchers anywhere in the AppImage find its programs and data (Nexuiz, WordNet, Display Dhammapada), and Java launchers that look at `/etc/alternatives/java` find the bundled runtime (JFractionLab).
+* Python game launchers in `usr/games` keep working after the game changes folder (pyRacerz, SolarWolf), and Python finds the app's own translations and font files (Loook, pyRacerz).
+* Programs that build their data path from a bare `/usr` find their data (GtkCrypto, Powermanga), and so do programs with wide-string paths (Einstein) and with their own path stored as code (Glob2).
+* `prune_docs` keeps a doc folder the program checks for (massXpert 3).
+* Drafts add a Doom engine's free game data (Chocolate Doom) and keep the Qt version a Python app's package uses (Krop).
+* Programs in `usr/lib/<app>/` under `loader_in_bin` find their data (Notepadqq), and OGRE games load their plugins and resources (Funguloids).
+
 ## 1.1.22 (2026-12-30)
 
 Fixes from the seventh set of 90 new apps (first try of v1.1.21).

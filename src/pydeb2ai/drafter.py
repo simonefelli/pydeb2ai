@@ -246,6 +246,23 @@ _SHARED_LIB_DIRS = frozenset(
 )
 
 _USR16 = "/usr/".encode("utf-16-le")
+_USR32 = "/usr/".encode("utf-32-le")
+
+
+def _utf32_usr_paths(data: bytes) -> Set[str]:
+    """The `/usr/...` paths stored as UTF-32LE strings in `data` (v1.1.23)."""
+    out: Set[str] = set()
+    start = data.find(_USR32)
+    while start >= 0:
+        end = start + len(_USR32)
+        while end + 3 < len(data) and data[end + 1:end + 4] == b"\x00\x00\x00" \
+                and 0x21 <= data[end] < 0x7f and chr(data[end]) not in "\"'<>|;,":
+            end += 4
+        path = data[start:end:4].decode("ascii").rstrip("/")
+        if len(path) > len("/usr"):
+            out.add(path)
+        start = data.find(_USR32, end)
+    return out
 _HARDCODED_USR_RE = re.compile(rb"/usr/(?:share/|lib/(?!debug/)|libexec/)[A-Za-z0-9._+-]+")
 
 # Host system data that a bundle never carries: relocating these strings would make the
@@ -264,6 +281,13 @@ _BARE_USR_SHARE_RE = re.compile(rb"(?<![A-Za-z0-9._/+-])/usr/share\x00")
 # stop at start ("Failed to spawn ptyxis-agent ... No such file or directory").
 _BARE_USR_LIBEXEC_RE = re.compile(rb"(?<![A-Za-z0-9._/+-])/usr/libexec\x00")
 _NO_RELOCATION_HITS = frozenset({"/usr/share/locale", "/usr/share/doc"})
+# v1.1.23: a bare "/usr" or "/usr/" prefix a program joins its data path to: GtkCrypto
+# builds "/usr/" + "share/gtkcrypto/gtkcrypto.ui", Powermanga "/usr" + "/share/games/powermanga".
+_BARE_USR_RE = re.compile(rb"(?<![A-Za-z0-9._/+-])/usr/?\x00")
+_SHARE_SUFFIX_RE = re.compile(rb"\x00/?share/([A-Za-z0-9_.+-]+)(?:/([A-Za-z0-9_.+-]+))?")
+_SHARED_SHARE_DIRS = frozenset({"locale", "icons", "pixmaps", "applications", "doc", "man",
+                                "fonts", "mime", "themes", "sounds", "glib-2.0", "dbus-1",
+                                "metainfo", "appdata", "info", "games", "X11", "zoneinfo"})
 
 # Library sonames named as strings in the app's own ELF files. A library the app
 # loads with dlopen() at runtime is never a package dependency, so it is missing from
@@ -281,7 +305,10 @@ _UTF32_RUN_RE = re.compile(rb"(?:[\x21-\x7e]\x00\x00\x00){8,}")
 # ld-linux, so such an app gets `loader_in_bin: true` in its draft. SDL's
 # SDL_GetBasePath() reads the same link (v1.1.22: Blupimania and Planet Blupi load
 # `<base>../share/blupimania/...` and said "Game not correctly installed").
-_SELF_EXE_RE = re.compile(rb"/proc/self/exe|applicationDirPath|applicationFilePath|SDL_GetBasePath")
+# v1.1.23 (Glob2): `char proc[] = "/proc/self/exe"` is stored as two 8-byte immediates
+# in the code ("/proc/se", "elf/exe\0"), so no whole string names it.
+_SELF_EXE_RE = re.compile(rb"/proc/self/exe|/proc/se[\s\S]{1,24}?elf/exe\x00|applicationDirPath"
+                          rb"|applicationFilePath|SDL_GetBasePath")
 
 # Programs an app runs from its own executable's directory (Qt's applicationDirPath() +
 # a bare name), never through PATH, mapped to the package that ships them. Shotcut
@@ -950,6 +977,10 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
             hits16 = {m.group().decode("ascii", "replace")
                       for chunk in utf16_usr_strings(data) for m in pattern.finditer(chunk)}
             hits = sorted(set(hits) | {h for h in hits16 if (root_dir / h.lstrip("/")).exists()})
+        if pattern is _HARDCODED_USR_RE and _USR32 in data:
+            # wchar_t strings (wxWidgets' wxT(), Einstein's L"/usr/share/einstein/res", v1.1.23):
+            # the build's binpatch relocates them, so the draft lists the file too.
+            hits = sorted(set(hits) | {h for h in _utf32_usr_paths(data) if (root_dir / h.lstrip("/")).exists()})
         hits = [h for h in hits if not _HOST_DATA_USR_RE.match(h)]
         if pattern is _HARDCODED_USR_HELPER_SCRIPT_RE:
             # A helper script outside usr/bin (or a Perl module) counts only for paths its
@@ -976,12 +1007,33 @@ def inspect_extracted_deb(root_dir: Path, pkg_name: str) -> DebInspection:
                      and (pattern is _HARDCODED_USR_SCRIPT_RE or (root_dir / h.lstrip("/")).is_file())}
             if progs:
                 hits = sorted(set(hits) | progs)
+        if pattern is _HARDCODED_USR_RE and _BARE_USR_RE.search(data):
+            # The program's own data dir by its name (Powermanga's "/share/games/powermanga"
+            # is stored as inline code, so no whole string names it).
+            name_b = cand.name.encode()
+            if (b"share/" + name_b in data or (b"/share/games/" in data and root_dir / "usr/games" in cand.parents)
+                    or (b"share/" in data and any((root_dir / d / cand.name).is_dir()
+                                                  for d in ("usr/share", "usr/share/games")))):
+                hits = sorted(set(hits) | {"/usr"})
+            for m in _SHARE_SUFFIX_RE.finditer(data):
+                first = m.group(1).decode("ascii", "replace")
+                second = (m.group(2) or b"").decode("ascii", "replace")
+                own = (first not in _SHARED_SHARE_DIRS and (root_dir / "usr/share" / first).exists()) or (
+                    first == "games" and second and (root_dir / "usr/share/games" / second).exists())
+                if own:
+                    hits = sorted(set(hits) | {"/usr"})
+                    break
         if (pattern is _HARDCODED_USR_RE and (root_dir / "usr/libexec").is_dir()
                 and _BARE_USR_LIBEXEC_RE.search(data)):
             # A bare "/usr/libexec" joined to the name of a helper the package ships (v1.1.4).
             hits = sorted(set(hits) | {"/usr/libexec"})
-        if (hits and pattern is _HARDCODED_USR_SCRIPT_RE and b"python" in data.split(b"\n", 1)[0]
+        if (hits and (pattern is _HARDCODED_USR_SCRIPT_RE
+                      or (pattern is _HARDCODED_USR_HELPER_SCRIPT_RE and cand not in module_files
+                          and root_dir / "usr/games" in cand.parents))
+                and b"python" in data.split(b"\n", 1)[0]
                 and all((root_dir / h.lstrip("/")).exists() for h in hits)):
+            # v1.1.23 (pyRacerz, SolarWolf): the same for a Python launcher in usr/games;
+            # its `././` paths broke once the game changed into $HOME or its data dir.
             # v1.1.18 (Video Downloader): a Python launcher's data paths are rewritten by
             # the build's relocate_python_usr_literals; a binpatch first turned
             # `'.' + "/usr/share/x"` into "/.././/share/x", which never matched.
@@ -1768,6 +1820,22 @@ def draft_recipe_from_index(
         packages.extend(lv2_plugins)
         notes.append("LV2 plugins recommended by the app added: " + ", ".join(lv2_plugins) + ".")
 
+    # Game data a Doom-style engine only recommends (v1.1.23, Chocolate Doom): without an
+    # IWAD it stops with "No IWAD file was found". Recommends that provide a `*-wad`
+    # package (freedoom provides doom-wad) are added, the first of each group.
+    wad_recs: List[str] = []
+    for group in entry.recommends:
+        for alt in group:
+            alt_entry, _ = index.select_best(alt)
+            if alt_entry is not None and alt_entry.name == alt and any(
+                    pv.endswith("-wad") for pv in alt_entry.provides):
+                if alt not in packages and alt not in wad_recs:
+                    wad_recs.append(alt)
+                break
+    if wad_recs:
+        packages.extend(wad_recs)
+        notes.append("Game data recommended by the engine added: " + ", ".join(wad_recs) + ".")
+
     # Engine plugins (v1.1.7, lxmusic): an app built on a separate engine it depends on
     # may only recommend the engine's plugins, and some are not optional. lxmusic starts
     # the XMMS2 daemon (xmms2-core), which quits without an output plugin
@@ -1855,6 +1923,13 @@ def draft_recipe_from_index(
             for mod in sorted(mods):
                 pkg = _python_module_package(mod)
                 if pkg in deps or pkg in packages or pkg in py_module_pkgs or pkg in out:
+                    continue
+                if pkg == "python3-pyqt6" and "python3-pyqt5" in deps:
+                    # v1.1.23 (Krop): it tries PyQt6 first and falls back to the PyQt5 its
+                    # package depends on; with PyQt6 added, Qt6 found no xcb plugin in the
+                    # Qt5 QT_PLUGIN_PATH. The package's own Qt version is kept.
+                    log.info("Draft: not adding python3-pyqt6 (`%s` imported by %s): the app "
+                             "depends on python3-pyqt5", mod, mods[mod])
                     continue
                 if _in_index(pkg) and index.select_best(pkg)[0].name == pkg:
                     out.append(pkg)
