@@ -346,6 +346,10 @@ When a program runs through the loader trick, the kernel believes the running pr
 
 > **In pydeb2ai:** `loader_in_bin: true` puts a real copy of the loader in `usr/bin/`, next to the app, and starts everything through that copy. The app's "own folder" is then `usr/bin/` as it expects. `--draft` adds the key when it sees the app looking up its own executable (Krita, Blender, darktable, Shotcut).
 
+GNUstep apps ask the same question in their own way. A GNUstep program lives inside an **app bundle**, a folder such as `Gomoku.app/` that also holds its images and an `Info-gnustep.plist` naming the app's main class, and GNUstep finds that folder from the program's location. It also names the app and its windows after the program. Run through the trick, the program looks like the loader: the app finds no bundle (Gomoku showed no window, SimpleAgenda stopped with "Bad application class '(null)'") and every window is called `ld-linux-x86-64.so.2`.
+
+> **In pydeb2ai:** since v1.1.25, under `bundle_libc`, each GNUstep `X.app` folder gets its own copy of the loader, named after the app, at `X.app/gnu-gnu-gnu/X`. GNUstep leaves out that `gnu-gnu-gnu` folder (its "library combo" folder) when it looks for the bundle, so it finds `X.app`, and names the app `X`. `AppRun` starts the app's program through that copy, and a `wrap_bins:` shim of the program uses it too (Gomoku, SimpleAgenda, Terminal).
+
 ### The catch: host programs the app opens
 
 The environment variables `AppRun` sets are inherited by every program the app starts, including **host** programs: clicking a link opens your web browser, "Show in folder" opens your file manager. Those programs would then load the bundle's Python, encoding modules or plug-ins, built for another glibc, and misbehave.
@@ -366,7 +370,7 @@ There are three ways around it, from cleanest to crudest:
 
 Changing folder has a cost that is easy to miss: every *relative* file name now means a file inside the AppImage. `app notes.txt` would open `AppDir/usr/notes.txt`, and a file the program creates (`gnuplot`'s `set output "plot.png"`, `htmldoc -f out.pdf`) would be written into the read-only image, or nowhere. That is why the variables of method 1 are preferred whenever the program has them.
 
-> **In pydeb2ai:** `env:` sets variables, many of which `AppRun` already sets by itself when it sees the matching folder; `binpatch_files:` patches only the listed files and implies `chdir_usr`. Before changing folder, `AppRun` turns relative arguments that name existing files, and (since v1.1.24) the file after an output option such as `-o`, into absolute paths. `--draft` uses an app's own variables instead of patching when it knows them (Neovim, LMMS, Octave, gnuplot, htmldoc). After each build, the report lists bundled folders that bundled files only know by their host `/usr` path.
+> **In pydeb2ai:** `env:` sets variables, many of which `AppRun` already sets by itself when it sees the matching folder; `binpatch_files:` patches only the listed files and implies `chdir_usr`. Before changing folder, `AppRun` turns relative arguments that name existing files, and (since v1.1.24) the file after an output option such as `-o`, into absolute paths. `--draft` uses an app's own variables instead of patching when it knows them (Neovim, LMMS, Octave, gnuplot, htmldoc). Bundled shell and Tcl scripts are relocated without changing folder: their `/usr` paths point into the AppImage, and since v1.1.25 so do the paths of the app's own `/etc/<name>` files that the AppImage carries (GNUmed's and OpenRefine's launchers, pfm's `/etc/pfm.conf`); shared `/etc` files such as the host's settings stay the host's. After each build, the report lists bundled folders that bundled files only know by their host `/usr` path.
 
 ### Paths that should stay the host's
 
@@ -489,7 +493,7 @@ The installation scripts (**maintainer scripts**, such as `postinst`) are *not* 
 
 ### Indexes and dependencies
 
-An **APT repository** (Debian's archive, Ubuntu's, a PPA) publishes, for each release (**suite**: `trixie`, `forky`, `resolute`) and **component** (`main`, `contrib`...), a **`Packages` index**: one entry per package with its version, its dependencies, the file to download and the file's **SHA256** checksum (a fingerprint that changes if a single byte of the file changes). `apt` reads these indexes, works out every package the requested one needs, directly or through others (**dependency resolution**), and downloads them. A dependency can be a choice (`pipewire-jack | libjack-jackd2-0`), a minimum version (`libglib2.0-0t64 (>= 2.84)`), or a **virtual package** that any of several packages **provide**. Weaker relations, **Recommends** and **Suggests**, name packages that most users want but the program can start without, and are where optional features such as plug-ins often hide.
+An **APT repository** (Debian's archive, Ubuntu's, a PPA) publishes, for each release (**suite**: Debian's `trixie` and `forky`, Ubuntu's `resolute` for 26.04 and `stonking` for 26.10) and **component** (`main`, `contrib`...), a **`Packages` index**: one entry per package with its version, its dependencies, the file to download and the file's **SHA256** checksum (a fingerprint that changes if a single byte of the file changes). `apt` reads these indexes, works out every package the requested one needs, directly or through others (**dependency resolution**), and downloads them. A dependency can be a choice (`pipewire-jack | libjack-jackd2-0`), a minimum version (`libglib2.0-0t64 (>= 2.84)`), or a **virtual package** that any of several packages **provide**. Weaker relations, **Recommends** and **Suggests**, name packages that most users want but the program can start without, and are where optional features such as plug-ins often hide.
 
 ### Signatures: who vouches for the files
 
@@ -523,6 +527,7 @@ The test cannot press buttons or open files, so it finds start-up problems, not 
 | **AppDir** | The folder inside an AppImage: `AppRun`, `.desktop` file, icon and a `usr/` tree. |
 | **APT repository / index** | A server of `.deb` packages, and the `Packages` file listing them with versions, dependencies and checksums. |
 | **AppImage** | A single executable file made of a runtime and a compressed filesystem image holding an AppDir. |
+| **App bundle** (GNUstep) | A folder such as `Gomoku.app/` holding a GNUstep program with its images and settings. |
 | **AppRun** | The program (usually a shell script) the runtime starts first; it prepares the environment and starts the app. |
 | **`bundle_libc`** | `pydeb2ai` mode that bundles glibc and starts the app through the bundled loader. |
 | **`.deb`** | A Debian package: control data (name, version, dependencies, install scripts) plus the files. |
@@ -555,7 +560,7 @@ The test cannot press buttons or open files, so it finds start-up problems, not 
 | **SquashFS** | The standard compressed, read-only filesystem format inside AppImages. |
 | **Symbolic link** (symlink) | A small file that only names another path, like a shortcut. |
 | **Symbol** | A named function or variable a library provides; glibc symbols carry version tags such as `GLIBC_2.42`. |
-| **Suite** | A release of a distribution in APT terms: `trixie`, `forky`, `resolute`. |
+| **Suite** | A release of a distribution in APT terms: `trixie`, `forky`, `resolute`, `stonking`. |
 | **Type 2** | The current AppImage format: an ELF runtime followed by a SquashFS (or DwarFS) image. |
 | **Xvfb** | An X11 display server that draws into memory: a screen nobody sees. |
 
